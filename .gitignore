@@ -4,3 +4,4 @@
 # machine-local install state (written by installation.sh)
 /etc/install.conf
 /.pixi/
+local/
