@@ -1,0 +1,177 @@
+# Troubleshooting
+
+## First checks
+
+```bash
+cvenv info --env NAME                   # status, backend, staleness reasons
+cvenv list --env NAME PKG               # installed version and the index/channel it came from
+cvenv run --env NAME env | sort         # environment variables as seen inside the env
+CVENV_DEBUG=1 cvenv run --env NAME CMD  # the exact container/mount command
+less <env>/.cvenv/build.log             # last local build; build-<jobid>.log for Slurm builds
+```
+
+## Where the fixes go
+
+Fixes below edit the env's **manifest**: the file shown as `manifest` by `cvenv info --env NAME`.
+
+| Manifest | cvenv settings | pixi settings (`dependencies`, `pypi-options`, ...) |
+|---|---|---|
+| `pixi.toml` | `[tool.cvenv]` | top level, e.g. `[pypi-options]` |
+| `pyproject.toml` | `[tool.cvenv]` | under `tool.pixi`, e.g. `[tool.pixi.pypi-options]` |
+| `<env>/cvenv.toml` (wrapped envs) | top level, no `[tool.cvenv]` header | n/a |
+
+Changes to `[tool.cvenv]` `env`, `binds`, `gpu` and `apptainer-args` apply on the next command.
+Package changes, `base-image` and `post-commands` need `cvenv rebuild --env NAME`.
+
+## Host settings leaking into the env
+
+**Symptom:** a tool fails with a path that doesn't exist, often under `/software`, a module tree or
+a conda install, e.g. `No such file or directory: '/software/.../x86_64-conda-linux-gnu-cc'`.
+
+**Cause:** host environment variables pass through. Ones set by `module load` or a conda base env
+in `~/.bashrc` (`CC`, `CXX`, `CFLAGS`, `LD_LIBRARY_PATH`, `CUDA_HOME`, `PYTHONPATH`, ...) point at
+host software that the env can't use or can't see.
+
+**Fix:** override the variable in the env's manifest (see [Where the fixes go](#where-the-fixes-go)),
+e.g. in `pixi.toml`:
+
+```toml
+[tool.cvenv]
+env = { CC = "gcc", CUDA_HOME = "" }
+```
+
+No rebuild is needed. For a single command instead: `env -u VAR cvenv run --env NAME ...`.
+
+## A tool the env needs at runtime is missing
+
+**Symptom:** JIT compilation, torch.compile, Triton, C/C++ extensions or build steps fail with
+`cc: not found`, `git: not found`, missing `nvcc` or missing headers.
+
+**Cause:** the image only contains what the manifest lists. The host's compilers and tools aren't
+in the env (apptainer), and the host's versions may not match it anyway.
+
+**Fix:** add the tool from conda-forge and rebuild, e.g. `gcc`, `gxx`, `make`, `git`,
+`cuda-nvcc`. Point the build variable at it if the host sets one (see above).
+
+## `ModuleNotFoundError` for a dependency of an installed package
+
+**Cause:** an optional dependency isn't installed, e.g. one that a package extra should provide, or
+an import that is only made on some code paths.
+
+**Fix:** add the missing package directly (`cvenv add --env NAME --pypi PKG`, or the conda-forge
+name), batch the additions, then `cvenv rebuild --env NAME --incremental`.
+
+## Your own code isn't importable
+
+**Cause:** the project's source tree isn't installed in the image.
+
+**Fix:** set `PYTHONPATH=/path/to/project/src` in the job script, or in the manifest under
+`[tool.cvenv] env`.
+An editable path dependency also works, but records the path at build time: rebuild after moving
+the project.
+
+## File not found inside the env (apptainer)
+
+**Cause:** only `$HOME`, `/tmp`, the cwd, the manifest directory and the site's bind paths are
+visible.
+
+**Fix:** `CVENV_BINDS=/data,/other cvenv run ...` for one command, or `binds = ["/data"]` under
+`[tool.cvenv]` in the manifest.
+squashfuse envs see all host paths.
+
+## GPU not usable or wrong CUDA build
+
+**Symptom:** `torch.cuda.is_available()` is `False`, `CUDA driver version is insufficient`,
+`no kernel image is available`, or a build of PyTorch, JAX, etc. for the wrong CUDA.
+
+**Cause:** the package was built for a newer CUDA than the node's driver supports, or the
+CPU-only build was installed.
+
+**Fix:**
+- Check what the GPU nodes support: `nvidia-smi` on a GPU node ("CUDA Version" is the maximum).
+  Login and build nodes can have different drivers, or no GPU at all.
+- Create the env with `--cuda` at or below that version (`[system-requirements] cuda`).
+- Pin a build for that CUDA: conda-forge `cuda-version = "12.6.*"`, or PyPI wheels from the
+  matching index (e.g. `https://download.pytorch.org/whl/cu126`).
+- Verify with `cvenv list --env NAME cuda_runtime`: its version is the CUDA the wheels were built for.
+- Run GPU checks inside a GPU allocation.
+
+## PyPI packages come from the wrong index or don't resolve
+
+**Symptom:** a package installs from PyPI instead of its pinned `index`, or resolving fails with
+`only <old version> is available` for a common package.
+
+**Cause:**
+- `[pypi-options.dependency-overrides]` replace the requirement without its per-package `index`.
+- By default each package comes from the first index that has it. Mirrors such as the PyTorch index
+  carry old copies of common packages.
+
+**Fix:** in the manifest (`[tool.pixi.pypi-options]` in a `pyproject.toml`), then rebuild:
+
+```toml
+[pypi-options]
+extra-index-urls = ["https://download.pytorch.org/whl/cu126"]
+index-strategy = "unsafe-best-match"      # best version across indexes; only with trusted indexes
+
+[pypi-options.dependency-overrides]
+torch = "==2.14.1+cu126"                  # local version tag pins the variant
+```
+
+Check the source column of `cvenv list --env NAME PKG` after the rebuild.
+
+## Version conflicts with upstream pins
+
+**Symptom:** the solver refuses a version you need, e.g. `requires torch<2.12`.
+
+**Fix:** force it with `[pypi-options.dependency-overrides]` in the manifest (PyPI), then
+rebuild. On the conda side, relax or remove your own pins first. Overrides bypass the upstream
+authors' tested range; test before long runs.
+
+## `cvenv init` picked up the wrong manifest
+
+**Symptom:** after `cvenv init .`, the env uses an existing `pyproject.toml`, with its
+dependencies, instead of a new `pixi.toml`.
+
+**Cause:** an existing `pyproject.toml` or `pixi.toml` in the directory is adopted as the manifest.
+
+**Fix:** write a separate `pixi.toml` and register it explicitly:
+
+```bash
+cvenv unregister NAME                     # forget the env; deletes nothing without --delete
+cvenv init NAME --manifest /path/to/project/pixi.toml
+```
+
+## Build fails or is killed
+
+| Symptom | Fix |
+|---|---|
+| Solver error | read the end of the build log; fix the package name or version spec, or relax pins |
+| Network errors | the build node has no internet; build on a partition that has it (`slurm-args`) |
+| Killed / out of memory / very slow on a login node | `cvenv rebuild --env NAME --slurm --wait` |
+| `sbatch failed` / account errors | `cvenv config get slurm-args`; pass `--slurm-args "-A ACCT -p PART"` |
+| Change not picked up | `cvenv info` shows `stale`: rebuild after every manifest edit |
+
+A failed build leaves the previous image in place.
+
+## Caches fill your home directory or aren't writable
+
+**Symptom:** file-count quota errors, or `Permission denied` under `~/.cache`, `~/.triton` and
+similar.
+
+**Cause:** tools in the env write caches (Triton, torch inductor, Hugging Face, numba, matplotlib)
+to their default locations in `$HOME`.
+
+**Fix:** point them at project or scratch space, e.g. `XDG_CACHE_HOME`, `TRITON_CACHE_DIR`,
+`TORCHINDUCTOR_CACHE_DIR`, `HF_HOME`, `NUMBA_CACHE_DIR`, `MPLCONFIGDIR`, under
+`[tool.cvenv] env` in the manifest or in the job script.
+
+## Leftover processes after Ctrl-C or a dropped session
+
+**Symptom:** a command keeps running (e.g. still writing output) after you stopped it.
+
+**Cause:** the process inside the container can outlive the `cvenv run` that started it, ending up
+with parent PID 1.
+
+**Fix:** `ps -u $USER -o pid,ppid,etime,args | grep CMD`, then `kill PID`. Run long tasks
+(downloads, training) as Slurm jobs, not on login nodes: they are often faster there, and they
+stop cleanly with `scancel`.
