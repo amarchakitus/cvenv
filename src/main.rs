@@ -916,6 +916,9 @@ fn cmd_info(name: Option<&str>) -> Result<()> {
                     }
                     Err(err) => println!("mount point : {:#}", err),
                 }
+                if let Some(problem) = squash::timeout_problem() {
+                    println!("auto-unmount: no - {}", problem);
+                }
                 match squash::find_squashfuse() {
                     Ok(p) => println!("squashfuse  : {}", p.display()),
                     Err(_) => println!("squashfuse  : NOT FOUND - the env can't run here (`cvenv config set squashfuse PATH`)"),
