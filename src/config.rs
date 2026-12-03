@@ -147,27 +147,116 @@ pub fn repo_dir() -> Option<PathBuf> {
     }
 }
 
+/// One shell word as written by `printf %q` (or by hand): '...', "...", $'...' (bash ANSI-C,
+/// used for non-printable characters) and backslash escapes, possibly concatenated.
 fn unquote_shell(v: &str) -> String {
     let v = v.trim();
-    if v.len() >= 2
-        && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
-    {
-        return v[1..v.len() - 1].to_string();
-    }
-    // printf %q style backslash escapes
     let mut out = String::new();
-    let mut esc = false;
-    for c in v.chars() {
-        if esc {
-            out.push(c);
-            esc = false;
-        } else if c == '\\' {
-            esc = true;
-        } else {
-            out.push(c);
+    let mut it = v.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        match c {
+            '$' if v[i + 1..].starts_with('\'') => {
+                it.next(); // the opening quote
+                let mut body = String::new();
+                while let Some((_, c)) = it.next() {
+                    match c {
+                        '\'' => break,
+                        '\\' => {
+                            body.push('\\');
+                            if let Some((_, n)) = it.next() {
+                                body.push(n);
+                            }
+                        }
+                        _ => body.push(c),
+                    }
+                }
+                out.push_str(&unescape_ansi_c(&body));
+            }
+            '\'' => {
+                for (_, c) in it.by_ref() {
+                    if c == '\'' {
+                        break;
+                    }
+                    out.push(c);
+                }
+            }
+            '"' => {
+                while let Some((_, c)) = it.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => match it.peek() {
+                            Some(&(_, n)) if "\"\\$`".contains(n) => {
+                                out.push(n);
+                                it.next();
+                            }
+                            _ => out.push('\\'),
+                        },
+                        _ => out.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                if let Some((_, n)) = it.next() {
+                    out.push(n);
+                }
+            }
+            _ => out.push(c),
         }
     }
     out
+}
+
+/// The body of a bash `$'...'` string.
+fn unescape_ansi_c(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'\\' || i + 1 >= b.len() {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        let c = b[i + 1];
+        i += 2;
+        match c {
+            b'n' => out.push(b'\n'),
+            b't' => out.push(b'\t'),
+            b'r' => out.push(b'\r'),
+            b'a' => out.push(0x07),
+            b'b' => out.push(0x08),
+            b'e' | b'E' => out.push(0x1b),
+            b'f' => out.push(0x0c),
+            b'v' => out.push(0x0b),
+            b'0'..=b'7' => {
+                // up to three octal digits
+                let mut v = (c - b'0') as u32;
+                let mut n = 1;
+                while n < 3 && i < b.len() && (b'0'..=b'7').contains(&b[i]) {
+                    v = v * 8 + (b[i] - b'0') as u32;
+                    i += 1;
+                    n += 1;
+                }
+                out.push(v as u8);
+            }
+            b'x' => {
+                let mut v = 0u32;
+                let mut n = 0;
+                while n < 2 && i < b.len() && b[i].is_ascii_hexdigit() {
+                    v = v * 16 + (b[i] as char).to_digit(16).unwrap_or(0);
+                    i += 1;
+                    n += 1;
+                }
+                if n == 0 {
+                    out.extend_from_slice(b"\\x");
+                } else {
+                    out.push(v as u8);
+                }
+            }
+            other => out.push(other), // \\ \' \" \?
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 pub fn install_conf() -> &'static BTreeMap<String, String> {
@@ -247,4 +336,22 @@ pub fn set_value(key: &str, val: Option<&str>) -> Result<()> {
         }
     }
     write_json(&config_path(), &cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_unquoting() {
+        assert_eq!(unquote_shell("/plain/path"), "/plain/path");
+        assert_eq!(unquote_shell("'/a b'"), "/a b");
+        assert_eq!(unquote_shell("\"/a b\""), "/a b");
+        assert_eq!(unquote_shell("/a\\ b"), "/a b");
+        assert_eq!(unquote_shell("$'/x\\ty'"), "/x\ty");
+        assert_eq!(unquote_shell("/a\\ b$'\\n'c"), "/a b\nc");
+        assert_eq!(unquote_shell("$'caf\\303\\251'"), "caf\u{e9}");
+        assert_eq!(unquote_shell("$'it\\'s'"), "it's");
+        assert_eq!(unquote_shell("$'\\x41\\101'"), "AA");
+    }
 }
