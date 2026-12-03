@@ -69,10 +69,11 @@ const ACTIVATION_SKIP: &[&str] = &[
     "PIXI_NO_PROGRESS",
     "TMPDIR",
 ];
-/// Guards against a command resolving back to a shim (e.g. a stub's bin/ when unmounted).
+/// Backstop against a command resolving back to a shim over and over (the direct case, e.g.
+/// a stub's bin/ when the image is not mounted, is caught in `exec`); legitimate nesting
+/// (`cvenv shell` -> script -> shim -> subprocess -> shim ...) stays well below the limit.
 const DEPTH_VAR: &str = "_CVENV_SQUASH_DEPTH";
-/// Marker in a directory replaced by `wrap-install --replace` (see wrap.rs).
-const STUB_MARKER: &str = ".cvenv-wrapped";
+const MAX_DEPTH: u32 = 16;
 
 // ---------------------------------------------------------------------------
 // tools
@@ -748,7 +749,7 @@ fn wrap_install_mount(env: &Env, meta: &Meta) -> Result<Option<PathBuf>> {
         .install_path
         .clone()
         .ok_or_else(|| anyhow!("env '{}' has no recorded installation path", env.name))?;
-    let replaced = ip.join(STUB_MARKER).exists()
+    let replaced = crate::share::is_stub(meta.replaced, &ip)
         || fs::read_dir(&ip)
             .map(|mut d| d.next().is_none())
             .unwrap_or(false);
@@ -797,7 +798,7 @@ pub fn exec(env: &Env, args: &[String], mode: &str) -> Result<()> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    if depth >= 3 {
+    if depth >= MAX_DEPTH {
         bail!("env '{}': the command keeps resolving back to a cvenv shim (is the image mounted? see `cvenv info`)", env.name);
     }
     let meta = env.meta().ok_or_else(|| {
@@ -869,9 +870,35 @@ pub fn exec(env: &Env, args: &[String], mode: &str) -> Result<()> {
     if argv.is_empty() {
         bail!("no command given");
     }
+    let cmd = argv[0].clone();
     if !argv[0].contains('/') {
         if let Some(p) = meta.exec_paths.get(&argv[0]) {
             argv[0] = p.clone();
+        }
+    }
+    // a command that should come from the image but resolves to a shim (e.g. the stub's
+    // bin/ of a wrap-install env whose image is not mounted) would only call us again
+    let resolved = if argv[0].contains('/') {
+        Some(PathBuf::from(&argv[0]))
+    } else {
+        penv.get("PATH").and_then(|p| {
+            std::env::split_paths(p)
+                .map(|d| d.join(&argv[0]))
+                .find(|c| is_executable(c))
+        })
+    };
+    if let Some(r) = &resolved {
+        let expected_in_image = meta.exec_paths.contains_key(&cmd)
+            || meta
+                .install_path
+                .as_ref()
+                .is_some_and(|ip| crate::util::is_under(r, ip));
+        if expected_in_image && crate::runtime::is_shim(r) {
+            bail!(
+                "env '{}': {} resolves to a cvenv shim instead of the image's command (is the image mounted? see `cvenv info`)",
+                env.name,
+                cmd
+            );
         }
     }
     if let Some(ip) = conda_activate {

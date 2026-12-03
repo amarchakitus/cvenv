@@ -852,6 +852,7 @@ fn cmd_envs() -> Result<()> {
 
 fn cmd_info(name: Option<&str>) -> Result<()> {
     let e = resolve_env(name, true, true)?;
+    wrap::note_replaced(&e);
     let meta = e.meta();
     println!(
         "env         : {}{}{}",
@@ -1016,8 +1017,53 @@ fn cmd_deactivate() -> Result<()> {
     Ok(())
 }
 
+/// Refuse to touch the files of an env that isn't this user's, or that is being built.
+fn require_own_idle(e: &Env, verb: &str) -> Result<()> {
+    if e.unregistered {
+        bail!(
+            "{} is not an env in your registry (register it first, or ask its owner to {} it)",
+            e.path.display(),
+            verb
+        );
+    }
+    if build::is_building(e) {
+        bail!(
+            "env '{}' is being built right now; {} it once the build has finished",
+            e.name,
+            verb
+        );
+    }
+    Ok(())
+}
+
 fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
     let e = resolve_env(Some(name), false, false)?;
+    require_own_idle(&e, "move")?;
+    wrap::note_replaced(&e);
+    // a wrap-install tree mounted here hides its stub: release the mount first, or the stub
+    // could not be re-pointed and would break once the mount goes away
+    if e.kind == Kind::WrapInstall && e.backend() == Backend::Squashfuse {
+        if let Some(ip) = e.meta().and_then(|m| m.install_path) {
+            match squash::state(&ip) {
+                squash::MountState::NotMounted => {}
+                squash::MountState::Foreign => bail!(
+                    "{} is mounted by another user on this node; move the env once that mount is gone",
+                    ip.display()
+                ),
+                _ => {
+                    if !squash::unmount(&ip, false)
+                        || squash::state(&ip) != squash::MountState::NotMounted
+                    {
+                        bail!(
+                            "{} is mounted and in use (a running job?); move the env once it is idle \
+                             (it unmounts by itself after `mount-timeout` seconds)",
+                            ip.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
     let mut dest = expand(dest_arg);
     if dest.is_dir() || dest_arg.ends_with('/') {
         dest = dest.join(e.path.file_name().unwrap_or_default());
@@ -1110,6 +1156,7 @@ fn move_dir(src: &Path, dst: &Path) -> Result<()> {
 
 fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> {
     let e = resolve_env(Some(name), false, false)?;
+    require_own_idle(&e, "unregister")?;
     let install_path = e.meta().and_then(|m| m.install_path);
     let backend = e.backend();
     if delete {
