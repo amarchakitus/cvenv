@@ -91,6 +91,7 @@ mounted without root; commands run on the host). `backend = auto` (default) uses
 when it is installed, squashfuse otherwise.
 
 Environment variables: CVENV_GPU=auto|1|0|rocm, CVENV_BINDS=a,b:c, CVENV_APPTAINER_ARGS,
+CVENV_BUILD_APPTAINER_ARGS (e.g. --fakeroot),
 CVENV_NO_STALE_WARNING=1, CVENV_NO_PROMPT=1, CVENV_DEBUG=1, CVENV_STORE, CVENV_CONFIG_DIR.
 ";
 

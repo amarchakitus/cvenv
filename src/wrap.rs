@@ -9,8 +9,7 @@ use crate::env::{
     load_registry, update_registry, valid_name, Backend, Env, Kind, Meta, Record, WRAP_CFG,
 };
 use crate::runtime::{
-    find_apptainer, find_pixi, pixi_version, select_backend, write_layer, write_shims,
-    HOST_ENV_DROP, INSTALL_SQFS,
+    find_apptainer, select_backend, write_layer, write_shims, HOST_ENV_DROP, INSTALL_SQFS,
 };
 use crate::util::{
     expand, human_size, info, is_executable, is_under, lock_file, now_iso, q, realpath,
@@ -511,16 +510,10 @@ pub fn cmd_wrap_install(
     if backend == Backend::Squashfuse && opts.base_image.is_some() {
         warn("--base-image is ignored by the squashfuse backend (the tree runs on the host OS)");
     }
-    let base = match &opts.base_image {
-        Some(b) => b.clone(),
-        None => config::value("base-image").unwrap_or_else(|| {
-            let ver = find_pixi()
-                .ok()
-                .and_then(|p| pixi_version(&p))
-                .unwrap_or_else(|| "latest".into());
-            format!("docker://ghcr.io/prefix-dev/pixi:{}", ver)
-        }),
-    };
+    let base = opts
+        .base_image
+        .clone()
+        .unwrap_or_else(crate::build::default_base_image);
     if let Err(e) = install_image(&env, &tree, &base, &bin_dirs, backend) {
         warn(&format!(
             "wrap-install failed; nothing was registered ({} can be removed)",
@@ -765,13 +758,7 @@ pub fn refresh_install(env: &Env, backend: Option<Backend>) -> Result<()> {
     let base = if meta.backend == Backend::Apptainer {
         meta.base_image.clone()
     } else {
-        config::value("base-image").unwrap_or_else(|| {
-            let ver = find_pixi()
-                .ok()
-                .and_then(|p| pixi_version(&p))
-                .unwrap_or_else(|| "latest".into());
-            format!("docker://ghcr.io/prefix-dev/pixi:{}", ver)
-        })
+        crate::build::default_base_image()
     };
     info(&format!(
         "re-squashing {} for '{}'",

@@ -72,7 +72,12 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     (
         "base-image",
         "CVENV_BASE_IMAGE",
-        "default base image for builds",
+        "default base image for Apptainer builds (default: the pinned pixi image)",
+    ),
+    (
+        "build-apptainer-args",
+        "CVENV_BUILD_APPTAINER_ARGS",
+        "extra `apptainer build` arguments, e.g. --fakeroot (shell words)",
     ),
     (
         "rebuild-mode",
