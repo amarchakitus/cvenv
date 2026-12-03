@@ -79,7 +79,7 @@ Working with an env (uses the active env unless --env NAME|PATH is given)
   run CMD [ARGS...]       run a command (or pixi task) inside the env
   exec CMD [ARGS...]      like run, but never interprets CMD as a pixi task
   shell                   interactive shell inside the env
-  list [REGEX]            packages installed in the image
+  list [PATTERN]          packages installed in the image (substring match)
   task [pixi task args]   manage pixi tasks in the manifest
 
 Setup
@@ -488,6 +488,16 @@ fn shim_main(shim_dir: &Path, prog: &str, args: &[String]) -> Result<()> {
             .map(String::as_str)
             .filter(|a| !a.starts_with('-'))
             .collect();
+        if !env.is_pixi() {
+            bail!(
+                "`pip install` cannot modify the read-only image of the wrapped env '{}' (and would \
+                 litter ~/.local).\n    Change the packages in the original {} and run `{}`.\n    \
+                 (set CVENV_ALLOW_PIP=1 to run pip anyway)",
+                env.name,
+                if env.kind == Kind::Wrap { "image" } else { "installation" },
+                env.rebuild_hint()
+            );
+        }
         bail!(
             "`pip install` cannot modify the read-only image (and would litter ~/.local).\n    \
              Use `cvenv add --pypi {}` and then `{}`.\n    (set CVENV_ALLOW_PIP=1 to run pip anyway)",
@@ -508,6 +518,14 @@ fn shim_main(shim_dir: &Path, prog: &str, args: &[String]) -> Result<()> {
             .map(|m| m.bins.iter().any(|b| b == prog))
             .unwrap_or(false)
     {
+        if !env.is_pixi() {
+            bail!(
+                "the wrapped env '{}' has no {} (the shim only stops a host pip from installing \
+                 into ~/.local)",
+                env.name,
+                prog
+            );
+        }
         bail!(
             "env '{}' has no {}. Add packages with `cvenv add --pypi PKG` (or `cvenv add pip`), then `{}`",
             env.name,
@@ -611,18 +629,19 @@ fn cmd_init(
             "pip"
         }
     });
-    let (manifest, created) = if let Some(m) = manifest {
-        let mf = find_manifest(Path::new(&m))
+    // created_ws: `init` created the workspace directory itself
+    let (manifest, created, created_ws) = if let Some(m) = manifest {
+        let mf = find_manifest(&expand(&m))
             .ok_or_else(|| anyhow::anyhow!("no pixi.toml/pyproject.toml found at {}", m))?;
         fs::create_dir_all(&path)?;
-        (mf, false)
+        (mf, false, false)
     } else if let Some(mf) = if ws.is_dir() {
         find_manifest(&ws)
     } else {
         None
     } {
         info(&format!("using existing manifest {}", mf.display()));
-        (mf, false)
+        (mf, false, false)
     } else {
         let pixi = find_pixi()?;
         let existed = ws.is_dir();
@@ -659,11 +678,17 @@ fn cmd_init(
         }
         let mf = ws.join("pixi.toml");
         if let Some(c) = &cuda {
-            let mut s = fs::read_to_string(&mf)?;
-            s.push_str(&format!("\n[system-requirements]\ncuda = \"{}\"\n", c));
-            fs::write(&mf, s)?;
+            let s = fs::read_to_string(&mf)?;
+            match with_cuda_requirement(&s, c) {
+                Some(new) => fs::write(&mf, new)?,
+                None => warn(&format!(
+                    "{} already sets [system-requirements] cuda; --cuda {} was not applied",
+                    mf.display(),
+                    c
+                )),
+            }
         }
-        (mf, true)
+        (mf, true, !existed)
     };
     if cuda.is_some() && !created {
         warn("--cuda only applies to newly created manifests; add [system-requirements] by hand");
@@ -675,15 +700,18 @@ fn cmd_init(
         Some(_) => false,
         None => created && !is_under(&ws, &config::store_dir()) && util::which("git").is_some(),
     };
+    let mut git_inited = false;
     if want_git && !inside_git_repo(&ws) {
         match Command::new("git").args(["init", "-q"]).arg(&ws).status() {
             Ok(st) if st.success() => {
+                git_inited = true;
                 info(&format!("initialized a git repository in {}", ws.display()))
             }
             _ => warn("`git init` failed; continuing without a repository"),
         }
     }
     // `.cvenv/` ignores itself in git (see ensure_art_dir)
+    let art_existed = path.join(env::ART_DIR).exists();
     env::ensure_art_dir(&path)?;
 
     let rec = Record {
@@ -709,6 +737,39 @@ fn cmd_init(
             ));
         }
     }
+    // before registering: a failed import leaves nothing registered (and no manifest that
+    // would make a second `cvenv init` refuse)
+    if import_kind == Some("pip") {
+        if let Err(e) = import_requirements(
+            &manifest,
+            import.as_ref().unwrap(),
+            python.as_deref().unwrap_or("3.12"),
+        ) {
+            // only what this `init` created: never files that were in the directory before
+            if created {
+                let _ = fs::remove_file(&manifest);
+                let _ = fs::remove_file(manifest.with_file_name("pixi.lock"));
+            }
+            if git_inited {
+                remove_tree(&ws.join(".git"));
+            }
+            if created_ws {
+                // `pixi init` also wrote these into the new directory
+                remove_tree(&ws.join(".pixi"));
+                let _ = fs::remove_file(ws.join(".gitattributes"));
+                let _ = fs::remove_file(ws.join(".gitignore"));
+                remove_tree(&ws.join(".cvenv"));
+                let _ = fs::remove_dir(&ws); // only if nothing else is left
+            }
+            if path != ws && !art_existed {
+                remove_tree(&path.join(env::ART_DIR));
+                let _ = fs::remove_dir(&path); // only if nothing else is left
+            }
+            return Err(e.context("importing the requirements failed; nothing was registered"));
+        }
+    } else if python.is_some() {
+        warn("--python only applies to --import requirements.txt; use `cvenv add python=X.Y`");
+    }
     update_registry(|r| {
         r.envs.insert(name.to_string(), rec.clone());
         Ok(())
@@ -716,16 +777,6 @@ fn cmd_init(
     runtime::write_shim_link(&env)?;
     runtime::write_activate_script(&env)?;
     env.write_env_file()?;
-
-    if import_kind == Some("pip") {
-        import_requirements(
-            &manifest,
-            import.as_ref().unwrap(),
-            python.as_deref().unwrap_or("3.12"),
-        )?;
-    } else if python.is_some() {
-        warn("--python only applies to --import requirements.txt; use `cvenv add python=X.Y`");
-    }
     if created && !packages.is_empty() {
         let ok = Command::new(find_pixi()?)
             .arg("add")
@@ -800,15 +851,18 @@ fn cmd_envs() -> Result<()> {
             }
             .to_string()
         };
-        let size = if e.built() {
-            human_size(fs::metadata(e.image())?.len())
-        } else {
+        // one vanished image must not abort the whole table
+        let size = if !e.built() {
             "-".into()
-        };
-        let size = if e.kind == Kind::WrapInstall {
-            e.meta().map(|m| human_size(m.image_size)).unwrap_or(size)
+        } else if e.kind == Kind::WrapInstall {
+            // image.sif + install.sqfs on apptainer
+            e.meta()
+                .map(|m| human_size(m.image_size))
+                .unwrap_or_else(|| "?".into())
         } else {
-            size
+            fs::metadata(e.image())
+                .map(|m| human_size(m.len()))
+                .unwrap_or_else(|_| "?".into())
         };
         let backend = if e.built() { e.backend().label() } else { "-" };
         rows.push((
@@ -898,9 +952,13 @@ fn cmd_info(name: Option<&str>) -> Result<()> {
         if e.built() { "" } else { "  (not built)" }
     );
     if e.built() {
+        let size = match (&meta, e.kind) {
+            (Some(m), Kind::WrapInstall) => Some(m.image_size), // image.sif + install.sqfs
+            _ => fs::metadata(e.image()).ok().map(|m| m.len()),
+        };
         println!(
             "image size  : {}",
-            human_size(fs::metadata(e.image())?.len())
+            size.map(human_size).unwrap_or_else(|| "?".into())
         );
         if let Some(m) = &meta {
             println!("built at    : {} ({}s)", m.built_at, m.build_seconds);
@@ -1451,7 +1509,8 @@ fn cmd_run(argv: &[String], exec_mode: bool) -> Result<()> {
                 "--as-is".into(),
             ]
         } else {
-            vec![IMG_PIXI.to_string(), "run".into(), "--frozen".into()]
+            // --as-is (= --frozen --no-install): never sync into the read-only image
+            vec![IMG_PIXI.to_string(), "run".into(), "--as-is".into()]
         };
         argv.extend([
             "--manifest-path".into(),
@@ -1655,6 +1714,44 @@ fn cmd_share(sel: &str, world: bool, group: Option<&str>, private: bool) -> Resu
 // --import requirements.txt
 // ---------------------------------------------------------------------------
 
+/// `manifest` (pixi.toml text) with `cuda = "<ver>"` in `[system-requirements]`, added to an
+/// existing table (e.g. from `pixi init --import`) or as a new one. None: cuda is already set.
+/// Edits the text, so the file's layout and comments stay.
+fn with_cuda_requirement(manifest: &str, ver: &str) -> Option<String> {
+    let value = toml::Value::String(ver.to_string()).to_string();
+    let lines: Vec<&str> = manifest.lines().collect();
+    let header = |l: &str| l.trim().starts_with('[');
+    let Some(start) = lines
+        .iter()
+        .position(|l| l.split('#').next().unwrap_or("").trim() == "[system-requirements]")
+    else {
+        let mut s = manifest.to_string();
+        if !s.ends_with('\n') && !s.is_empty() {
+            s.push('\n');
+        }
+        s.push_str(&format!("\n[system-requirements]\ncuda = {}\n", value));
+        return Some(s);
+    };
+    let end = lines[start + 1..]
+        .iter()
+        .position(|l| header(l))
+        .map(|i| start + 1 + i)
+        .unwrap_or(lines.len());
+    let has_cuda = lines[start + 1..end].iter().any(|l| {
+        let t = l.trim_start();
+        t.strip_prefix("cuda")
+            .is_some_and(|r| r.trim_start().starts_with('='))
+    });
+    if has_cuda {
+        return None;
+    }
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    out.insert(start + 1, format!("cuda = {}", value));
+    let mut s = out.join("\n");
+    s.push('\n');
+    Some(s)
+}
+
 /// Requirement specs from a pip requirements file (follows -r includes).
 fn parse_requirements(file: &Path, out: &mut Vec<String>, depth: usize) -> Result<()> {
     if depth > 10 {
@@ -1665,10 +1762,14 @@ fn parse_requirements(file: &Path, out: &mut Vec<String>, depth: usize) -> Resul
     }
     let text = fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
     let base = file.parent().unwrap_or(Path::new("."));
-    let joined = text.replace("\\\n", " ");
+    let joined = text.replace("\\\r\n", " ").replace("\\\n", " ");
     for raw in joined.lines() {
         // strip comments (pip: '#' preceded by whitespace or at line start)
-        let line = match raw.find(" #") {
+        let comment = raw
+            .char_indices()
+            .find(|&(i, c)| c == '#' && raw[..i].ends_with([' ', '\t']))
+            .map(|(i, _)| i);
+        let line = match comment {
             Some(i) => &raw[..i],
             None if raw.trim_start().starts_with('#') => "",
             None => raw,
@@ -1735,18 +1836,28 @@ fn import_requirements(manifest: &Path, file: &Path, python: &str) -> Result<()>
             bail!("adding {} failed", spec);
         }
     }
-    let mut failed = vec![];
-    for spec in &specs {
-        let ok = Command::new(&pixi)
+    let add = |specs: &[String]| -> Result<std::process::Output> {
+        Ok(Command::new(&pixi)
             .args(["add", "--frozen", "--pypi", "--manifest-path"])
             .arg(manifest)
-            .arg(spec)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()?
-            .success();
-        if !ok {
-            failed.push(spec.clone());
+            .args(specs)
+            .stdin(std::process::Stdio::null())
+            .output()?)
+    };
+    let mut failed: Vec<(String, String)> = vec![];
+    // one `pixi add` for everything; one per requirement only to find the ones that fail
+    if !specs.is_empty() && !add(&specs)?.status.success() {
+        for spec in &specs {
+            let out = add(std::slice::from_ref(spec))?;
+            if !out.status.success() {
+                let why = String::from_utf8_lossy(&out.stderr)
+                    .lines()
+                    .map(str::trim)
+                    .rfind(|l| !l.is_empty())
+                    .unwrap_or("")
+                    .to_string();
+                failed.push((spec.clone(), why));
+            }
         }
     }
     info(&format!(
@@ -1759,8 +1870,12 @@ fn import_requirements(manifest: &Path, file: &Path, python: &str) -> Result<()>
             "could not add (edit [pypi-dependencies] in {} by hand):",
             manifest.display()
         ));
-        for f in failed {
-            eprintln!("        {}", f);
+        for (f, why) in failed {
+            if why.is_empty() {
+                eprintln!("        {}", f);
+            } else {
+                eprintln!("        {}  ({})", f, why);
+            }
         }
     }
     Ok(())
@@ -1811,6 +1926,45 @@ mod tests {
             _ => "linux-64",
         };
         assert_eq!(host_platform(), want);
+    }
+
+    #[test]
+    fn cuda_requirement_edit() {
+        let base = "[workspace]\nname = \"x\"\n\n[dependencies]\npython = \"*\"\n";
+        let s = with_cuda_requirement(base, "12.0").unwrap();
+        assert!(s.starts_with(base));
+        assert!(s.ends_with("\n[system-requirements]\ncuda = \"12.0\"\n"));
+        // pixi init --import may already have the table: add to it, no second header
+        let imported = "[workspace]\n[system-requirements]\nlibc = \"2.28\"\n\n[dependencies]\n";
+        let s = with_cuda_requirement(imported, "12.4").unwrap();
+        assert_eq!(s.matches("[system-requirements]").count(), 1);
+        assert!(s.contains("[system-requirements]\ncuda = \"12.4\"\nlibc = \"2.28\""));
+        assert!(toml::from_str::<toml::Table>(&s).is_ok());
+        // already set: left alone
+        let set = "[system-requirements]\ncuda = \"11.8\"\n";
+        assert_eq!(with_cuda_requirement(set, "12.0"), None);
+        // `cuda` in another table doesn't count
+        let other = "[system-requirements]\n[feature.gpu.system-requirements]\ncuda = \"12\"\n";
+        assert!(with_cuda_requirement(other, "12.0")
+            .unwrap()
+            .contains("[system-requirements]\ncuda = \"12.0\""));
+    }
+
+    #[test]
+    fn requirements_parsing() {
+        let d = std::env::temp_dir().join(format!("cvenv-test-req-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let f = d.join("requirements.txt");
+        fs::write(
+            &f,
+            "# top\r\nnumpy>=1.0\t# tab comment\r\nrequests \\\r\n  --hash=sha256:abc\r\nurl#frag\n",
+        )
+        .unwrap();
+        let mut out = vec![];
+        parse_requirements(&f, &mut out, 0).unwrap();
+        assert_eq!(out, s(&["numpy>=1.0", "requests", "url#frag"]));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
