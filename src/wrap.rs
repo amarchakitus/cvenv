@@ -147,16 +147,25 @@ fn scan_container(
     commands: &[String],
 ) -> Result<BTreeMap<String, String>> {
     let app = find_apptainer()?;
-    let dirs = if bin_dirs.is_empty() {
-        "$PATH".to_string()
+    // $PATH is split at ':' (IFS splitting only applies to expansions); explicit dirs are
+    // separate quoted words, so several --bin-dir flags and spaces in them work
+    let dirs_loop = if bin_dirs.is_empty() {
+        "IFS=:; for d in $PATH".to_string()
     } else {
-        bin_dirs.join(":")
+        format!(
+            "for d in {}",
+            bin_dirs
+                .iter()
+                .map(|d| crate::util::q(d))
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
     };
     let script = format!(
-        "IFS=:; for d in {dirs}; do [ -d \"$d\" ] || continue; for f in \"$d\"/*; do \
+        "{dirs_loop}; do [ -d \"$d\" ] || continue; for f in \"$d\"/*; do \
          [ -f \"$f\" ] && [ -x \"$f\" ] && printf '%s\\t%s\\n' \"$d\" \"${{f##*/}}\"; done; done; \
-         for c in {cmds}; do p=$(command -v \"$c\" 2>/dev/null) && printf '@\\t%s\\t%s\\n' \"$c\" \"$p\"; done; true",
-        dirs = dirs,
+         unset IFS; for c in {cmds}; do p=$(command -v \"$c\" 2>/dev/null) && printf '@\\t%s\\t%s\\n' \"$c\" \"$p\"; done; true",
+        dirs_loop = dirs_loop,
         cmds = commands.iter().map(|c| crate::util::q(c)).collect::<Vec<_>>().join(" ")
     );
     let out = apptainer_cmd(&app)?
