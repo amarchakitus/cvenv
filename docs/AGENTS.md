@@ -32,7 +32,7 @@ Print this guide any time: `cvenv agent-guide`.
    the image still contains the old packages and cvenv prints a staleness warning.
 6. Batch dependency changes: several `cvenv add` calls, then **one** rebuild.
 7. Don't edit or delete files under `<env>/.cvenv/` by hand (except reading logs).
-8. **Ask the user before** `cvenv wrap-install ... --replace`, `cvenv share`, `cvenv unregister --delete`,
+8. **Ask the user before** `cvenv wrap-install ... --replace`, `cvenv share` (also `--private`), `cvenv unregister --delete`,
    `cvenv self-update`, or deleting any `*.cvenv-orig-*` backup: these change or remove the user's
    files, permissions or tools.
 
@@ -160,15 +160,18 @@ Get an env's path for shim use: `cvenv info --env NAME | sed -n 's/^path *: //p'
 
 Optional per-env settings live in the manifest under `[tool.cvenv]`: `base-image`,
 `post-commands` (both require rebuild), `gpu = "auto"|true|false|"rocm"`, `binds`, `env = {K = "V"}`,
-`apptainer-args`, `shim-exclude`, `shim-include`, `isolate-user-site` (`gpu`, `binds`,
-`apptainer-args` only matter for the apptainer backend).
+`apptainer-args`, `build-apptainer-args` (e.g. `["--fakeroot"]`), `shim-exclude`, `shim-include`,
+`isolate-user-site` (`gpu`, `binds`, `apptainer-args`, `build-apptainer-args` only matter for the
+apptainer backend).
 
 ## Settings
 
 `cvenv config` lists them with their source. Relevant keys: `store` (where `init` creates envs),
 `rebuild-mode` (`local`|`slurm` default for `rebuild`), `slurm-args` (sbatch args, e.g. account and
 partition), `build-tmpdir` (node-local scratch for builds), `backend` (`auto`|`apptainer`|`squashfuse`),
-`mount-timeout`, `mount-mode`, `mount-root`, `mount-retention` (squashfuse mounts). Change with
+`mount-timeout`, `mount-mode`, `mount-root`, `mount-retention` (squashfuse mounts),
+`base-image` (default: a pinned pixi image), `build-apptainer-args` (shell words, e.g.
+`--fakeroot` where Apptainer builds fail for lack of user namespaces). Change with
 `cvenv config set KEY VALUE`. Ask the user before changing global settings.
 
 ## Troubleshooting
@@ -189,5 +192,8 @@ partition), `build-tmpdir` (node-local scratch for builds), `backend` (`auto`|`a
 | `apptainer not found` | `cvenv config set apptainer /path/to/apptainer` (or load the site module) |
 | debug the container invocation | `CVENV_DEBUG=1 cvenv run --env NAME ...` prints the apptainer command (or the squashfuse mount + exec) |
 | `squashfuse not found` | `cvenv config set squashfuse /path/to/squashfuse_ll`, or re-run installation.sh |
-| `is mounted by another user on this node` | a shared squashfuse env is in use by someone else on this node; use another node or wait |
+| `is mounted by another user on this node` | a shared squashfuse env is in use by someone else on this node; use another node or wait. If that user's squashfuse was killed, the stale mount stays until that user (on that node) or root unmounts it |
+| `changed after it was squashed` | `wrap-install --replace` on a tree that changed since it was wrapped: `cvenv rebuild --env NAME` first |
+| `nothing to re-squash` | the wrap-install env's tree was replaced or moved away; its content lives only in its image now |
+| `cvenv share` stops working after a rebuild | shouldn't happen any more (sharing is re-applied); re-run `cvenv share NAME` |
 | `Transport endpoint is not connected` | a stale squashfuse mount; cvenv repairs it on the next command. If a running process hit it, rerun it |

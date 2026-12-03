@@ -77,10 +77,10 @@ away from the project.
 | `cvenv info`, `cvenv list [PATTERN]` | Shows env details, or installed packages |
 | `cvenv task …` | Manages pixi tasks |
 | `cvenv move NAME DEST` | Moves an env to another directory |
-| `cvenv share NAME`, `cvenv register PATH` | Shares an env with your group, or adds a shared one |
+| `cvenv share NAME`, `cvenv register PATH` | Shares an env with your group (kept across rebuilds; `--private` undoes it), or adds a shared one |
 | `cvenv unregister NAME [--delete]` | Forgets an env, optionally deleting its files |
 | `cvenv config [get\|set\|unset KEY [VALUE]]` | Shows or changes settings |
-| `cvenv self-update` | Updates cvenv to the latest release (`--check`, `--version VER`) |
+| `cvenv self-update` | Updates cvenv to the latest release (`--check`, `--version VER`, `--verify-attestation`) |
 
 Commands act on the env given by `--env NAME` (or `--env /path/to/env`), otherwise on the active
 env or the env whose directory you are in. `cvenv agent-guide` prints a usage guide for AI
@@ -128,13 +128,16 @@ cvenv run --env oldenv python -c "import numpy"   # check that it works
 rm -rf /project/me/envs/oldenv.cvenv-orig-*      # then delete the original files
 ```
 
-The original path (`/project/me/envs/oldenv/bin/python`) keeps working.
+The original path (`/project/me/envs/oldenv/bin/python`) keeps working. To try the env before
+replacing anything, leave out `--replace` and run `cvenv wrap-install oldenv /project/me/envs/oldenv
+--replace` later.
 
 **Share an env with your group**
 
 ```bash
-cvenv share myenv                     # as the owner
+cvenv share myenv                     # as the owner (re-applied after rebuilds)
 cvenv register /project/me/envs/myenv # as a group member, once
+cvenv share myenv --private           # undo
 ```
 
 ## Good to know
