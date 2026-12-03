@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end test: drives a real cvenv binary through the getting-started workflow
-# (init, add, rebuild, run/shims/activate, staleness, git, clone + rebuild, --import,
-# wrap-install --replace, unregister). Run via `pixi run e2e [BINARY]`.
+# (init, add, rebuild, run/shims/activate, tasks, staleness, git, clone + rebuild, --import,
+# --cuda, paths with spaces, share, wrap, wrap-install --replace (also later), move,
+# backend switching where both backends exist, unregister). Run via `pixi run e2e [BINARY]`.
 #
 #   bash scripts/e2e.sh [CVENV_BINARY]     (default: $CVENV_E2E_BIN, else bin/cvenv)
 #
@@ -66,6 +67,38 @@ assert_contains() {
     esac
 }
 assert_eq() { [ "$1" = "$2" ] || fail "$3: expected '$2', got '$1'"; }
+# expect_fail NEEDLE ARGS...: `cvenv ARGS` must fail, with NEEDLE in its output ($OUT)
+expect_fail() {
+    local needle="$1"
+    shift
+    printf '+ cvenv %s   (must fail)\n' "$*" >&2
+    if OUT="$("$BIN" "$@" 2>&1)"; then
+        fail "\`cvenv $*\` succeeded but should have failed:"$'\n'"$OUT"
+    fi
+    printf '%s\n' "$OUT" >&2
+    assert_contains "$OUT" "$needle" "error of \`cvenv $*\`"
+}
+# mode_of PATH: octal permission bits
+mode_of() { stat -c %a "$1"; }
+# assert_group_bits PATH BITS...: e.g. assert_group_bits DIR r x
+assert_group_bits() {
+    local p="$1" m g
+    shift
+    m="$(mode_of "$p")"
+    g="${m: -2:1}"
+    for b in "$@"; do
+        case "$b" in
+            r) ((g & 4)) || fail "$p (mode $m) is not group-readable" ;;
+            w) ((g & 2)) || fail "$p (mode $m) is not group-writable" ;;
+            x) ((g & 1)) || fail "$p (mode $m) is not group-enterable" ;;
+        esac
+    done
+}
+assert_no_group_bits() {
+    local m
+    m="$(mode_of "$1")"
+    [ "${m: -2:1}" = 0 ] || fail "$1 (mode $m) still has group permissions"
+}
 
 # The lines of a [section] in a TOML file (up to the next section header).
 toml_section() {
@@ -219,6 +252,7 @@ step "add (conda + PyPI) and rebuild"
 cd "$PROJ"
 cv add six
 cv add --pypi iniconfig
+cv task add answer "python -c 'print(6 * 7)'"
 assert_contains "$(toml_section pixi.toml dependencies)" "six" "pixi.toml [dependencies]"
 assert_contains "$(toml_section pixi.toml pypi-dependencies)" "iniconfig" "pixi.toml [pypi-dependencies]"
 cv rebuild
@@ -249,6 +283,22 @@ assert_eq "$rc" 7 "exit code of \`cvenv run\`"
     assert_eq "${CVENV_ACTIVE:-}" analysis "CVENV_ACTIVE after activate"
 )
 
+step "pixi task, shell-init, PATH isolation between envs"
+cv_out run --env analysis answer
+assert_eq "$OUT" 42 "pixi task via cvenv run"
+# the shell hook must not eval help text
+OUT="$(bash --noprofile --norc -c 'eval "$("$1" shell-init)"; cvenv activate --help && cvenv deactivate -h' sh "$BIN" 2>&1)" ||
+    fail "\`cvenv activate --help\` through shell-init failed:"$'\n'"$OUT"
+assert_contains "$OUT" "Usage" "cvenv activate --help through shell-init"
+# another env's shims (active in this shell) must not stand in for this env's commands
+FAKE="$T/other-env-shims"
+mkdir -p "$FAKE"
+ln -s "$BIN" "$FAKE/.cvenv-shim"
+ln -s .cvenv-shim "$FAKE/cvenv-e2e-only-elsewhere"
+OUT="$(CVENV_SHIM_DIR="$FAKE" PATH="$FAKE:$PATH" "$BIN" run --env analysis \
+    sh -c 'command -v cvenv-e2e-only-elsewhere || echo none')"
+assert_eq "$OUT" none "a command found only in another env's shims"
+
 step "list"
 cv_out list --env analysis six
 assert_contains "$OUT" "six" "cvenv list six"
@@ -261,6 +311,8 @@ step "staleness: add makes the env stale, rebuild makes it ok"
 cv add toolz
 assert_status analysis stale
 cv_out run --env analysis python -c "import six"   # old image still works
+cv_out run --env analysis answer   # tasks of a stale env run as-is (no install into the image)
+assert_eq "$OUT" 42 "pixi task of a stale env"
 cv rebuild
 assert_status analysis ok
 cv run --env analysis python -c "import toolz"
@@ -350,6 +402,69 @@ cv rebuild --env legacy
 cv_out run --env legacy python -c "import six, importlib.metadata as m; print(m.version('iniconfig'))"
 assert_eq "$OUT" "2.0.0" "iniconfig version in the imported env"
 
+step "init --import requirements.txt, --cuda"
+printf 'iniconfig==2.0.0\t# pinned\r\n# a comment\r\nsix \\\r\n  --hash=sha256:0000\r\n' >requirements.txt
+cv init reqs --import requirements.txt
+pypi="$(toml_section "$STORE/reqs/pixi.toml" pypi-dependencies)"
+grep -Eq '^iniconfig *= *"==2\.0\.0"' <<<"$pypi" || fail "[pypi-dependencies] lacks iniconfig==2.0.0:"$'\n'"$pypi"
+grep -Eq '^six *=' <<<"$pypi" || fail "[pypi-dependencies] lacks six:"$'\n'"$pypi"
+# a failed import registers nothing and leaves no manifest behind (so init can be re-run)
+printf -- '-r does-not-exist.txt\n' >broken.txt
+expect_fail "does-not-exist.txt" init broken --import broken.txt
+assert_unregistered broken
+assert_missing "$STORE/broken/pixi.toml"
+cv init gpu --cuda 12.0
+assert_contains "$(toml_section "$STORE/gpu/pixi.toml" system-requirements)" 'cuda = "12.0"' "[system-requirements] of --cuda"
+cv init gpu2 --import environment.yml --cuda 12.0
+assert_eq "$(grep -c '^\[system-requirements\]' "$STORE/gpu2/pixi.toml")" 1 "[system-requirements] tables with --import + --cuda"
+for n in reqs gpu gpu2; do cv unregister "$n" --delete --yes; done
+
+# ---------------------------------------------------------------------------
+step "a project directory with a space in its path; share it"
+# ---------------------------------------------------------------------------
+SPACED="$T/work/My Project"
+mkdir -p "$SPACED"
+cd "$SPACED"
+cv init . python=3.12
+cv rebuild
+assert_status My-Project ok pixi
+cv_out run --env My-Project python -c "import sys; print(sys.prefix != '')"
+assert_eq "$OUT" True "python in a project with a space in its path"
+SP_ENV="$STORE/My-Project"
+mount_point_of() { "$BIN" info --env "$1" | sed -n 's/^mount point : \(.*\)  (.*/\1/p'; }
+# (a mounted mount point can't be changed: release the one `cvenv run` made)
+[ "$BACKEND" != squashfuse ] || unmount_below "$STORE/.cvenv-mnt"
+cv share My-Project --group "$(id -gn)"
+assert_group_bits "$SP_ENV" r x
+assert_group_bits "$SP_ENV/.cvenv/image.json" r
+grep -q '"share"' "$SP_ENV/.cvenv/env.json" || fail "cvenv share did not record the sharing in env.json"
+[ "$BACKEND" != squashfuse ] || assert_group_bits "$(mount_point_of My-Project)" r w x
+# rebuilt under a strict umask: still shared (re-applied, and rewrites keep modes)
+(umask 077 && cv rebuild --env My-Project)
+assert_group_bits "$SP_ENV/.cvenv/image.json" r
+assert_group_bits "$SP_ENV/.cvenv/env.json" r
+if [ "$BACKEND" = squashfuse ]; then
+    assert_group_bits "$(mount_point_of My-Project)" r w x
+else
+    assert_group_bits "$SP_ENV/.cvenv/image.sif" r
+fi
+cv share My-Project --private
+assert_no_group_bits "$SP_ENV"
+if grep -q '"share"' "$SP_ENV/.cvenv/env.json"; then fail "share --private did not clear env.json"; fi
+cd "$T/work"
+cv unregister My-Project --delete --yes
+
+if [ "$BACKEND" = apptainer ]; then
+    step "wrap an image with several --bin-dir"
+    PREFIX_IN_IMAGE="$(sed -n 's/^ *"prefix": "\(.*\)",*$/\1/p' "$STORE_ENV/.cvenv/image.json")"
+    [ -n "$PREFIX_IN_IMAGE" ] || fail "no prefix recorded in $STORE_ENV/.cvenv/image.json"
+    cv wrap multi "$STORE_ENV/.cvenv/image.sif" --link --bin-dir /opt/cvenv/bin --bin-dir "$PREFIX_IN_IMAGE/bin"
+    cv_out list --env multi
+    assert_contains "$OUT" "/opt/cvenv/bin/pixi" "commands of a wrap with two --bin-dir"
+    assert_contains "$OUT" "$PREFIX_IN_IMAGE/bin/python" "commands of a wrap with two --bin-dir"
+    cv unregister multi --delete --yes
+fi
+
 # ---------------------------------------------------------------------------
 step "wrap-install --replace an existing conda env"
 # ---------------------------------------------------------------------------
@@ -398,6 +513,86 @@ fi
 OUT="$(cd / && "$OLD/bin/python" -c 'import six; print("ok")')" ||
     fail "$OLD/bin/python stopped working once the backup was deleted"
 assert_eq "$OUT" ok "original path after deleting the backup"
+
+# ---------------------------------------------------------------------------
+step "wrap-install, then --replace later; refusals; move a replaced env"
+# ---------------------------------------------------------------------------
+OLDWS2="$T/work/oldproj2"
+mkdir -p "$OLDWS2"
+cp "$OLDWS/pixi.toml" "$OLDWS2/pixi.toml"
+PIXI_CACHE_DIR="$cache" RATTLER_CACHE_DIR="$cache" "$PIXI" install -q --manifest-path "$OLDWS2/pixi.toml"
+OLD2="$OLDWS2/.pixi/envs/default"
+cv_out wrap-install later "$OLD2"
+assert_contains "$OUT" "--replace" "the advice after wrap-install without --replace"
+assert_file "$OLD2/conda-meta/history"   # untouched
+# a package installed after squashing: --replace must not silently drop it
+sleep 1
+SITE="$("$OLD2/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+assert_dir "$SITE"
+mkdir "$SITE/e2e_fake-1.0.dist-info"
+expect_fail "changed after it was squashed" wrap-install later "$OLD2" --replace
+rmdir "$SITE/e2e_fake-1.0.dist-info"
+if [ "$BACKEND" = squashfuse ]; then
+    # the image is tried at the original path; if that fails, the original comes back
+    # (a squashfuse that can't mount anything)
+    if OUT="$(CVENV_SQUASHFUSE=/bin/false "$BIN" wrap-install later "$OLD2" --replace 2>&1)"; then
+        fail "--replace succeeded although the image could not be mounted:"$'\n'"$OUT"
+    fi
+    assert_contains "$OUT" "the original tree was restored" "--replace when the image can't be mounted"
+    assert_file "$OLD2/conda-meta/history"
+    assert_missing "$OLD2/.cvenv-wrapped"
+fi
+cv wrap-install later "$OLD2" --replace
+[ -f "$OLD2/.cvenv-wrapped" ] || fail "no stub at $OLD2 after the second --replace"
+(cd / && "$OLD2/bin/python" -c "import six") || fail "$OLD2/bin/python does not work after --replace"
+rm -rf "$OLD2".cvenv-orig-*
+# the stub (possibly hidden by the mount the command above made) can't be re-squashed
+expect_fail "nothing to" rebuild --env later
+# moving the env re-points the stub (a mount on this node is released first)
+cv move later "$T/work/later-moved"
+# (checked before running anything: a mount over the stub would hide the link)
+assert_contains "$(readlink "$OLD2/bin")" "$T/work/later-moved" "the stub's bin after cvenv move"
+(cd / && "$OLD2/bin/python" -c "import six") || fail "$OLD2/bin/python does not work after cvenv move"
+unmount_below "$OLD2"
+cv unregister later --delete --yes
+
+step "wrap-install: a tree moved away (empty directory left) is never re-squashed"
+TINY="$T/work/tinytree"
+mkdir -p "$TINY/bin"
+printf '#!/bin/sh\necho tiny\n' >"$TINY/bin/tinyhello"
+chmod +x "$TINY/bin/tinyhello"
+cv wrap-install tiny "$TINY"
+SQ="$STORE/tiny/.cvenv/install.sqfs"
+size_before="$(stat -c %s "$SQ")"
+mv "$TINY" "$TINY.away"
+mkdir "$TINY"
+expect_fail "nothing to" rebuild --env tiny
+assert_eq "$(stat -c %s "$SQ")" "$size_before" "size of install.sqfs after the refused rebuild"
+cv_out run --env tiny tinyhello
+assert_eq "$OUT" tiny "a command of the moved-away tree, from its image"
+unmount_below "$TINY"
+cv unregister tiny --delete --yes
+rm -rf "$TINY" "$TINY.away"
+
+# ---------------------------------------------------------------------------
+step "switching backends (only where both are installed)"
+# ---------------------------------------------------------------------------
+OTHER=""
+if [ "$BACKEND" = squashfuse ] && command -v "${CVENV_APPTAINER:-apptainer}" >/dev/null; then
+    OTHER=apptainer
+elif [ "$BACKEND" = apptainer ] && command -v "${CVENV_SQUASHFUSE:-squashfuse_ll}" >/dev/null; then
+    OTHER=squashfuse
+fi
+if [ -n "$OTHER" ]; then
+    cv rebuild --env analysis --backend "$OTHER"
+    assert_eq "$(env_row analysis | awk '{print $2, $3}')" "$OTHER ok" "backend and status after switching"
+    cv run --env analysis python -c "import six, toolz"
+    cv rebuild --env analysis --backend "$BACKEND"
+    assert_status analysis ok
+    cv run --env analysis python -c "import six, toolz"
+else
+    echo "e2e: only $BACKEND is installed here; skipping" >&2
+fi
 
 # ---------------------------------------------------------------------------
 step "unregister --delete"
