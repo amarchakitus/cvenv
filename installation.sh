@@ -20,7 +20,7 @@
 #
 # Advanced
 #   --prefix DIR          install location of bin/cvenv (default: this checkout, or ~/.cvenv)
-#   --version vX.Y.Z      release to install (default: latest)
+#   --version vX.Y.Z      release to install (default: latest; X.Y.Z means vX.Y.Z)
 #   --repo OWNER/NAME     GitHub repo with the releases (default: amarchakitus/cvenv)
 #   --url URL, --binary FILE, --from-source, --keep-binary
 #                         where the cvenv binary comes from (default: download the release);
@@ -33,6 +33,8 @@
 #   --build-tmpdir DIR    node-local scratch for builds (default /tmp)
 #   --rebuild-mode MODE   where `cvenv rebuild` builds by default: local or slurm
 #   --rc-file FILE        shell rc to modify (default ~/.bashrc, or ~/.zshrc for zsh)
+#
+# Options that take a value also accept --option=VALUE.
 #
 # Machine settings go to <prefix>/etc/install.conf, user settings to ~/.config/cvenv/config.json.
 set -euo pipefail
@@ -56,10 +58,14 @@ F_MODE="" F_SLURM="" F_SLURM_SET=0 F_RC="" F_RCFILE="" F_PIXI="" F_APPT="" F_SQF
 PIXI_INSTALL=1 SQFS_INSTALL=1
 need() { [ $# -ge 2 ] || { echo "option $1 needs a value (see --help)" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
+    case "$1" in  # --option=VALUE -> --option VALUE (only for options that take a value)
+        --store=*|--slurm-args=*|--prefix=*|--version=*|--repo=*|--url=*|--binary=*|--backend=*|\
+        --pixi=*|--apptainer=*|--squashfuse=*|--build-tmpdir=*|--rebuild-mode=*|--rc-file=*)
+            set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
+    esac
     case "$1" in
         -y|--yes|--headless|--non-interactive) YES=1; shift ;;
         --store) need "$@"; F_STORE="$2"; shift 2 ;;
-        --store=*) F_STORE="${1#*=}"; shift ;;
         --slurm-args) need "$@"; F_SLURM="$2"; F_SLURM_SET=1; shift 2 ;;
         --modify-rc) F_RC=yes; shift ;;
         --no-modify-rc) F_RC=no; shift ;;
@@ -83,6 +89,7 @@ while [ $# -gt 0 ]; do
         *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
+case "$F_VERSION" in ""|v*|latest) ;; *) F_VERSION="v$F_VERSION" ;; esac  # 0.6.0 -> v0.6.0 (release tags)
 case "$F_MODE" in ""|local|slurm) ;; *) echo "--rebuild-mode must be local or slurm" >&2; exit 2 ;; esac
 case "$F_BACKEND" in ""|auto|apptainer|squashfuse) ;; *) echo "--backend must be auto, apptainer or squashfuse" >&2; exit 2 ;; esac
 
@@ -187,8 +194,14 @@ detect_squashfuse() {
     local p="${F_SQFS:-$(conf_get CVENV_INSTALL_SQUASHFUSE)}"
     [ -n "$p" ] && [ -x "$p" ] && { printf '%s' "$p"; return; }
     p="$(command -v squashfuse_ll || command -v squashfuse || true)"
-    [ -z "$p" ] && [ -x "$PREFIX/opt/squashfuse/usr/bin/squashfuse_ll" ] && p="$PREFIX/opt/squashfuse/usr/bin/squashfuse_ll"
+    [ -z "$p" ] && p="$(bundled_squashfuse "$PREFIX/opt/squashfuse")"
     printf '%s' "$p"
+}
+bundled_squashfuse() {  # bundled_squashfuse DIR -> squashfuse unpacked into DIR by this script
+    local f
+    for f in "$1/usr/bin/squashfuse_ll" "$1/bin/squashfuse_ll" "$1/usr/bin/squashfuse" "$1/bin/squashfuse"; do
+        if [ -x "$f" ]; then printf '%s' "$f"; return; fi
+    done
 }
 fuse_ok() { [ -e /dev/fuse ] && { command -v fusermount3 >/dev/null || command -v fusermount >/dev/null; }; }
 can_fetch_squashfuse() { command -v apt-get >/dev/null && command -v dpkg-deb >/dev/null && apt-cache show squashfuse >/dev/null 2>&1; }
@@ -207,7 +220,9 @@ URL="$F_URL"
 BINARY="$(expand_path "$F_BINARY")"
 SOURCE="${F_SOURCE:-download}"
 BACKEND="${F_BACKEND:-$(cfg_get backend)}"; BACKEND="${BACKEND:-auto}"
-BUILD_TMP="$(expand_path "${F_TMP:-$(conf_get CVENV_INSTALL_BUILD_TMPDIR)}")"; BUILD_TMP="${BUILD_TMP:-${CVENV_BUILD_TMPDIR:-/tmp}}"
+# flag > env var > user config (`cvenv config set build-tmpdir`) > install.conf of a previous run > /tmp
+BUILD_TMP="${F_TMP:-${CVENV_BUILD_TMPDIR:-$(cfg_get build-tmpdir)}}"; BUILD_TMP="${BUILD_TMP:-$(conf_get CVENV_INSTALL_BUILD_TMPDIR)}"
+BUILD_TMP="$(expand_path "${BUILD_TMP:-/tmp}")"
 MODE="${F_MODE:-$(cfg_get rebuild-mode)}"; MODE="${MODE:-local}"
 STORE="$(expand_path "${F_STORE:-$(cfg_get store)}")"; STORE="${STORE:-$HOME/.cvenv/envs}"
 if [ "$F_SLURM_SET" = 1 ]; then SLURM_ARGS="$F_SLURM"; else SLURM_ARGS="$(cfg_get slurm-args)"; fi
@@ -336,16 +351,22 @@ if [ "$INSTALL_SQFS" = 1 ]; then
     step "Fetching squashfuse"
     SQ_DIR="$PREFIX/opt/squashfuse"
     sq_tmp="$(mktemp -d "$SCRATCH/squashfuse-XXXXXX")"
+    # all (Pre)Depends, recursively; virtual packages (<name>) and what the host has are skipped
     sq_pkgs="squashfuse"
-    for p in $(apt-cache depends squashfuse 2>/dev/null | awk '/Depends:/ {print $2}' | tr -d '<>' | sort -u); do
-        dpkg -s "$p" >/dev/null 2>&1 || sq_pkgs="$sq_pkgs $p"
+    for p in $(apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts --no-breaks \
+                   --no-replaces --no-enhances squashfuse 2>/dev/null \
+               | awk '$1 ~ /^[|]?(Pre)?Depends:$/ && $2 !~ /^</ {print $2}' | sort -u); do
+        [ "$p" = squashfuse ] && continue
+        case "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)" in *"install ok installed"*) continue ;; esac
+        sq_pkgs="$sq_pkgs $p"
     done
     # shellcheck disable=SC2086  # $sq_pkgs is a space-separated package list
-    ( cd "$sq_tmp" && apt-get download $sq_pkgs >/dev/null 2>&1 ) || { rm -rf "$sq_tmp"; fail "apt-get download $sq_pkgs failed"; }
+    ( cd "$sq_tmp" && apt-get download $sq_pkgs >/dev/null ) || { rm -rf "$sq_tmp"; fail "apt-get download $sq_pkgs failed"; }
     rm -rf "$SQ_DIR"; mkdir -p "$SQ_DIR"
     for f in "$sq_tmp"/*.deb; do dpkg-deb -x "$f" "$SQ_DIR"; done
     rm -rf "$sq_tmp"
-    SQFS="$SQ_DIR/usr/bin/squashfuse_ll"
+    SQFS="$(bundled_squashfuse "$SQ_DIR")"
+    [ -n "$SQFS" ] || fail "the fetched packages have no squashfuse_ll or squashfuse in $SQ_DIR/usr/bin or $SQ_DIR/bin"
     triple="$(uname -m)-linux-gnu"
     sq_out="$(LD_LIBRARY_PATH="$SQ_DIR/usr/lib/$triple:$SQ_DIR/lib/$triple${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$SQFS" --help 2>&1 || true)"
     case "$sq_out" in *squashfuse*) ;; *) fail "the fetched squashfuse does not run ($SQFS): $sq_out" ;; esac
@@ -441,8 +462,10 @@ if [ "$USES" = squashfuse ] && ! supports squashfuse; then
     warn "$("$CVENV" --version) predates the squashfuse backend, so it can't build envs here."
     warn "Install a newer release, or build from a checkout: ./installation.sh --from-source"
 fi
-# an explicit build-tmpdir in the user config would shadow install.conf: keep them in sync
-if [ -n "$(cfg_get build-tmpdir)" ]; then cfg set build-tmpdir "$BUILD_TMP"; fi
+# an explicit build-tmpdir in the user config would shadow install.conf: when --build-tmpdir
+# changes it, update the user config too (without the flag, BUILD_TMP already came from there
+# unless $CVENV_BUILD_TMPDIR is set, which must not be saved over the user's choice)
+if [ -n "$F_TMP" ] && [ -n "$(cfg_get build-tmpdir)" ]; then cfg set build-tmpdir "$BUILD_TMP"; fi
 
 BLOCK_START="# >>> cvenv >>>"
 BLOCK_END="# <<< cvenv <<<"
@@ -450,10 +473,19 @@ block="$BLOCK_START
 export PATH=\"$PREFIX/bin:\$PATH\"
 eval \"\$(\"$CVENV\" shell-init)\"
 $BLOCK_END"
+rc_block_complete() {  # rc_block_complete FILE: every start line has an end line after it
+    awk -v s="$BLOCK_START" -v e="$BLOCK_END" '$0 == s { inblk = 1 } $0 == e && inblk { inblk = 0; n++ }
+        END { exit !(n > 0 && !inblk) }' "$1"
+}
 if [ "$MODIFY_RC" = yes ]; then
     step "Setting up $(tildify "$RCFILE")"
     touch "$RCFILE"
-    if grep -qF "$BLOCK_START" "$RCFILE"; then
+    if grep -qF "$BLOCK_START" "$RCFILE" && ! rc_block_complete "$RCFILE"; then
+        # replacing up to a missing end line would delete the rest of the file
+        warn "$(tildify "$RCFILE") has a '$BLOCK_START' line without a matching '$BLOCK_END' line after it;"
+        warn "it was left unchanged: update the cvenv block in it by hand (see below)"
+        MODIFY_RC=no
+    elif grep -qF "$BLOCK_START" "$RCFILE"; then
         # replace the existing block (the install may have moved)
         tmp="$(mktemp)"
         awk -v s="$BLOCK_START" -v e="$BLOCK_END" '$0==s{skip=1} !skip{print} $0==e{skip=0}' "$RCFILE" > "$tmp"
