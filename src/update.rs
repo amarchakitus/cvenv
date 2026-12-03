@@ -8,6 +8,7 @@
 use crate::config;
 use crate::util::{info, is_writable, sha256_file, warn, which};
 use anyhow::{anyhow, bail, Context, Result};
+use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -34,12 +35,92 @@ fn triple() -> Option<&'static str> {
     }
 }
 
-/// "v0.3.0", "0.3.0" or "cvenv 0.3.0" -> [0, 3, 0]
-pub fn parse_version(s: &str) -> Option<Vec<u64>> {
+/// A release version: the numeric part and an optional pre-release (`rc.1` in `0.6.0-rc.1`).
+/// Ordered like semver: a pre-release sorts below its release, pre-release identifiers are
+/// compared one by one (numeric ones numerically, and below alphanumeric ones).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    pub nums: Vec<u64>,
+    pub pre: Option<String>,
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.nums
+            .cmp(&other.nums)
+            .then_with(|| match (&self.pre, &other.pre) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(a), Some(b)) => cmp_pre(a, b),
+            })
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Compare pre-release strings identifier by identifier (semver §11). Falls back to a plain
+/// string comparison so that `Ord` agrees with `Eq` (e.g. `rc.01` vs `rc.1`).
+fn cmp_pre(a: &str, b: &str) -> Ordering {
+    let ident = |x: &str, y: &str| match (x.parse::<u64>(), y.parse::<u64>()) {
+        (Ok(m), Ok(n)) => m.cmp(&n),
+        (Ok(_), Err(_)) => Ordering::Less,
+        (Err(_), Ok(_)) => Ordering::Greater,
+        (Err(_), Err(_)) => x.cmp(y),
+    };
+    let (mut xs, mut ys) = (a.split('.'), b.split('.'));
+    loop {
+        match (xs.next(), ys.next()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => match ident(x, y) {
+                Ordering::Equal => {}
+                o => return o,
+            },
+        }
+    }
+}
+
+/// "v0.3.0", "0.3.0", "cvenv 0.3.0", "0.6.0-rc.1" or "0.6.0+build.5" -> a `Version`
+/// (build metadata after `+` is ignored). `None` if it isn't a version.
+pub fn parse_version(s: &str) -> Option<Version> {
     let word = s.split_whitespace().last()?;
     let v = word.strip_prefix('v').unwrap_or(word);
-    let parts: Option<Vec<u64>> = v.split('.').map(|p| p.parse().ok()).collect();
-    parts.filter(|p| !p.is_empty())
+    let v = match v.split_once('+') {
+        Some((v, build)) if !build.is_empty() => v,
+        Some(_) => return None,
+        None => v,
+    };
+    let (core, pre) = match v.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (v, None),
+    };
+    let valid_ident =
+        |i: &str| !i.is_empty() && i.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if let Some(p) = pre {
+        if !p.split('.').all(valid_ident) {
+            return None;
+        }
+    }
+    let nums = core
+        .split('.')
+        .map(|p| {
+            if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
+                p.parse().ok()
+            } else {
+                None
+            }
+        })
+        .collect::<Option<Vec<u64>>>()?;
+    Some(Version {
+        nums,
+        pre: pre.map(str::to_string),
+    })
 }
 
 pub fn is_newer(candidate: &str, current: &str) -> bool {
@@ -62,6 +143,57 @@ fn normalize_tag(v: &str) -> String {
 fn tag_from_url(url: &str) -> Option<String> {
     let (_, tag) = url.trim().trim_end_matches('/').rsplit_once("/tag/")?;
     (!tag.is_empty() && !tag.contains('/')).then(|| tag.to_string())
+}
+
+/// `OWNER/REPO` of a `https://github.com/OWNER/REPO/releases` base URL.
+fn github_repo(base: &str) -> Option<String> {
+    let repo = base
+        .trim()
+        .trim_end_matches('/')
+        .strip_prefix("https://github.com/")?
+        .strip_suffix("/releases")?;
+    let (owner, name) = repo.split_once('/')?;
+    let ok = |s: &str| !s.is_empty() && !s.contains('/');
+    (ok(owner) && ok(name)).then(|| repo.to_string())
+}
+
+/// The last `Location:` header in wget's `--server-response` output.
+fn last_location(wget_output: &str) -> Option<String> {
+    wget_output
+        .lines()
+        .rev()
+        .find_map(|l| {
+            let (key, rest) = l.trim().split_once(':')?;
+            key.eq_ignore_ascii_case("location")
+                .then(|| rest.split_whitespace().next())
+                .flatten()
+        })
+        .map(str::to_string)
+}
+
+/// Fetch `url` with curl or wget and return the body (read from stdout: no temp file).
+fn fetch(url: &str) -> Result<String> {
+    let out = if let Some(curl) = which("curl") {
+        Command::new(curl)
+            .args(["-fsL", "--retry", "3"])
+            .arg(url)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()?
+    } else if let Some(wget) = which("wget") {
+        Command::new(wget)
+            .args(["-q", "-O", "-"])
+            .arg(url)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()?
+    } else {
+        bail!("curl or wget is needed to download updates");
+    };
+    if !out.status.success() {
+        bail!("download failed: {}", url);
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Download `url` to `dest` with curl or wget.
@@ -95,8 +227,8 @@ fn download(url: &str, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The newest release tag: follow the `releases/latest` redirect (no API rate limit), or
-/// ask the GitHub API when curl isn't available.
+/// The newest release tag: follow the `releases/latest` redirect (no API rate limit), or,
+/// without curl, ask the GitHub API (GitHub URLs) or follow the redirect with wget.
 fn latest_tag(base: &str) -> Result<String> {
     if let Some(curl) = which("curl") {
         let out = Command::new(curl)
@@ -121,22 +253,32 @@ fn latest_tag(base: &str) -> Result<String> {
             return Ok(tag);
         }
     }
-    if let Some(repo) = base
-        .strip_prefix("https://github.com/")
-        .and_then(|r| r.strip_suffix("/releases"))
-    {
-        let tmp = std::env::temp_dir().join(format!("cvenv-latest-{}.json", std::process::id()));
-        let res = download(
-            &format!("https://api.github.com/repos/{}/releases/latest", repo),
-            &tmp,
-        );
-        let text = fs::read_to_string(&tmp).unwrap_or_default();
-        let _ = fs::remove_file(&tmp);
-        res?;
+    if let Some(repo) = github_repo(base) {
+        let text = fetch(&format!(
+            "https://api.github.com/repos/{}/releases/latest",
+            repo
+        ))?;
         let v: serde_json::Value =
             serde_json::from_str(&text).context("parsing the GitHub API response")?;
         if let Some(t) = v.get("tag_name").and_then(|t| t.as_str()) {
             return Ok(t.to_string());
+        }
+    } else if which("curl").is_none() {
+        if let Some(wget) = which("wget") {
+            // The headers (and wget's own "Location: ... [following]" lines) go to stderr.
+            let out = Command::new(wget)
+                .args(["--max-redirect=20", "--spider", "--server-response"])
+                .arg(format!("{}/latest", base))
+                .stdin(Stdio::null())
+                .output()?;
+            let text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if let Some(tag) = last_location(&text).and_then(|l| tag_from_url(&l)) {
+                return Ok(tag);
+            }
         }
     }
     bail!("could not find the latest release at {}", base)
@@ -152,9 +294,71 @@ impl Drop for TempFile {
     }
 }
 
-/// Download release `tag` from `base`, verify it and atomically replace `target` with it.
-/// Returns the new binary's version string. On any error `target` is left untouched.
-pub fn install_release(base: &str, tag: &str, triple: &str, target: &Path) -> Result<String> {
+/// Check the GitHub artifact attestation of `bin` with `gh attestation verify`: it must have
+/// been built by `repo`'s CI workflow.
+fn check_attestation(gh: &Path, bin: &Path, repo: &str) -> Result<()> {
+    let out = Command::new(gh)
+        .args(["attestation", "verify"])
+        .arg(bin)
+        .args(["--repo", repo, "--signer-workflow"])
+        .arg(format!("{}/.github/workflows/ci.yml", repo))
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("running {}", gh.display()))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let lower = err.to_lowercase();
+    let auth = ["auth", "login", "401", "403", "token", "credential"]
+        .iter()
+        .any(|k| lower.contains(k));
+    bail!(
+        "attestation verification failed for the downloaded binary{}{}",
+        if err.is_empty() {
+            String::new()
+        } else {
+            format!(":\n{}", err)
+        },
+        if auth {
+            "\n(is the GitHub CLI logged in? run `gh auth login`)"
+        } else {
+            ""
+        }
+    )
+}
+
+/// Download release `tag` from `base`, verify it (sha256; with `verify_attestation` also its
+/// GitHub attestation, before the binary is ever run) and atomically replace `target` with
+/// it. Returns the new binary's version string. On any error `target` is left untouched.
+pub fn install_release(
+    base: &str,
+    tag: &str,
+    triple: &str,
+    target: &Path,
+    verify_attestation: bool,
+) -> Result<String> {
+    if parse_version(tag).is_none() {
+        bail!("'{}' is not a release version", tag);
+    }
+    let attest = if verify_attestation {
+        let repo = github_repo(base).ok_or_else(|| {
+            anyhow!(
+                "--verify-attestation needs a GitHub releases URL \
+                 (https://github.com/OWNER/REPO/releases), not {}",
+                base
+            )
+        })?;
+        let gh = which("gh").ok_or_else(|| {
+            anyhow!(
+                "--verify-attestation needs the GitHub CLI (gh), which is not on PATH: \
+                 install the GitHub CLI and run `gh auth login`, or omit --verify-attestation"
+            )
+        })?;
+        Some((gh, repo))
+    } else {
+        None
+    };
     let dir = target
         .parent()
         .ok_or_else(|| anyhow!("{} has no parent directory", target.display()))?;
@@ -184,6 +388,9 @@ pub fn install_release(base: &str, tag: &str, triple: &str, target: &Path) -> Re
             want,
             got
         );
+    }
+    if let Some((gh, repo)) = &attest {
+        check_attestation(gh, &new_path, repo)?;
     }
 
     use std::os::unix::fs::PermissionsExt;
@@ -218,7 +425,12 @@ fn action_message(current: &str, tag: &str) -> (String, bool) {
     }
 }
 
-pub fn self_update(check: bool, version: Option<String>, force: bool) -> Result<()> {
+pub fn self_update(
+    check: bool,
+    version: Option<String>,
+    force: bool,
+    verify_attestation: bool,
+) -> Result<()> {
     let current = env!("CARGO_PKG_VERSION");
     let exe = config::exe_path();
     let base = releases_url();
@@ -284,7 +496,7 @@ pub fn self_update(check: bool, version: Option<String>, force: bool) -> Result<
         (msg, false) => info(&msg),
         (msg, true) => warn(&msg),
     }
-    let new_version = install_release(&base, &tag, triple, &exe)?;
+    let new_version = install_release(&base, &tag, triple, &exe, verify_attestation)?;
     info(&format!("installed {} at {}", new_version, exe.display()));
     info("pixi, squashfuse and your settings are unchanged; re-run installation.sh to refresh those too");
     Ok(())
@@ -296,8 +508,14 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert_eq!(parse_version("v0.3.0"), Some(vec![0, 3, 0]));
-        assert_eq!(parse_version("cvenv 0.10.1"), Some(vec![0, 10, 1]));
+        let v = |nums: &[u64], pre: Option<&str>| {
+            Some(Version {
+                nums: nums.to_vec(),
+                pre: pre.map(str::to_string),
+            })
+        };
+        assert_eq!(parse_version("v0.3.0"), v(&[0, 3, 0], None));
+        assert_eq!(parse_version("cvenv 0.10.1"), v(&[0, 10, 1], None));
         assert_eq!(parse_version("latest"), None);
         assert!(is_newer("v0.10.0", "0.9.9"));
         assert!(is_newer("v1.0.0", "0.3.0"));
@@ -306,6 +524,72 @@ mod tests {
         assert!(!is_newer("garbage", "0.3.0"));
         assert_eq!(normalize_tag("0.3.0"), "v0.3.0");
         assert_eq!(normalize_tag("v0.3.0"), "v0.3.0");
+    }
+
+    #[test]
+    fn pre_release_versions() {
+        let p = |s: &str| parse_version(s).unwrap();
+        assert_eq!(p("v0.6.0-rc.1").nums, vec![0, 6, 0]);
+        assert_eq!(p("v0.6.0-rc.1").pre.as_deref(), Some("rc.1"));
+        assert_eq!(p("cvenv 0.6.0-rc.1"), p("v0.6.0-rc.1"));
+        assert!(p("v0.6.0-rc.1") < p("v0.6.0"));
+        assert!(p("0.6.0-rc.1") < p("0.6.0-rc.2"));
+        assert!(p("0.6.0-rc.2") < p("0.6.0-rc.10"));
+        assert!(p("0.6.0-1") < p("0.6.0-alpha"));
+        assert!(p("0.6.0-alpha") < p("0.6.0-alpha.1"));
+        assert!(p("0.6.0-alpha.1") < p("0.6.0-beta"));
+        assert!(p("0.5.9") < p("0.6.0-rc.1"));
+        assert!(p("0.10.0") > p("0.9.0"));
+        // build metadata is ignored
+        assert_eq!(p("0.6.0+abc.1"), p("0.6.0"));
+        assert_eq!(p("v0.6.0-rc.1+build.5"), p("0.6.0-rc.1"));
+        assert!(is_newer("v0.6.0", "0.6.0-rc.1"));
+        assert!(is_newer("v0.6.0-rc.2", "0.6.0-rc.1"));
+        assert!(!is_newer("v0.6.0-rc.1", "0.6.0"));
+        for bad in [
+            "garbage",
+            "",
+            "v",
+            "0.6.0-",
+            "0.6.0+",
+            "0.6.0-rc..1",
+            "0.6.0-rc_1",
+            "0..6",
+            "0.6.x",
+            "+1.2",
+            "1.+2",
+            "-1.2",
+            "cvenv: error: something broke",
+        ] {
+            assert_eq!(parse_version(bad), None, "{:?}", bad);
+        }
+    }
+
+    #[test]
+    fn github_repos() {
+        assert_eq!(
+            github_repo("https://github.com/o/r/releases").as_deref(),
+            Some("o/r")
+        );
+        assert_eq!(
+            github_repo("https://github.com/o/r/releases/").as_deref(),
+            Some("o/r")
+        );
+        assert_eq!(github_repo("https://github.com/o/releases"), None);
+        assert_eq!(github_repo("https://github.com/o/r/x/releases"), None);
+        assert_eq!(github_repo("https://mirror.example.com/o/r/releases"), None);
+        assert_eq!(github_repo("file:///tmp/releases"), None);
+    }
+
+    #[test]
+    fn wget_locations() {
+        let out = "Spider mode enabled.\n  HTTP/1.1 302 Found\n  Location: https://github.com/o/r/releases/tag/v0.5.0 [following]\n\
+                   Location: https://example.com/r/releases/tag/v0.6.0 [following]\n  HTTP/1.1 200 OK\n";
+        assert_eq!(
+            last_location(out).and_then(|l| tag_from_url(&l)).as_deref(),
+            Some("v0.6.0")
+        );
+        assert_eq!(last_location("HTTP/1.1 200 OK\n"), None);
     }
 
     #[test]
@@ -405,7 +689,7 @@ mod tests {
         let r = FakeRelease::new("ok");
         r.publish("v9.9.9", "#!/bin/sh\necho 'cvenv 9.9.9'\n", false);
         let t = r.target();
-        let v = install_release(&r.base(), "v9.9.9", "test-triple", &t).unwrap();
+        let v = install_release(&r.base(), "v9.9.9", "test-triple", &t, false).unwrap();
         assert_eq!(v, "cvenv 9.9.9");
         assert!(fs::read_to_string(&t).unwrap().contains("9.9.9"));
         assert!(no_leftovers(t.parent().unwrap()));
@@ -427,7 +711,7 @@ mod tests {
             ("v3.0.0", "reports"),
             ("v4.0.0", "no binary"),
         ] {
-            let e = install_release(&r.base(), tag, "test-triple", &t).unwrap_err();
+            let e = install_release(&r.base(), tag, "test-triple", &t, false).unwrap_err();
             assert!(format!("{:#}", e).contains(why), "{}: {:#}", tag, e);
             assert_eq!(
                 fs::read_to_string(&t).unwrap(),
@@ -436,6 +720,28 @@ mod tests {
                 tag
             );
         }
+        assert!(no_leftovers(t.parent().unwrap()));
+    }
+
+    #[test]
+    fn install_rejects_non_version_tags_and_bad_attestation_urls() {
+        let r = FakeRelease::new("attest");
+        let t = r.target();
+        r.publish("latest", "#!/bin/sh\necho garbage\n", false);
+        r.publish("v1.0.0", "#!/bin/sh\necho 'cvenv 1.0.0'\n", false);
+        let e = install_release(&r.base(), "latest", "test-triple", &t, false).unwrap_err();
+        assert!(
+            format!("{:#}", e).contains("not a release version"),
+            "{:#}",
+            e
+        );
+        let e = install_release(&r.base(), "v1.0.0", "test-triple", &t, true).unwrap_err();
+        assert!(
+            format!("{:#}", e).contains("GitHub releases URL"),
+            "{:#}",
+            e
+        );
+        assert_eq!(fs::read_to_string(&t).unwrap(), "old binary");
         assert!(no_leftovers(t.parent().unwrap()));
     }
 }
