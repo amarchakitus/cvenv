@@ -40,6 +40,53 @@ pub fn parse_base_image(r: &str) -> (String, String) {
     ("docker".into(), r.to_string())
 }
 
+/// Base image of Apptainer builds unless `base-image` is set. Pinned (not `latest`, not the
+/// host pixi's version): `%setup` copies the host pixi into the image, so this only provides
+/// the OS. Bump it deliberately in releases (check the tag exists for amd64 and arm64).
+pub const DEFAULT_BASE_IMAGE: &str = "docker://ghcr.io/prefix-dev/pixi:0.84.2-noble";
+
+/// PATH while capturing the pixi activation in `%post`; only entries in front of it are kept.
+const ACTIVATION_BASE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// Runs (with bash, in a clean environment) inside `%post`: evaluates the pixi activation and
+/// writes it as a POSIX sh script (`$OUT/activate.sh`, becomes 91-cvenv.sh) plus the env
+/// prefix (`$OUT/prefix`). Values are single-quoted, so multi-line values survive, and PATH
+/// is extended, not replaced (the base image's PATH, e.g. /usr/local/cuda/bin, stays).
+const CAPTURE_SCRIPT: &str = r#"set -eu
+h="$("$_CVENV_PIXI" shell-hook --frozen --manifest-path "$_CVENV_M" -e "$_CVENV_E" --shell bash)" || exit 1
+eval "$h"
+unset CONDA_OVERRIDE_CUDA
+if [ -z "${CONDA_PREFIX:-}" ]; then
+    echo 'cvenv: capturing the pixi activation failed' >&2
+    exit 1
+fi
+printf '%s\n' "$CONDA_PREFIX" > "$_CVENV_OUT/prefix"
+_cvenv_sq() { local q="'" r="'\\''"; local v="${1//"$q"/"$r"}"; printf "'%s'" "$v"; }
+pre=""
+IFS=: read -r -a _cvenv_parts <<< "$PATH"
+for p in "${_cvenv_parts[@]}"; do
+    [ -n "$p" ] || continue
+    case ":$_CVENV_BASE_PATH:" in
+        *":$p:"*) ;;
+        *) pre="${pre:+$pre:}$p" ;;
+    esac
+done
+{
+    printf '# cvenv: pixi activation of environment %s (generated at build time)\n' "$_CVENV_E"
+    for v in $(compgen -e | LC_ALL=C sort); do
+        case "$v" in
+            PATH|PWD|OLDPWD|SHLVL|_|HOME|PS1|CONDA_OVERRIDE_CUDA|_CVENV_*) continue ;;
+        esac
+        printf 'export %s=%s\n' "$v" "$(_cvenv_sq "${!v}")"
+    done
+    if [ -n "$pre" ]; then
+        printf 'export PATH=%s:"$PATH:/opt/cvenv/bin"\n' "$(_cvenv_sq "$pre")"
+    else
+        printf 'export PATH="$PATH:/opt/cvenv/bin"\n'
+    fi
+} > "$_CVENV_OUT/activate.sh"
+"#;
+
 /// `incremental_from`: start from this existing image of the env (only the pixi
 /// install delta is applied; post-commands already ran when it was built).
 fn make_deffile(
@@ -89,9 +136,9 @@ fn make_deffile(
         "    export PIXI_CACHE_DIR=/cvenv-build/cache RATTLER_CACHE_DIR=/cvenv-build/cache UV_CACHE_DIR=/cvenv-build/cache/uv".into(),
         "    export PIXI_NO_PROGRESS=true".into(),
     ];
-    if let Some(c) = cuda {
+    if let Some(c) = &cuda {
         // pixi checks [system-requirements] against the build machine, which usually has no GPU
-        l.push(format!("    export CONDA_OVERRIDE_CUDA={}", q(&c)));
+        l.push(format!("    export CONDA_OVERRIDE_CUDA={}", q(c)));
     }
     if !post.is_empty() {
         l.push("    # ---- [tool.cvenv] post-commands ----".into());
@@ -115,23 +162,29 @@ fn make_deffile(
     }
     l.extend([
         "    \"$PIXI\" install --manifest-path \"$M\" -e \"$E\"".to_string(),
-        format!("    PREFIX=$(ls -d {}/*/envs/\"$E\" | head -n 1)", IMG_ENVS),
+        "    # Capture the pixi activation (incl. activate.d scripts) as a static env script"
+            .to_string(),
+        format!("    BASE_PATH={}", ACTIVATION_BASE_PATH),
+        "    cat > \"$OUT/capture.sh\" <<'CVENV_CAPTURE_EOF'".to_string(),
+    ]);
+    // at column 0: the heredoc body and its terminator
+    l.push(CAPTURE_SCRIPT.trim_end().to_string());
+    l.push("CVENV_CAPTURE_EOF".to_string());
+    // a clean environment, every value quoted (paths may contain spaces)
+    let mut envi = String::from(
+        "env -i HOME=/root PATH=\"$BASE_PATH\" _CVENV_PIXI=\"$PIXI\" _CVENV_M=\"$M\" _CVENV_E=\"$E\" \
+         _CVENV_OUT=\"$OUT\" _CVENV_BASE_PATH=\"$BASE_PATH\"",
+    );
+    if let Some(c) = &cuda {
+        envi.push_str(&format!(" CONDA_OVERRIDE_CUDA={}", q(c)));
+    }
+    l.extend([
+        format!("    _run_clean() {{ {} \"$@\"; }}", envi),
+        "    _run_clean bash --noprofile --norc \"$OUT/capture.sh\"".to_string(),
+        "    PREFIX=\"$(cat \"$OUT/prefix\")\"".to_string(),
         format!("    ln -sfn \"$PREFIX\" {}/env", IMG_ROOT),
-        "    printf '%s\\n' \"$PREFIX\" > \"$OUT/prefix\"".to_string(),
-        "    # Capture the pixi activation (incl. activate.d scripts) as a static env script".to_string(),
-        "    BASE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string(),
-        "    _ENVI=\"env -i HOME=/root PATH=$BASE_PATH _CVENV_PIXI=$PIXI _CVENV_M=$M _CVENV_E=$E${CONDA_OVERRIDE_CUDA:+ CONDA_OVERRIDE_CUDA=$CONDA_OVERRIDE_CUDA}\"".to_string(),
-        "    $_ENVI bash --noprofile --norc -c 'export -p' | sort > \"$OUT/env.before\"".to_string(),
-        "    $_ENVI bash --noprofile --norc -c 'h=\"$(\"$_CVENV_PIXI\" shell-hook --frozen --manifest-path \"$_CVENV_M\" -e \"$_CVENV_E\" --shell bash)\" || exit 1; eval \"$h\"; unset CONDA_OVERRIDE_CUDA; export -p' > \"$OUT/env.after.raw\"".to_string(),
-        "    sort \"$OUT/env.after.raw\" > \"$OUT/env.after\"".to_string(),
-        "    grep -q '^declare -x CONDA_PREFIX=' \"$OUT/env.after\" || { echo 'cvenv: capturing the pixi activation failed' >&2; exit 1; }".to_string(),
-        "    {".to_string(),
-        "      echo '# cvenv: pixi activation of environment '\"$E\"' (generated at build time)'".to_string(),
-        "      comm -13 \"$OUT/env.before\" \"$OUT/env.after\" | grep -E '^declare -x [A-Za-z_][A-Za-z0-9_]*=' | grep -Ev '^declare -x (PWD|OLDPWD|SHLVL|_|HOME|PS1|_CVENV_[A-Z]+)=' | sed 's/^declare -x /export /'".to_string(),
-        format!("      echo 'export PATH=\"$PATH:{}/bin\"'", IMG_ROOT),
-        "    } > /.singularity.d/env/91-cvenv.sh".to_string(),
+        "    cp \"$OUT/activate.sh\" /.singularity.d/env/91-cvenv.sh".to_string(),
         "    chmod 644 /.singularity.d/env/91-cvenv.sh".to_string(),
-        "    cp /.singularity.d/env/91-cvenv.sh \"$OUT/activate.sh\"".to_string(),
         "    ls -1 \"$PREFIX/bin\" > \"$OUT/bin-list\" 2>/dev/null || true".to_string(),
         "    \"$PIXI\" list --frozen --manifest-path \"$M\" -e \"$E\" > \"$OUT/packages.txt\" 2>&1 || true".to_string(),
         format!("    mkdir -p {}/src", IMG_ROOT),
@@ -165,10 +218,7 @@ pub fn build_tmp_root() -> Result<PathBuf> {
 /// The bind-path variable for `app` (SingularityCE reads SINGULARITY_BINDPATH; setting both
 /// makes Apptainer complain) and its value: binds already set by the site or user, then ours.
 fn build_bind_path(app: &Path, binds: &[String]) -> (&'static str, String) {
-    let singularity = app
-        .file_name()
-        .is_some_and(|n| n.to_string_lossy().starts_with("singularity"));
-    let var = if singularity {
+    let var = if is_singularity(app) {
         "SINGULARITY_BINDPATH"
     } else {
         "APPTAINER_BINDPATH"
@@ -182,14 +232,28 @@ fn build_bind_path(app: &Path, binds: &[String]) -> (&'static str, String) {
     (var, value)
 }
 
-fn default_base_image(pixi_host: &Path) -> String {
-    if let Some(v) = config::value("base-image") {
-        return v;
-    }
-    format!(
-        "docker://ghcr.io/prefix-dev/pixi:{}",
-        pixi_version(pixi_host).unwrap_or_else(|| "latest".into())
-    )
+/// The `base-image` setting, else `DEFAULT_BASE_IMAGE`.
+pub fn default_base_image() -> String {
+    config::value("base-image")
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_BASE_IMAGE.to_string())
+}
+
+/// Extra `apptainer build` arguments: the `build-apptainer-args` setting (shell words), then
+/// the env's `[tool.cvenv] build-apptainer-args` list (e.g. `--fakeroot` where unprivileged
+/// user namespaces are disabled). Not part of `build_cfg_hash`: they don't change the image.
+pub fn build_apptainer_args(env: &Env) -> Vec<String> {
+    let mut v: Vec<String> = config::value("build-apptainer-args")
+        .map(|a| split_shell_words(&a))
+        .unwrap_or_default();
+    v.extend(env.cfg_str_list("build-apptainer-args"));
+    v
+}
+
+/// `SINGULARITY_*` instead of `APPTAINER_*` variables for `app`?
+pub fn is_singularity(app: &Path) -> bool {
+    app.file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with("singularity"))
 }
 
 /// Hash of what the image's base layer depends on (base image + build-relevant settings).
@@ -202,18 +266,26 @@ fn build_cfg_hash(env: &Env, base: &str) -> String {
         }
     }
     m.insert("__base__".into(), base.to_string());
+    // pixi names its env directory after the workspace: a rename can't be applied in place
+    if let Some(w) = env.workspace_name() {
+        m.insert("__workspace__".into(), w);
+    }
     sha256_bytes(serde_json::to_string(&m).unwrap_or_default().as_bytes())
 }
 
 /// Why an incremental build is not possible (None = it is).
 fn incremental_blocker(env: &Env, base_hash: &str) -> Option<String> {
+    let meta = match env.meta() {
+        Some(m) => m,
+        None if !env.built() => return Some("there is no previous image".into()),
+        None => return Some("the previous image has no build metadata".into()),
+    };
+    if meta.backend != Backend::Apptainer {
+        return Some("the previous image was built with the squashfuse backend".into());
+    }
     if !env.built() {
         return Some("there is no previous image".into());
     }
-    let meta = match env.meta() {
-        Some(m) => m,
-        None => return Some("the previous image has no build metadata".into()),
-    };
     if meta.build_cfg.as_deref() != Some(base_hash) {
         return Some(
             "the base image or post-commands changed (or the image predates incremental support)"
@@ -290,7 +362,7 @@ pub fn build_env(
         .cfg()
         .get("base-image")
         .map(crate::env::toml_to_string)
-        .unwrap_or_else(|| default_base_image(&pixi_host));
+        .unwrap_or_else(default_base_image);
     let tmp_root = build_tmp_root()?;
     let work = tmp_root.join(format!("build-{}-{}", env.name, std::process::id()));
     remove_tree(&work);
@@ -321,14 +393,14 @@ pub fn build_env(
     let def = make_deffile(env, &pixi_host, &base, update, from_image.as_deref());
     fs::write(&deffile, &def)?;
 
-    let partial = PathBuf::from(format!("{}.partial", env.image().display()));
+    // not env.image(): while switching from squashfuse that still names the .sqfs image
+    let target_image = env.art().join(crate::env::IMAGE_NAME);
+    let partial = PathBuf::from(format!("{}.partial", target_image.display()));
     let log_path = env.art().join("build.log");
-    let args: Vec<String> = vec![
-        "build".into(),
-        "--force".into(),
-        partial.to_string_lossy().to_string(),
-        deffile.to_string_lossy().to_string(),
-    ];
+    let mut args: Vec<String> = vec!["build".into(), "--force".into()];
+    args.extend(build_apptainer_args(env));
+    args.push(partial.to_string_lossy().to_string());
+    args.push(deffile.to_string_lossy().to_string());
     // Binds for %post go through APPTAINER_BINDPATH, not `build --bind`: Apptainer passes
     // `build --bind` paths to the nested %post exec both as -B and as APPTAINER_BINDPATH,
     // so each would be mounted twice ("destination is already in the mount point list").
@@ -354,7 +426,7 @@ pub fn build_env(
     info(&format!("  manifest   : {}", env.manifest.display()));
     info(&format!("  base image : {}", base));
     info(&format!("  build dir  : {}", work.display()));
-    info(&format!("  image      : {}", env.image().display()));
+    info(&format!("  image      : {}", target_image.display()));
     let t0 = Instant::now();
 
     let mut log =
@@ -396,7 +468,7 @@ pub fn build_env(
     }
 
     // Atomic swap: running jobs keep using the old (now unlinked) image.
-    fs::rename(&partial, env.image())?;
+    fs::rename(&partial, &target_image)?;
     let bins: Vec<String> = match fs::read_to_string(out.join("bin-list")) {
         Ok(s) => s
             .lines()
@@ -415,7 +487,7 @@ pub fn build_env(
         }
     }
 
-    let image_size = fs::metadata(env.image())?.len();
+    let image_size = fs::metadata(&target_image)?.len();
     let fresh = Env::new(&env.name, &env.record()); // re-read the manifest: the build may have touched it
     let prefix = fs::read_to_string(out.join("prefix"))
         .ok()
@@ -462,7 +534,7 @@ pub fn build_env(
         "built '{}' in {:.0}s: {} ({}, {} commands shimmed)",
         env.name,
         t0.elapsed().as_secs_f64(),
-        env.image().display(),
+        target_image.display(),
         human_size(image_size),
         n
     ));
@@ -698,6 +770,81 @@ pub fn submit_slurm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deffile_quotes_paths_and_extends_path() {
+        let dir =
+            std::env::temp_dir().join(format!("cvenv-test-def-{}/My Project", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("pixi.toml"), "[workspace]\nname = \"p\"\n").unwrap();
+        let env = Env::new(
+            "p",
+            &crate::env::Record {
+                path: dir.clone(),
+                manifest: dir.join("pixi.toml"),
+                kind: Kind::Pixi,
+                pixi_env: "default".into(),
+                created: None,
+            },
+        );
+        let def = make_deffile(
+            &env,
+            Path::new("/opt/pixi bin/pixi"),
+            DEFAULT_BASE_IMAGE,
+            false,
+            None,
+        );
+        // every path is quoted; no unquoted variable holds the env -i command line
+        assert!(def.contains(&format!("    M={}", qp(&dir.join("pixi.toml")))));
+        assert!(def.contains("cp '/opt/pixi bin/pixi'"));
+        assert!(!def.contains("$_ENVI"));
+        assert!(def.contains("_CVENV_M=\"$M\""));
+        // the prefix comes from the activation, not a directory listing
+        assert!(!def.contains("ls -d"));
+        assert!(def.contains("printf '%s\\n' \"$CONDA_PREFIX\""));
+        // PATH is extended at runtime, never replaced by the build-time value
+        assert!(def.contains("export PATH=%s:\"$PATH:/opt/cvenv/bin\""));
+        // the heredoc terminator is at column 0
+        assert!(def.lines().any(|l| l == "CVENV_CAPTURE_EOF"));
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn squeue_states() {
+        use SlurmJob::*;
+        assert_eq!(
+            classify_squeue(true, "PENDING\n", ""),
+            Active("PENDING".into())
+        );
+        assert_eq!(
+            classify_squeue(true, "REQUEUE_HOLD\n", ""),
+            Active("REQUEUE_HOLD".into())
+        );
+        assert_eq!(classify_squeue(true, "COMPLETED\n", ""), Done);
+        assert_eq!(classify_squeue(true, "CANCELLED by 123\n", ""), Done);
+        assert_eq!(classify_squeue(true, "", ""), Done);
+        assert_eq!(
+            classify_squeue(false, "", "slurm_load_jobs error: Invalid job id specified"),
+            Done
+        );
+        assert_eq!(
+            classify_squeue(
+                false,
+                "",
+                "slurm_load_jobs error: Unable to contact slurm controller"
+            ),
+            Unknown
+        );
+    }
+
+    #[test]
+    fn default_base_image_is_pinned() {
+        std::env::remove_var("CVENV_BASE_IMAGE");
+        if crate::config::value("base-image").is_none() {
+            assert_eq!(default_base_image(), DEFAULT_BASE_IMAGE);
+        }
+        assert!(!DEFAULT_BASE_IMAGE.ends_with(":latest"));
+    }
 
     #[test]
     fn bind_path_variable_and_value() {
