@@ -72,11 +72,15 @@ pub fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
+            Component::ParentDir => match out.components().next_back() {
+                // `/..` is `/`
+                Some(Component::RootDir) => {}
+                // nothing left to go up from, or only `..`s: keep it
+                None | Some(Component::ParentDir) => out.push(".."),
+                _ => {
+                    out.pop();
                 }
-            }
+            },
             Component::CurDir => {}
             other => out.push(other.as_os_str()),
         }
@@ -206,18 +210,110 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<()> {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default()
     ));
-    {
-        let mut f = File::create(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
-        f.write_all(data)?;
-        f.flush()?;
+    let res = (|| -> Result<()> {
+        {
+            let mut f = File::create(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
+            f.write_all(data)?;
+            f.flush()?;
+        }
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        match mode {
+            Some(m) => fs::set_permissions(&tmp, fs::Permissions::from_mode(m))?,
+            // replacing a file: keep its mode and group (a shared env stays readable for
+            // others even under umask 0077)
+            None => {
+                if let Ok(old) = fs::metadata(path) {
+                    fs::set_permissions(&tmp, fs::Permissions::from_mode(old.mode() & 0o7777))?;
+                    keep_group(&tmp, old.gid());
+                }
+            }
+        }
+        fs::rename(&tmp, path)
+            .with_context(|| format!("renaming {} -> {}", tmp.display(), path.display()))?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-    if let Some(m) = mode {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(m))?;
+    res
+}
+
+/// Best effort `chgrp gid p` (only works for groups the user belongs to).
+fn keep_group(p: &Path, gid: u32) {
+    use std::os::unix::fs::MetadataExt;
+    if fs::metadata(p).map(|m| m.gid() == gid).unwrap_or(true) {
+        return;
     }
-    fs::rename(&tmp, path)
-        .with_context(|| format!("renaming {} -> {}", tmp.display(), path.display()))?;
-    Ok(())
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    if let Ok(c) = CString::new(p.as_os_str().as_bytes()) {
+        unsafe {
+            libc::chown(c.as_ptr(), u32::MAX, gid);
+        }
+    }
+}
+
+/// Split a string into words like a POSIX shell: whitespace separates words, single quotes
+/// are literal, double quotes allow `\"`, `\\`, `\$` and `` \` `` escapes, and a backslash
+/// outside quotes escapes the next character. No expansions.
+pub fn split_shell_words(s: &str) -> Vec<String> {
+    let mut words = vec![];
+    let mut cur = String::new();
+    let mut in_word = false;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                in_word = true;
+                for c in chars.by_ref() {
+                    if c == '\'' {
+                        break;
+                    }
+                    cur.push(c);
+                }
+            }
+            '"' => {
+                in_word = true;
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => match chars.peek() {
+                            Some(&n) if "\"\\$`".contains(n) => {
+                                cur.push(n);
+                                chars.next();
+                            }
+                            Some('\n') => {
+                                chars.next();
+                            }
+                            _ => cur.push('\\'),
+                        },
+                        _ => cur.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                match chars.next() {
+                    Some('\n') | None => {}
+                    Some(n) => cur.push(n),
+                }
+            }
+            c if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut cur));
+                    in_word = false;
+                }
+            }
+            c => {
+                in_word = true;
+                cur.push(c);
+            }
+        }
+    }
+    if in_word {
+        words.push(cur);
+    }
+    words
 }
 
 pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
@@ -297,11 +393,14 @@ pub fn is_writable(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// A regular file this user may execute (not just one with some x bit set).
 pub fn is_executable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(p)
-        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    fs::metadata(p).map(|m| m.is_file()).unwrap_or(false)
+        && CString::new(p.as_os_str().as_bytes())
+            .map(|c| unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 })
+            .unwrap_or(false)
 }
 
 pub fn now_iso() -> String {
@@ -311,7 +410,10 @@ pub fn now_iso() -> String {
 }
 
 pub fn username() -> String {
-    std::env::var("USER").unwrap_or_else(|_| unsafe { libc::getuid() }.to_string())
+    std::env::var("USER")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| unsafe { libc::getuid() }.to_string())
 }
 
 #[cfg(test)]
@@ -329,12 +431,47 @@ mod tests {
     #[test]
     fn paths() {
         assert_eq!(normalize(Path::new("/a/./b/../c")), PathBuf::from("/a/c"));
+        assert_eq!(normalize(Path::new("../..")), PathBuf::from("../.."));
+        assert_eq!(normalize(Path::new("a/../../b")), PathBuf::from("../b"));
+        assert_eq!(normalize(Path::new("/..")), PathBuf::from("/"));
+        assert_eq!(normalize(Path::new("/a/../..")), PathBuf::from("/"));
+        assert_eq!(normalize(Path::new("a/..")), PathBuf::from("."));
         assert!(is_under(Path::new("/a/b/c"), Path::new("/a/b")));
         assert!(is_under(Path::new("/a/b"), Path::new("/a/b")));
         assert!(!is_under(Path::new("/a/bc"), Path::new("/a/b")));
         std::env::set_var("CVENV_TEST_VAR", "/x/y");
         assert_eq!(expand("$CVENV_TEST_VAR/z"), PathBuf::from("/x/y/z"));
         assert_eq!(expand("${CVENV_TEST_VAR}/../w"), PathBuf::from("/x/w"));
+    }
+
+    #[test]
+    fn shell_words() {
+        let w = |s: &str| split_shell_words(s);
+        assert_eq!(w("  -p gpu  --mem=8G "), vec!["-p", "gpu", "--mem=8G"]);
+        assert_eq!(w("--comment=\"my build\""), vec!["--comment=my build"]);
+        assert_eq!(w("--comment='a \"b\"' x"), vec!["--comment=a \"b\"", "x"]);
+        assert_eq!(w(r#"a\ b "c\"d" 'e\f'"#), vec!["a b", "c\"d", "e\\f"]);
+        assert_eq!(w("'' x"), vec!["", "x"]);
+        assert!(w("   ").is_empty());
+    }
+
+    #[test]
+    fn atomic_write_keeps_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("cvenv-test-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let f = d.join("x.json");
+        write_atomic(&f, b"1", Some(0o640)).unwrap();
+        let old = unsafe { libc::umask(0o077) };
+        write_atomic(&f, b"2", None).unwrap();
+        unsafe { libc::umask(old) };
+        let mode = fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+        assert_eq!(fs::read_to_string(&f).unwrap(), "2");
+        // no temp files left behind
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
