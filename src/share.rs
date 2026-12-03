@@ -14,11 +14,14 @@ pub const STUB_MARKER: &str = ".cvenv-wrapped";
 
 /// `CMD ARGS -R`-like over a tree, without entering mounts (squashfuse images mounted
 /// under `.cvenv/mnt/` or anywhere else are read-only and not part of the tree).
-/// `select` narrows what CMD runs on (e.g. `["-type", "d"]`).
+/// `select` narrows what CMD runs on (e.g. `["-type", "d"]`). Symlinks are skipped: chgrp and
+/// chmod would act on their targets (`inner-bin/*` point into the image and don't resolve on
+/// the host; the shims lead to the cvenv binary), and their own permissions don't matter.
 pub fn tree_cmd(root: &Path, select: &[&str], cmd: &[&str]) -> Result<bool> {
     let mut c = Command::new("find");
     c.arg(root)
         .args(["-xdev", "(", "-path", "*/.cvenv/mnt/*", "-prune", ")", "-o"])
+        .args(["!", "-type", "l"])
         .args(select)
         .arg("-exec")
         .args(cmd)
@@ -205,4 +208,37 @@ pub fn make_private(e: &Env) -> Result<()> {
         bail!("chmod go-rwx failed for: {}", failed.join(", "));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn tree_commands_skip_symlinks() {
+        let d = std::env::temp_dir().join(format!("cvenv-test-share-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("inner-bin")).unwrap();
+        fs::write(d.join("file"), "x").unwrap();
+        fs::set_permissions(d.join("file"), fs::Permissions::from_mode(0o600)).unwrap();
+        // like inner-bin: a link to a path that only exists inside the image
+        std::os::unix::fs::symlink("/opt/cvenv/no/such/python", d.join("inner-bin/python"))
+            .unwrap();
+        // like a shim: a link to a file whose mode must not change
+        let target = d.join("target");
+        fs::write(&target, "y").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+        let outside = d.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&target, outside.join("shim")).unwrap();
+        assert!(tree_cmd(&d.join("inner-bin"), &[], &["chmod", "g+rX"]).unwrap());
+        assert!(tree_cmd(&outside, &[], &["chmod", "g+rX"]).unwrap());
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&target), 0o700, "the link's target was changed");
+        assert!(tree_cmd(&d, &[], &["chmod", "g+rX"]).unwrap());
+        assert_eq!(mode(&d.join("file")), 0o640);
+        let _ = fs::remove_dir_all(&d);
+    }
 }
