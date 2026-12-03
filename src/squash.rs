@@ -44,6 +44,8 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_MOUNT_TIMEOUT: u64 = 600;
 /// Days a replaced build's mount point is kept (jobs on other nodes may still use it).
 pub const DEFAULT_MOUNT_RETENTION_DAYS: u64 = 14;
+/// A dangling build symlink younger than this may belong to a build on another node.
+const BUILD_LINK_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
 /// Suffix of the marker that retires a mount point: `<id-dir>/<build>.retired`.
 const RETIRED_SUFFIX: &str = ".retired";
 /// PATH while capturing the pixi activation; stripped from the captured PATH.
@@ -972,6 +974,19 @@ fn split_activation(
     (set, prepend)
 }
 
+/// Whether this mksquashfs knows `-quiet` (squashfs-tools 4.3 exits with "invalid option").
+fn mksquashfs_has_quiet(mk: &Path) -> bool {
+    Command::new(mk)
+        .arg("-help")
+        .stdin(Stdio::null())
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout).contains("-quiet")
+                || String::from_utf8_lossy(&o.stderr).contains("-quiet")
+        })
+        .unwrap_or(false)
+}
+
 /// pixi must record the mount point, not the scratch directory behind the build symlink.
 fn check_no_stage_leak(prefix: &Path, stage: &Path) -> Result<()> {
     let needle = stage.display().to_string();
@@ -1078,7 +1093,7 @@ pub fn build(
     info(&format!("  image      : {}", image.display()));
     let t0 = Instant::now();
 
-    let res = (|| -> Result<Meta> {
+    let res = (|| -> Result<(Vec<u8>, Meta)> {
         let mut log = fs::File::create(&log_path)
             .with_context(|| format!("creating {}", log_path.display()))?;
         writeln!(
@@ -1208,7 +1223,6 @@ pub fn build(
         ])
         .stdin(Stdio::null())
         .output()?;
-        fs::write(env.art().join("packages.txt"), &pkgs.stdout)?;
         // provenance inside the image, like /opt/cvenv/src in apptainer images
         let src = stage.join(".cvenv-src");
         fs::create_dir_all(&src)?;
@@ -1228,7 +1242,10 @@ pub fn build(
         let mut mk = Command::new(&mksquashfs);
         mk.arg(&stage)
             .arg(&partial)
-            .args(["-noappend", "-no-progress", "-no-xattrs", "-quiet"]);
+            .args(["-noappend", "-no-progress", "-no-xattrs"]);
+        if mksquashfs_has_quiet(&mksquashfs) {
+            mk.arg("-quiet"); // squashfs-tools >= 4.4; older ones (e.g. EL8's 4.3) reject it
+        }
         if !run_logged(&mut mk, &mut log)?.success() {
             bail!("mksquashfs failed");
         }
@@ -1239,42 +1256,49 @@ pub fn build(
 
         let fresh = Env::new(&env.name, &env.record()); // re-read the manifest: pixi may have touched it
         let image_size = fs::metadata(&image)?.len();
-        Ok(Meta {
-            kind: Kind::Pixi,
-            backend: Backend::Squashfuse,
-            name: env.name.clone(),
-            pixi_env: env.pixi_env.clone(),
-            manifest: env.manifest.clone(),
-            built_at: now_iso(),
-            build_seconds: (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-            base_image: "none (runs on the host OS)".into(),
-            pixi_version: pixi_version(&pixi),
-            cvenv_version: env!("CARGO_PKG_VERSION").into(),
-            image_size,
-            fingerprint: compute_fingerprint(&fresh)?,
-            stat: stat_sig(&fresh),
-            exec_paths: bins
-                .iter()
-                .map(|b| (b.clone(), prefix.join("bin").join(b).display().to_string()))
-                .collect(),
-            bins,
-            prefix: Some(prefix.display().to_string()),
-            squash_image: Some(image_name.clone()),
-            mount_dir: Some(mnt.clone()),
-            activation,
-            path_prepend,
-            ..Default::default()
-        })
+        Ok((
+            pkgs.stdout,
+            Meta {
+                kind: Kind::Pixi,
+                backend: Backend::Squashfuse,
+                name: env.name.clone(),
+                pixi_env: env.pixi_env.clone(),
+                manifest: env.manifest.clone(),
+                built_at: now_iso(),
+                build_seconds: (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                base_image: "none (runs on the host OS)".into(),
+                pixi_version: pixi_version(&pixi),
+                cvenv_version: env!("CARGO_PKG_VERSION").into(),
+                image_size,
+                fingerprint: compute_fingerprint(&fresh)?,
+                stat: stat_sig(&fresh),
+                exec_paths: bins
+                    .iter()
+                    .map(|b| (b.clone(), prefix.join("bin").join(b).display().to_string()))
+                    .collect(),
+                bins,
+                prefix: Some(prefix.display().to_string()),
+                squash_image: Some(image_name.clone()),
+                mount_dir: Some(mnt.clone()),
+                activation,
+                path_prepend,
+                ..Default::default()
+            },
+        ))
     })();
 
-    let meta = match res {
+    let (packages, meta) = match res {
         Ok(m) => m,
         Err(e) => {
-            if fs::symlink_metadata(&mnt)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(false)
-            {
-                let _ = fs::remove_file(&mnt);
+            match fs::symlink_metadata(&mnt) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    let _ = fs::remove_file(&mnt);
+                }
+                // already turned into the (empty) mount point: nothing refers to it yet
+                Ok(m) if m.is_dir() => {
+                    let _ = fs::remove_dir(&mnt);
+                }
+                _ => {}
             }
             let _ = fs::remove_file(&partial);
             let _ = fs::remove_file(&image); // new id: nothing refers to it yet
@@ -1301,6 +1325,8 @@ pub fn build(
     }
     // switch: new processes use the new image from here on; running ones keep the old mount
     write_json(&env.meta_path(), &meta)?;
+    // only now: a failed build leaves the previous build's package list
+    fs::write(env.art().join("packages.txt"), &packages)?;
     env.write_env_file()?;
     let n = write_shims(env, &meta.bins)?;
     drop_pixi_envs_link(env);
@@ -1377,8 +1403,15 @@ pub fn gc_mount_root(root: &Path) {
                 Err(_) => continue,
             };
             if ft.is_symlink() {
-                if !p.exists() {
-                    let _ = fs::remove_file(&p); // build symlink of a crashed build
+                // a build symlink whose scratch is gone: a crashed build - or a build running
+                // on another node, whose /tmp isn't visible here. Only old ones are crashed.
+                let old = fs::symlink_metadata(&p)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age > BUILD_LINK_MAX_AGE);
+                if !p.exists() && old {
+                    let _ = fs::remove_file(&p);
                 }
             } else if let Some(build) = name.strip_suffix(RETIRED_SUFFIX) {
                 let age = e
@@ -1506,6 +1539,10 @@ mod tests {
             .set_modified(old)
             .unwrap();
         std::os::unix::fs::symlink(root.join("no-such-scratch"), id.join("crashed-build")).unwrap();
+        set_link_mtime(&id.join("crashed-build"), old);
+        // dangling but recent: may be a build running on another node
+        std::os::unix::fs::symlink(root.join("other-node-scratch"), id.join("remote-build"))
+            .unwrap();
         std::os::unix::fs::symlink(&root, id.join("running-build")).unwrap(); // target exists: kept
 
         gc_mount_root(&root);
@@ -1515,6 +1552,7 @@ mod tests {
         assert!(id.join("current").is_dir());
         assert!(!id.join("gone.retired").exists());
         assert!(fs::symlink_metadata(id.join("crashed-build")).is_err());
+        assert!(fs::symlink_metadata(id.join("remote-build")).is_ok());
         assert!(fs::symlink_metadata(id.join("running-build")).is_ok());
 
         // once everything is gone, the env's directory goes too
