@@ -310,6 +310,7 @@ fn wrap_image(env: &Env, source: &str, opts: &WrapOpts) -> Result<()> {
     write_json(&env.meta_path(), &meta)?;
     write_layer(env, &exec_paths)?;
     let n = write_shims(env, &bins)?;
+    crate::share::reapply(env);
     info(&format!(
         "wrapped {} as '{}' ({}{}, {} commands exposed: {})",
         source,
@@ -605,6 +606,7 @@ fn install_image(
     };
     write_json(&env.meta_path(), &meta)?;
     let n = write_shims(env, &bins)?;
+    crate::share::reapply(env);
     info(&format!(
         "wrapped {} as '{}' ({} in {} file{}, {} backend, {} commands exposed: {})",
         tree.display(),

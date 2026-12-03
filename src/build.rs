@@ -527,6 +527,7 @@ pub fn build_env(
     // switched from the squashfuse backend: drop its images, retire its mount point
     crate::squash::remove_artifacts(env, None);
     crate::squash::retire_image(previous.as_ref());
+    crate::share::reapply(env);
     if !keep_build_dir {
         remove_tree(&work);
     }

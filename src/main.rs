@@ -13,6 +13,7 @@ mod build;
 mod config;
 mod env;
 mod runtime;
+mod share;
 mod squash;
 mod update;
 mod util;
@@ -54,8 +55,9 @@ Environment management
                           one file, mounted back at its original path
   register PATH [--name NAME]
                           add an existing (e.g. shared) env directory to your registry
-  share NAME [--world] [--group GRP]
-                          make an env usable by your group (or everyone)
+  share NAME [--world] [--group GRP] | --private
+                          make an env usable by your group (or everyone); kept
+                          across rebuilds until `share NAME --private`
   envs                    list registered envs and their build status
   info [--env NAME]       details about an env
   move NAME DEST          relocate an env directory
@@ -204,6 +206,9 @@ enum Cmd {
         /// Change the group of the env's files first (chgrp -R)
         #[arg(long)]
         group: Option<String>,
+        /// Undo sharing: make the env private again and stop re-applying it after rebuilds
+        #[arg(long, conflicts_with_all = ["world", "group"])]
+        private: bool,
     },
     /// List registered envs
     Envs,
@@ -390,7 +395,12 @@ fn dispatch(argv: &[String]) -> Result<()> {
             },
         ),
         Cmd::Register { path, name } => cmd_register(&path, name.as_deref()),
-        Cmd::Share { env, world, group } => cmd_share(&env, world, group.as_deref()),
+        Cmd::Share {
+            env,
+            world,
+            group,
+            private,
+        } => cmd_share(&env, world, group.as_deref(), private),
         Cmd::Envs => cmd_envs(),
         Cmd::Info { env } => cmd_info(env.as_deref()),
         Cmd::Rebuild {
@@ -1504,94 +1514,27 @@ fn cmd_register(path: &str, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// `CMD ARGS -R`-like over a tree, without entering mounts (squashfuse images mounted
-/// under `.cvenv/mnt/` or anywhere else are read-only and not part of the tree).
-fn tree_cmd(root: &Path, cmd: &[&str]) -> Result<bool> {
-    let mut c = Command::new("find");
-    c.arg(root)
-        .args([
-            "-xdev",
-            "(",
-            "-path",
-            "*/.cvenv/mnt/*",
-            "-prune",
-            ")",
-            "-o",
-            "-exec",
-        ])
-        .args(cmd)
-        .args(["{}", "+"]);
-    Ok(c.status()?.success())
-}
-
-fn cmd_share(sel: &str, world: bool, group: Option<&str>) -> Result<()> {
+fn cmd_share(sel: &str, world: bool, group: Option<&str>, private: bool) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let e = resolve_env(Some(sel), false, false)?;
+    if e.unregistered {
+        bail!(
+            "env '{}' belongs to another user (or isn't registered); only its owner can share it",
+            e.name
+        );
+    }
+    if private {
+        return share::make_private(&e);
+    }
     let who = if world { "everyone" } else { "your group" };
-    let mut targets = vec![e.path.clone()];
-    if e.is_pixi() && !e.manifest_inside() {
-        targets.push(e.manifest_dir()); // others read the manifest (settings, staleness)
-    }
-    if let Some(ip) = e.meta().and_then(|m| m.install_path) {
-        if ip.join(".cvenv-wrapped").exists() {
-            targets.push(ip); // the stub of a replaced installation
-        }
-    }
-    let mode = if world { "g+rX,o+rX" } else { "g+rX" };
-    // squashfuse: mounting needs write access to the (empty) mount point directory
-    let mut mount_points: Vec<PathBuf> = vec![];
-    if e.built() && e.backend() == Backend::Squashfuse {
-        if let Some(m) = e.meta() {
-            if e.kind == Kind::WrapInstall {
-                mount_points.extend(m.install_path);
-            } else {
-                mount_points.extend(m.mount_dir);
-            }
-        }
-    }
-    for t in &targets {
-        if squash::state(t) != squash::MountState::NotMounted {
-            warn(&format!("{} is mounted on this node, so its permissions can't be changed now; re-run once it is unmounted", t.display()));
-            continue;
-        }
-        if let Some(g) = group {
-            if !tree_cmd(t, &["chgrp", g])? {
-                bail!("chgrp -R {} {} failed", g, t.display());
-            }
-        }
-        if !tree_cmd(t, &["chmod", mode])? {
-            bail!("chmod -R {} {} failed", mode, t.display());
-        }
-        info(&format!("{} can now read {}", who, t.display()));
-    }
-    for mp in &mount_points {
-        // the directories above the mount point (`<mount-root>/<env-id>`) must be enterable
-        if e.kind != Kind::WrapInstall {
-            for d in mp.ancestors().skip(1).take(2) {
-                let _ = Command::new("chmod")
-                    .arg(if world { "g+x,o+x" } else { "g+x" })
-                    .arg(d)
-                    .status();
-            }
-        }
-        let w = if world { "g+w,o+w" } else { "g+w" };
-        if squash::state(mp) == squash::MountState::NotMounted
-            && Command::new("chmod")
-                .arg(w)
-                .arg(mp)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-        {
-            info(&format!(
-                "{} can now mount the image at {}",
-                who,
-                mp.display()
-            ));
-        } else {
-            warn(&format!("could not make {} group-writable (mounted on this node?); others can't mount the image until it is", mp.display()));
-        }
-    }
+    let spec = env::ShareSpec {
+        group: group.map(String::from),
+        world,
+    };
+    share::apply(&e, &spec, true)?;
+    // re-applied after every rebuild (new image, mount point, shims) until --private
+    e.set_share(Some(spec))?;
+    let (targets, mount_points) = share::targets(&e);
     if !mount_points.is_empty() {
         warn(
             "squashfuse mounts are private to the user who made them: two users can't use this env \
