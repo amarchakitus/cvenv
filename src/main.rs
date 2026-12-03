@@ -83,8 +83,10 @@ Working with an env (uses the active env unless --env NAME|PATH is given)
   task [pixi task args]   manage pixi tasks in the manifest
 
 Setup
-  self-update [--check] [--version VER] [--force]
-                          update cvenv to the latest release (or VER)
+  self-update [--check] [--version VER] [--force] [--verify-attestation]
+                          update cvenv to the latest release (or VER); with
+                          --verify-attestation also check its signed build provenance
+                          (needs the GitHub CLI, logged in: `gh auth login`)
   shell-init              print shell code for ~/.bashrc:  eval \"$(cvenv shell-init)\"
   agent-guide             print the usage guide for AI agents (rules, recipes, troubleshooting)
 
@@ -287,6 +289,10 @@ enum Cmd {
         /// Reinstall the same version, or replace a binary built from a checkout
         #[arg(long)]
         force: bool,
+        /// Also verify the release's signed build provenance with `gh attestation verify`
+        /// (needs the GitHub CLI, logged in)
+        #[arg(long)]
+        verify_attestation: bool,
     },
 }
 
@@ -449,7 +455,8 @@ fn dispatch(argv: &[String]) -> Result<()> {
             check,
             version,
             force,
-        } => update::self_update(check, version, force),
+            verify_attestation,
+        } => update::self_update(check, version, force, verify_attestation),
         Cmd::ShellInit { .. } => {
             print!("{}", runtime::shell_init());
             Ok(())
