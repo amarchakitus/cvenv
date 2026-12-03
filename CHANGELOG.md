@@ -7,6 +7,95 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `cvenv share NAME --private` undoes `cvenv share`. Sharing is now recorded in the env and
+  re-applied after every rebuild, so a rebuilt env (also under `umask 0077`) stays usable for the
+  group. With `--group`, directories get the setgid bit, so new files keep the group.
+- `build-apptainer-args` (setting, `CVENV_BUILD_APPTAINER_ARGS`) and `[tool.cvenv]
+  build-apptainer-args` pass flags such as `--fakeroot` to `apptainer build`, for clusters
+  without unprivileged user namespaces.
+- `cvenv self-update --verify-attestation` checks the release's signed build provenance with
+  `gh attestation verify` before the new binary runs.
+- `cvenv wrap-install NAME DIR --replace` works after a first `wrap-install` without
+  `--replace`, as its advice says. It refuses when the tree changed since it was squashed. On
+  squashfuse the image is tried at the original path right after replacing, and the original
+  tree is restored if that fails.
+- CI runs the end-to-end tests with Apptainer on aarch64 too.
+
+### Changed
+
+- Apptainer builds start from a pinned base image (`ghcr.io/prefix-dev/pixi:0.84.2-noble`)
+  instead of the tag of the host's pixi version, so upgrading pixi no longer breaks builds or
+  forces full rebuilds. The `base-image` setting still overrides it. **The next `--incremental`
+  build of each Apptainer env is a full build** (the base image and, now also, the pixi
+  workspace name are part of what decides whether an incremental build is possible).
+- `slurm-args`, `--slurm-args` and `CVENV_APPTAINER_ARGS` are split like shell words, so quoted
+  values (`--comment="my build"`) work.
+- `PIP_USER=0` is always set for env commands (unless `CVENV_ALLOW_PIP` is set); a host
+  `PIP_USER=1` let `python -m pip install` write to `~/.local`.
+
+### Fixed
+
+- Rebuilding a squashfuse env with `--backend apptainer` deleted the image it had just built.
+- A squashfuse build or cleanup on one node could remove the build link of a build running on
+  another node.
+- `cvenv rebuild` of a wrap-install env whose tree was moved away (leaving an empty directory)
+  replaced its image with an empty one. It now refuses, as it does for replaced trees, also
+  while the image is mounted there.
+- Apptainer builds failed for projects with a space in their path.
+- The Apptainer env script no longer overwrites the image's `PATH` (e.g. `/usr/local/cuda/bin`
+  of CUDA base images) and keeps multi-line variables from activation scripts intact. A renamed
+  pixi workspace no longer leaves an incremental image wired to the old environment.
+- `cvenv run TASK` on Apptainer tried to install into the read-only image (and needed network)
+  when the env was out of date.
+- `cvenv activate --help` (with the shell integration) executed the help text.
+- `cvenv wrap` with several `--bin-dir` found no executables.
+- `cvenv share` of squashfuse envs: `--group` didn't apply to the mount point, which also lacked
+  read and enter permission under a strict umask.
+- With the image mounted, cvenv didn't see that a wrap-install tree had been replaced: `move`
+  left the stub pointing to the old location, `rebuild` re-squashed the image, and `share` and
+  `wrap-install` treated the stub as the original. `cvenv move` now releases the mount first and
+  refuses while it is in use.
+- Finished, failed or cancelled Slurm builds kept the env shown as "building" and blocked a new
+  `rebuild --slurm`; a temporary `squeue` failure no longer lets a second build start.
+  `rebuild --slurm` works for envs with spaces in their path.
+- SingularityCE didn't get the env's command directories on `PATH`.
+- `cvenv shell` of an Apptainer wrap-install conda env skipped its `activate.d` scripts, and
+  `cvenv shell ARGS` failed on Apptainer.
+- Running a command of another env while one is active could fall through to the active env's
+  commands.
+- Nested cvenv commands (a script in `cvenv shell` calling shims that call shims) failed with
+  "keeps resolving back to a cvenv shim".
+- A squashfuse installed under `/usr/local` (e.g. `--prefix /usr/local/cvenv`) couldn't load its
+  bundled libraries.
+- Two users mounting the same shared squashfuse env on one node at once could stack their mounts.
+  cvenv also warns when squashfuse can't unmount idle images (no `-o timeout=`).
+- squashfuse builds failed with squashfs-tools 4.3 (e.g. EL8), which has no `-quiet`.
+- `wrap-install --replace` envs work with a squashfuse built for FUSE 2 (e.g. EPEL's on EL8):
+  cvenv passes `-o nonempty` to mount the image over the stub, which FUSE 2 otherwise refuses.
+  Where neither works (a FUSE 3 squashfuse with only FUSE 2's `fusermount`), `--replace`
+  restores the original tree and says what the node is missing, instead of leaving a stub whose
+  commands fail.
+- `out=$(cvenv run ...)` could hang until the image's idle timeout (10 minutes) when the shell had
+  extra file descriptors open: a squashfuse started directly by cvenv kept them open.
+- `cvenv move` and `cvenv unregister --delete` of an env selected by path acted on the files before
+  noticing it isn't in the registry; both now also refuse while a build runs.
+- `cvenv init`: `--manifest` accepts `~` and `$VAR`; `--cuda` with `--import environment.yml` no
+  longer writes a second `[system-requirements]` table; a failed `--import requirements.txt`
+  registers nothing and leaves no manifest behind; requirements files with CRLF line endings or
+  tab-separated comments are read correctly, and the import runs one `pixi add` instead of one per
+  package.
+- `cvenv envs` failed entirely if one image had vanished; `cvenv info` showed only part of the size
+  of Apptainer wrap-install envs; the active env was marked by name only.
+- `pip` messages of wrapped envs pointed to `cvenv add --pypi`, which only works for pixi envs.
+- `cvenv self-update`: pre-release versions are compared correctly, and the latest release is
+  found with `wget` for a custom `CVENV_RELEASES_URL`; no more predictable file in `/tmp`.
+- `installation.sh`: a re-run no longer overwrites `build-tmpdir` with an older value; an
+  incomplete cvenv block in `~/.bashrc` is left alone instead of truncating the file; every value
+  option accepts `--option=VALUE` and `--version 0.6.0` means `v0.6.0`; fetching squashfuse
+  resolves transitive dependencies and shows download errors.
+
 ## [0.5.1] - 2026-11-25
 
 ### Added
