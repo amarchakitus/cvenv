@@ -53,6 +53,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `cvenv wrap` with several `--bin-dir` found no executables.
 - `cvenv share` of squashfuse envs: `--group` didn't apply to the mount point, which also lacked
   read and enter permission under a strict umask.
+- `cvenv share` failed for Apptainer envs (`chgrp`/`chmod` followed the links in
+  `.cvenv/inner-bin`, which point into the image) and changed the group and mode of the cvenv
+  binary through the shims.
 - With the image mounted, cvenv didn't see that a wrap-install tree had been replaced: `move`
   left the stub pointing to the old location, `rebuild` re-squashed the image, and `share` and
   `wrap-install` treated the stub as the original. `cvenv move` now releases the mount first and
