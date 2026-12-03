@@ -1114,6 +1114,7 @@ pub fn build(
     }
     remove_artifacts(env, Some(&meta));
     gc_mount_root(&mount_root());
+    crate::share::reapply(env);
     if !keep_build_dir {
         remove_tree(&work);
     }

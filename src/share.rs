@@ -1,0 +1,208 @@
+//! `cvenv share`: open an env to your group (or everyone), keep it open across rebuilds
+//! (the setting is recorded in env.json and re-applied after every build), and close it
+//! again (`--private`).
+
+use crate::env::{Backend, Env, Kind, ShareSpec};
+use crate::squash::{self, MountState};
+use crate::util::{info, warn};
+use anyhow::{bail, Result};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Marker in a directory replaced by `wrap-install --replace` (see wrap.rs).
+pub const STUB_MARKER: &str = ".cvenv-wrapped";
+
+/// `CMD ARGS -R`-like over a tree, without entering mounts (squashfuse images mounted
+/// under `.cvenv/mnt/` or anywhere else are read-only and not part of the tree).
+/// `select` narrows what CMD runs on (e.g. `["-type", "d"]`).
+pub fn tree_cmd(root: &Path, select: &[&str], cmd: &[&str]) -> Result<bool> {
+    let mut c = Command::new("find");
+    c.arg(root)
+        .args(["-xdev", "(", "-path", "*/.cvenv/mnt/*", "-prune", ")", "-o"])
+        .args(select)
+        .arg("-exec")
+        .args(cmd)
+        .args(["{}", "+"]);
+    Ok(c.status()?.success())
+}
+
+fn run(cmd: &str, args: &[&str], p: &Path) -> bool {
+    Command::new(cmd)
+        .args(args)
+        .arg(p)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Whether the wrap-install tree at `ip` was replaced by a stub. While squashfuse has the
+/// image mounted there the marker is hidden, so the recorded flag counts too.
+pub fn is_stub(replaced: bool, ip: &Path) -> bool {
+    replaced || ip.join(STUB_MARKER).exists()
+}
+
+/// What sharing touches: (trees made readable, squashfuse mount points made mountable).
+pub fn targets(e: &Env) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let meta = e.meta();
+    let mut targets = vec![e.path.clone()];
+    if e.is_pixi() && !e.manifest_inside() {
+        targets.push(e.manifest_dir()); // others read the manifest (settings, staleness)
+    }
+    if let Some(m) = &meta {
+        if let Some(ip) = &m.install_path {
+            if is_stub(m.replaced, ip) {
+                targets.push(ip.clone()); // the stub of a replaced installation
+            }
+        }
+    }
+    // squashfuse: mounting needs write access to the (empty) mount point directory
+    let mut mount_points = vec![];
+    if e.built() && e.backend() == Backend::Squashfuse {
+        if let Some(m) = meta {
+            if e.kind == Kind::WrapInstall {
+                mount_points.extend(m.install_path);
+            } else {
+                mount_points.extend(m.mount_dir);
+            }
+        }
+    }
+    (targets, mount_points)
+}
+
+/// Apply `spec` to the env's files and mount points. `verbose`: an explicit `cvenv share`
+/// (report progress, fail on errors); otherwise a best-effort re-apply after a build.
+pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
+    let who = if spec.world { "everyone" } else { "your group" };
+    let (targets, mount_points) = targets(e);
+    let mode = if spec.world { "g+rX,o+rX" } else { "g+rX" };
+    let group = spec.group.as_deref();
+    let fail = |msg: String| -> Result<()> {
+        if verbose {
+            bail!("{}", msg)
+        } else {
+            warn(&msg);
+            Ok(())
+        }
+    };
+    for t in &targets {
+        if squash::state(t) != MountState::NotMounted {
+            warn(&format!(
+                "{} is mounted on this node, so its permissions can't be changed now; re-run \
+                 `cvenv share` once it is unmounted",
+                t.display()
+            ));
+            continue;
+        }
+        if let Some(g) = group {
+            if !tree_cmd(t, &[], &["chgrp", g])? {
+                fail(format!("chgrp -R {} {} failed", g, t.display()))?;
+            }
+            // new files (rebuilds, `cvenv add`, ...) inherit the group; directories only:
+            // setgid on a regular file means something else
+            if !tree_cmd(t, &["-type", "d"], &["chmod", "g+s"])? {
+                fail(format!(
+                    "chmod g+s on the directories of {} failed",
+                    t.display()
+                ))?;
+            }
+        }
+        if !tree_cmd(t, &[], &["chmod", mode])? {
+            fail(format!("chmod -R {} {} failed", mode, t.display()))?;
+        }
+        if verbose {
+            info(&format!("{} can now read {}", who, t.display()));
+        }
+    }
+    for mp in &mount_points {
+        if e.kind != Kind::WrapInstall {
+            // `<mount-root>/<env-id>` and `<mount-root>` must be enterable (best effort:
+            // the mount root may belong to someone else)
+            for d in mp.ancestors().skip(1).take(2) {
+                if let Some(g) = group {
+                    run("chgrp", &[g], d);
+                }
+                run("chmod", &[if spec.world { "g+x,o+x" } else { "g+x" }], d);
+            }
+        }
+        // the mount point is the user's own tree for wrap-install envs: leave its group
+        if let (Some(g), false) = (group, e.kind == Kind::WrapInstall) {
+            run("chgrp", &[g], mp);
+        }
+        // r: `read_dir` to check the mount; w: fusermount needs it; x: to enter it
+        let w = if spec.world { "g+rwx,o+rwx" } else { "g+rwx" };
+        if squash::state(mp) == MountState::NotMounted && run("chmod", &[w], mp) {
+            if verbose {
+                info(&format!(
+                    "{} can now mount the image at {}",
+                    who,
+                    mp.display()
+                ));
+            }
+        } else {
+            warn(&format!(
+                "could not give {} access to the mount point {} (mounted on this node?); others \
+                 can't mount the image until it is",
+                who,
+                mp.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// After a build: re-apply the recorded sharing (new image, mount point, shims, ...).
+pub fn reapply(e: &Env) {
+    if let Some(spec) = e.share() {
+        if let Err(err) = apply(e, &spec, false) {
+            warn(&format!(
+                "could not re-apply the sharing of '{}': {:#}",
+                e.name, err
+            ));
+        }
+    }
+}
+
+/// `cvenv share --private`: close the env to others again and forget the setting. Only the
+/// top directories change (enough to keep others out; deeper permissions set on purpose stay).
+pub fn make_private(e: &Env) -> Result<()> {
+    let meta = e.meta();
+    let mut dirs = vec![e.path.clone()];
+    if let Some(m) = &meta {
+        if let Some(ip) = &m.install_path {
+            // only a stub: the original tree of an unreplaced wrap-install is the user's own
+            if is_stub(m.replaced, ip) {
+                dirs.push(ip.clone());
+            }
+        }
+        if e.kind != Kind::WrapInstall {
+            dirs.extend(m.mount_dir.clone());
+        }
+    }
+    let mut failed = vec![];
+    for d in &dirs {
+        if squash::state(d) != MountState::NotMounted || !d.exists() {
+            continue;
+        }
+        if run("chmod", &["go-rwx"], d) {
+            info(&format!("{} is private now", d.display()));
+        } else {
+            failed.push(d.display().to_string());
+        }
+    }
+    e.set_share(None)?;
+    if e.is_pixi() && !e.manifest_inside() {
+        let md = e.manifest_dir();
+        warn(&format!(
+            "the project directory {} stays readable for others (an earlier `cvenv share` opened \
+             it); to close it too: chmod -R go-rwx {}",
+            md.display(),
+            crate::util::qp(&md)
+        ));
+    }
+    if !failed.is_empty() {
+        bail!("chmod go-rwx failed for: {}", failed.join(", "));
+    }
+    Ok(())
+}
