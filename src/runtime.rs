@@ -83,7 +83,8 @@ const DEFAULT_SHIM_EXCLUDE: &[&str] = &[
 // tool discovery
 // ---------------------------------------------------------------------------
 
-fn is_shim(p: &Path) -> bool {
+/// A cvenv shim: a file in a directory that holds the `.cvenv-shim` link.
+pub fn is_shim(p: &Path) -> bool {
     p.parent()
         .map(|d| d.join(SHIM_LINK).exists())
         .unwrap_or(false)
