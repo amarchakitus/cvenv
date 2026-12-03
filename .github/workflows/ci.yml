@@ -120,7 +120,7 @@ jobs:
           retention-days: 7
 
   # The real workflows (scripts/e2e.sh) with the release binaries built above: both backends
-  # on x86_64, and squashfuse on aarch64 (catches x86-only assumptions, e.g. linux-64 manifests).
+  # on x86_64 and aarch64 (catches x86-only assumptions, e.g. linux-64 manifests).
   e2e:
     name: e2e (${{ matrix.backend }}, ${{ matrix.arch }})
     needs: binaries
@@ -131,8 +131,9 @@ jobs:
           - { backend: squashfuse, arch: x86_64, runner: ubuntu-24.04 }
           - { backend: apptainer, arch: x86_64, runner: ubuntu-24.04 }
           - { backend: squashfuse, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { backend: apptainer, arch: aarch64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -152,16 +153,55 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q squashfuse fuse3 squashfs-tools
-      - name: Install Apptainer
-        if: matrix.backend == 'apptainer'
+      # x86_64: the .deb from the GitHub release (the PPA is often unavailable). Apptainer
+      # publishes no arm64 .deb, so aarch64 builds the release tarball (cached).
+      - name: Install Apptainer (x86_64)
+        if: matrix.backend == 'apptainer' && matrix.arch == 'x86_64'
         env:
-          APPTAINER_VERSION: 1.5.5   # the .deb from the GitHub release (the PPA is often unavailable)
+          APPTAINER_VERSION: 1.5.5
         run: |
           deb="apptainer_${APPTAINER_VERSION}_amd64.deb"
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/$deb" \
             "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/$deb"
           sudo apt-get update -q
           sudo apt-get install -y -q "$RUNNER_TEMP/$deb"
+      - name: Cache Apptainer build (aarch64)
+        if: matrix.backend == 'apptainer' && matrix.arch == 'aarch64'
+        id: apptainer-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/apptainer
+          key: apptainer-1.5.5-${{ matrix.runner }}
+      - uses: actions/setup-go@v7
+        if: matrix.backend == 'apptainer' && matrix.arch == 'aarch64' && steps.apptainer-cache.outputs.cache-hit != 'true'
+        with:
+          go-version: stable
+          cache: false
+      - name: Install Apptainer (aarch64)
+        if: matrix.backend == 'apptainer' && matrix.arch == 'aarch64'
+        env:
+          APPTAINER_VERSION: 1.5.5
+          CACHE_HIT: ${{ steps.apptainer-cache.outputs.cache-hit }}
+        run: |
+          sudo apt-get update -q
+          # runtime dependencies (also needed with a cached build), then build-only ones
+          sudo apt-get install -y -q squashfs-tools squashfuse fuse2fs fuse3 uidmap \
+            cryptsetup libseccomp2
+          if [ "$CACHE_HIT" != true ]; then
+            sudo apt-get install -y -q build-essential libseccomp-dev libfuse3-dev pkg-config \
+              autoconf automake libtool zlib1g-dev
+            curl -fsSL --retry 5 -o "$RUNNER_TEMP/apptainer.tar.gz" \
+              "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/apptainer-${APPTAINER_VERSION}.tar.gz"
+            tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/apptainer.tar.gz"
+            cd "$RUNNER_TEMP/apptainer-${APPTAINER_VERSION}"
+            ./mconfig --without-suid --prefix="$HOME/apptainer"
+            make -C builddir -j"$(nproc)"
+            make -C builddir install
+          fi
+          echo "$HOME/apptainer/bin" >> "$GITHUB_PATH"
+      - name: Allow unprivileged user namespaces
+        if: matrix.backend == 'apptainer'
+        run: |
           # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           apptainer --version
