@@ -36,7 +36,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::CommandExt; // exec, pre_exec
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -119,10 +119,11 @@ pub fn find_fusermount() -> Option<PathBuf> {
 /// (`<root>/usr/bin/squashfuse_ll`, libraries in `<root>/usr/lib/<triple>`, `<root>/lib/<triple>`).
 fn squashfuse_lib_dirs(bin: &Path) -> Vec<PathBuf> {
     let real = realpath(bin);
-    if ["/usr", "/bin", "/sbin"]
-        .iter()
-        .any(|p| real.starts_with(p))
-    {
+    // a system squashfuse uses the system libraries (but /usr/local/... may be an unpacked one)
+    if matches!(
+        real.parent().and_then(Path::to_str),
+        Some("/usr/bin" | "/bin" | "/sbin" | "/usr/sbin")
+    ) {
         return vec![];
     }
     let Some(bindir) = real.parent() else {
@@ -139,11 +140,24 @@ fn squashfuse_lib_dirs(bin: &Path) -> Vec<PathBuf> {
     }
     let mut out: Vec<PathBuf> = vec![];
     for p in c.into_iter().map(|p| crate::util::normalize(&p)) {
-        if p.is_dir() && !out.contains(&p) {
+        if p.is_dir() && !out.contains(&p) && has_fuse_libs(&p) {
             out.push(p);
         }
     }
     out
+}
+
+/// Whether `dir` holds the libraries an unpacked squashfuse needs (so a squashfuse in e.g.
+/// /usr/local/bin doesn't put the system's /usr/lib/<triple> on LD_LIBRARY_PATH).
+fn has_fuse_libs(dir: &Path) -> bool {
+    fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok()).any(|e| {
+                let n = e.file_name().to_string_lossy().to_string();
+                n.starts_with("libsquashfuse") || n.starts_with("libfuse3")
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// LD_LIBRARY_PATH squashfuse needs (None: the default is fine).
@@ -167,17 +181,23 @@ fn squashfuse_env(c: &mut Command, bin: &Path) {
     }
 }
 
-/// Whether this squashfuse build knows `-o timeout=N` (idle auto-unmount).
-fn supports_timeout(bin: &Path) -> bool {
+/// `squashfuse --help` (stdout and stderr): which options this build knows.
+fn squashfuse_help(bin: &Path) -> String {
     let mut c = Command::new(bin);
     c.arg("--help").stdin(Stdio::null());
     squashfuse_env(&mut c, bin);
     c.output()
         .map(|o| {
-            String::from_utf8_lossy(&o.stdout).contains("timeout=")
-                || String::from_utf8_lossy(&o.stderr).contains("timeout=")
+            let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
+            s.push_str(&String::from_utf8_lossy(&o.stderr));
+            s
         })
-        .unwrap_or(false)
+        .unwrap_or_default()
+}
+
+/// Whether this squashfuse build knows `-o timeout=N` (idle auto-unmount).
+fn supports_timeout(bin: &Path) -> bool {
+    squashfuse_help(bin).contains("timeout=")
 }
 
 fn mount_timeout() -> u64 {
@@ -343,18 +363,108 @@ fn wait_mounted(mnt: &Path, timeout: Duration) -> bool {
     }
 }
 
-fn squashfuse_args(sq: &Path) -> Vec<String> {
-    let t = mount_timeout();
-    if t > 0 && supports_timeout(sq) {
-        vec!["-o".into(), format!("timeout={}", t)]
+/// `force_nonempty`: retrying after FUSE refused a non-empty mount point (see `mount_options`).
+fn squashfuse_args(sq: &Path, mnt: &Path, force_nonempty: bool) -> Vec<String> {
+    let nonempty = dir_has_entries(mnt) && (force_nonempty || fuse_major(sq) == Some(2));
+    mount_options(&squashfuse_help(sq), mount_timeout(), nonempty, sq)
+}
+
+fn dir_has_entries(d: &Path) -> bool {
+    fs::read_dir(d)
+        .map(|mut rd| rd.next().is_some())
+        .unwrap_or(false)
+}
+
+/// The FUSE major version a squashfuse is built for, from the library it links (its --help
+/// doesn't say). None: not recognizable, e.g. linked statically.
+fn fuse_major(sq: &Path) -> Option<u8> {
+    let bytes = fs::read(realpath(sq)).ok()?;
+    let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    if has(b"libfuse3.so") {
+        Some(3)
+    } else if has(b"libfuse.so.2") {
+        Some(2)
     } else {
-        vec![]
+        None
     }
+}
+
+/// squashfuse options:
+/// - `-o timeout=N`: unmount when idle (if this build knows it).
+/// - `-o nonempty` (`nonempty`) to mount over a non-empty directory (a wrap-install stub):
+///   FUSE 3 always allows that and rejects the option; FUSE 2 (e.g. EPEL's squashfuse on EL8,
+///   with FUSE 2's fusermount) refuses without it.
+fn mount_options(help: &str, timeout: u64, nonempty: bool, sq: &Path) -> Vec<String> {
+    let mut opts: Vec<String> = vec![];
+    if timeout > 0 {
+        if help.contains("timeout=") {
+            opts.push(format!("timeout={}", timeout));
+        } else {
+            warn(&format!(
+                "{} has no `-o timeout=` (an older squashfuse): its mounts are never unmounted when \
+                 idle. Use a newer squashfuse (installation.sh can fetch one) or unmount with \
+                 `fusermount3 -u DIR`",
+                sq.display()
+            ));
+        }
+    }
+    if nonempty {
+        opts.push("nonempty".into());
+    }
+    if opts.is_empty() {
+        vec![]
+    } else {
+        vec!["-o".into(), opts.join(",")]
+    }
+}
+
+/// FUSE refused to mount over a non-empty directory.
+fn is_nonempty_refusal(e: &anyhow::Error) -> bool {
+    let text = format!("{:#}", e);
+    text.contains("not empty") || text.contains("'nonempty'")
+}
+
+/// A clearer error when FUSE refused to mount over a non-empty directory.
+fn explain_mount_error(e: anyhow::Error, sq: &Path, mnt: &Path) -> anyhow::Error {
+    if !is_nonempty_refusal(&e) {
+        return e;
+    }
+    let fm = find_fusermount()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "fusermount".into());
+    e.context(format!(
+        "{mnt} is not empty (a wrap-install stub), and FUSE on this node refuses to mount over it. \
+         That works with FUSE 3 (fusermount3), or with a squashfuse built for FUSE 2 (cvenv then \
+         passes -o nonempty). Here {sq} is built for FUSE 3 and {fm} is FUSE 2's: install FUSE 3 \
+         (fusermount3) on the nodes, or point cvenv at a squashfuse built for this node's FUSE \
+         (`cvenv config set squashfuse PATH`)",
+        mnt = mnt.display(),
+        sq = sq.display(),
+        fm = fm
+    ))
+}
+
+/// None, or why mounts from this squashfuse never go away by themselves (for `cvenv info`).
+pub fn timeout_problem() -> Option<String> {
+    let sq = find_squashfuse().ok()?;
+    (mount_timeout() > 0 && !supports_timeout(&sq)).then(|| {
+        format!(
+            "{} has no `-o timeout=`: mounts stay until unmounted by hand",
+            sq.display()
+        )
+    })
 }
 
 /// Mount through `systemd-run --user`: the squashfuse process then belongs to the user's
 /// systemd instance instead of the current Slurm job, so it outlives the job.
-fn mount_systemd(sq: &Path, runtime: &Path, image: &Path, mnt: &Path, errf: &Path) -> Result<()> {
+fn mount_systemd(
+    sq: &Path,
+    runtime: &Path,
+    image: &Path,
+    mnt: &Path,
+    errf: &Path,
+    force_nonempty: bool,
+) -> Result<()> {
     let unit = format!(
         "cvenv-mount-{}-{}",
         &sha256_bytes(canon(mnt).as_os_str().as_encoded_bytes())[..12],
@@ -369,7 +479,7 @@ fn mount_systemd(sq: &Path, runtime: &Path, image: &Path, mnt: &Path, errf: &Pat
     }
     c.arg(sq)
         .arg("-f")
-        .args(squashfuse_args(sq))
+        .args(squashfuse_args(sq, mnt, force_nonempty))
         .arg(image)
         .arg(mnt);
     c.env("XDG_RUNTIME_DIR", runtime)
@@ -398,11 +508,43 @@ fn mount_systemd(sq: &Path, runtime: &Path, image: &Path, mnt: &Path, errf: &Pat
     );
 }
 
+/// Descriptors above stderr that this process inherited without close-on-exec (e.g. bash's
+/// `2> >(tee ...)` leaves the pipe at fd 63, or a script's `exec 3>file`).
+fn inherited_fds() -> Vec<libc::c_int> {
+    let Ok(rd) = fs::read_dir("/proc/self/fd") else {
+        return vec![];
+    };
+    rd.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<libc::c_int>().ok())
+        .filter(|&fd| fd > 2)
+        .filter(|&fd| {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            flags >= 0 && flags & libc::FD_CLOEXEC == 0
+        })
+        .collect()
+}
+
 /// Mount from this process: squashfuse daemonizes, but stays in the current Slurm job and
 /// is killed when the job ends.
-fn mount_direct(sq: &Path, image: &Path, mnt: &Path, errf: &Path) -> Result<()> {
+fn mount_direct(
+    sq: &Path,
+    image: &Path,
+    mnt: &Path,
+    errf: &Path,
+    force_nonempty: bool,
+) -> Result<()> {
     let mut c = Command::new(sq);
-    c.args(squashfuse_args(sq))
+    // the daemon lives on after we exit: it must not keep our caller's pipes open (a
+    // `$(cvenv run ...)` would wait until the mount times out)
+    let fds = inherited_fds();
+    unsafe {
+        c.pre_exec(move || {
+            for &fd in &fds {
+                libc::close(fd);
+            }
+            Ok(())
+        });
+    }
+    c.args(squashfuse_args(sq, mnt, force_nonempty))
         .arg(image)
         .arg(mnt)
         .current_dir("/");
@@ -420,6 +562,42 @@ fn mount_direct(sq: &Path, image: &Path, mnt: &Path, errf: &Path) -> Result<()> 
     bail!("{}", fs::read_to_string(errf).unwrap_or_default().trim());
 }
 
+/// `flock` on the mount point directory (opened before mounting, so the lock is on the
+/// underlying directory). Best effort: unsupported locks, a mount of another user (EACCES)
+/// or a stale mount (ENOTCONN) just skip it; the state checks that follow handle those.
+fn lock_mount_point(mnt: &Path) -> Result<Option<fs::File>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    // std opens with O_CLOEXEC: a squashfuse started by mount_direct must not inherit the
+    // fd, or it would hold the lock for as long as the mount lives
+    let f = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(mnt)
+    {
+        Ok(f) => f,
+        Err(_) => return Ok(None),
+    };
+    let t0 = Instant::now();
+    loop {
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(Some(f));
+        }
+        let err = std::io::Error::last_os_error().raw_os_error();
+        if err != Some(libc::EWOULDBLOCK) && err != Some(libc::EINTR) {
+            // ENOSYS / ENOLCK / EOPNOTSUPP (no lock support, e.g. NFS without lockd), ...
+            return Ok(None);
+        }
+        if t0.elapsed() > Duration::from_secs(30) {
+            bail!(
+                "{} is locked by another user who is mounting it right now (waited 30s); try again",
+                mnt.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Make sure `image` is mounted at `mnt` on this node (mounting it if needed). With
 /// `create`, a missing mount point is created (cvenv-managed mount points are just empty
 /// directories; wrap-install mount points are the user's own directories and are not).
@@ -435,6 +613,13 @@ pub fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<()> {
         true,
         "the mount lock",
     )?;
+    // Other users of a shared env have their own lock above: also lock the mount point
+    // itself, so two users can't both see "not mounted" and stack two FUSE mounts.
+    if create && state(mnt) == MountState::NotMounted && fs::symlink_metadata(mnt).is_err() {
+        fs::create_dir_all(mnt)
+            .with_context(|| format!("recreating the mount point {}", mnt.display()))?;
+    }
+    let _dir_lock = lock_mount_point(mnt)?;
     let mut repairs = 0;
     loop {
         match state(mnt) {
@@ -482,36 +667,48 @@ pub fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<()> {
         systemd_user_runtime()
     };
     let debug = std::env::var_os("CVENV_DEBUG").is_some();
-    let res = match (mode, runtime) {
-        (MountMode::Systemd, None) => Err(anyhow!(
-            "mount-mode is 'systemd' but no systemd user instance is running on this node"
-        )),
-        (_, Some(rt)) => match mount_systemd(&sq, &rt, image, mnt, &errf) {
-            Ok(()) => {
-                if debug {
-                    info(&format!(
-                        "mounted {} at {} (systemd user unit)",
-                        image.display(),
-                        mnt.display()
-                    ));
+    let attempt = |force_nonempty: bool| -> Result<()> {
+        match (mode, runtime.as_deref()) {
+            (MountMode::Systemd, None) => Err(anyhow!(
+                "mount-mode is 'systemd' but no systemd user instance is running on this node"
+            )),
+            (_, Some(rt)) => match mount_systemd(&sq, rt, image, mnt, &errf, force_nonempty) {
+                Ok(()) => {
+                    if debug {
+                        info(&format!(
+                            "mounted {} at {} (systemd user unit)",
+                            image.display(),
+                            mnt.display()
+                        ));
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-            Err(e) if mode == MountMode::Auto => {
-                if debug {
-                    warn(&format!(
-                        "mounting through systemd failed ({:#}); mounting directly",
-                        e
-                    ));
+                Err(e) if mode == MountMode::Auto => {
+                    if debug {
+                        warn(&format!(
+                            "mounting through systemd failed ({:#}); mounting directly",
+                            e
+                        ));
+                    }
+                    mount_direct(&sq, image, mnt, &errf, force_nonempty)
                 }
-                mount_direct(&sq, image, mnt, &errf)
-            }
-            Err(e) => Err(e),
-        },
-        (_, None) => mount_direct(&sq, image, mnt, &errf),
+                Err(e) => Err(e),
+            },
+            (_, None) => mount_direct(&sq, image, mnt, &errf, force_nonempty),
+        }
     };
+    let mut res = attempt(false);
+    // a squashfuse whose FUSE version wasn't recognizable: FUSE 2 needs -o nonempty for a
+    // non-empty mount point (FUSE 3 never refuses one, so this only ever retries on FUSE 2)
+    if matches!(&res, Err(e) if is_nonempty_refusal(e))
+        && fuse_major(&sq).is_none()
+        && dir_has_entries(mnt)
+    {
+        res = attempt(true);
+    }
     let _ = fs::remove_file(&errf);
-    res.with_context(|| format!("mounting {} at {} failed", image.display(), mnt.display()))?;
+    res.map_err(|e| explain_mount_error(e, &sq, mnt))
+        .with_context(|| format!("mounting {} at {} failed", image.display(), mnt.display()))?;
     if debug {
         info(&format!("mounted {} at {}", image.display(), mnt.display()));
     }
@@ -1328,6 +1525,97 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// lutimes(2): the mtime of the symlink itself
+    fn set_link_mtime(p: &Path, t: std::time::SystemTime) {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let secs = t.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as libc::time_t;
+        let tv = [
+            libc::timeval {
+                tv_sec: secs,
+                tv_usec: 0,
+            },
+            libc::timeval {
+                tv_sec: secs,
+                tv_usec: 0,
+            },
+        ];
+        let c = CString::new(p.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::lutimes(c.as_ptr(), tv.as_ptr()) }, 0);
+    }
+
+    #[test]
+    fn mount_option_choice() {
+        let sq = Path::new("/x/squashfuse_ll");
+        let fuse3 =
+            "squashfuse 0.6.5\n    -o timeout=N  idle N seconds\nFUSE options:\n    -o clone_fd\n";
+        // (a FUSE 2 squashfuse's --help looks the same: its FUSE version is found from the binary)
+        let fuse2 = "squashfuse 0.6.1\n    -o timeout=N  idle N seconds\nFUSE options:\n    -f\n";
+        let old = "squashfuse 0.1.100\nFUSE options:\n    -f\n";
+        let o = |h: &str, t: u64, ne: bool| mount_options(h, t, ne, sq);
+        assert_eq!(o(fuse3, 600, false), vec!["-o", "timeout=600"]);
+        assert_eq!(o(fuse2, 600, true), vec!["-o", "timeout=600,nonempty"]);
+        assert_eq!(o(old, 600, true), vec!["-o", "nonempty"]);
+        assert!(o(fuse3, 0, false).is_empty());
+    }
+
+    #[test]
+    fn fuse_version_of_a_squashfuse() {
+        let d = std::env::temp_dir().join(format!("cvenv-test-fusever-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let bin = |name: &str, content: &[u8]| {
+            let p = d.join(name);
+            fs::write(&p, content).unwrap();
+            p
+        };
+        // what the dynamic section of real builds names
+        assert_eq!(
+            fuse_major(&bin("f3", b"\x7fELF..libfuse3.so.3\0..fusermount3")),
+            Some(3)
+        );
+        assert_eq!(
+            fuse_major(&bin("f2", b"\x7fELF..libfuse.so.2\0..")),
+            Some(2)
+        );
+        assert_eq!(fuse_major(&bin("static", b"\x7fELF..nothing")), None);
+        assert_eq!(fuse_major(&d.join("missing")), None);
+        // a FUSE 2 mount point only gets -o nonempty when it isn't empty
+        let mnt = d.join("mnt");
+        fs::create_dir_all(&mnt).unwrap();
+        let f2 = d.join("f2");
+        assert!(!squashfuse_args(&f2, &mnt, false)
+            .concat()
+            .contains("nonempty"));
+        fs::write(mnt.join(".cvenv-wrapped"), "").unwrap();
+        assert!(squashfuse_args(&f2, &mnt, false)
+            .concat()
+            .contains("nonempty"));
+        assert!(!squashfuse_args(&d.join("f3"), &mnt, false)
+            .concat()
+            .contains("nonempty"));
+        assert!(squashfuse_args(&d.join("static"), &mnt, true)
+            .concat()
+            .contains("nonempty"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn nonempty_mount_errors_are_explained() {
+        let sq = Path::new("/x/squashfuse_ll");
+        let e = anyhow!("fusermount: mountpoint is not empty\nfusermount: if you are sure this is safe, use the 'nonempty' mount option");
+        let msg = format!("{:#}", explain_mount_error(e, sq, Path::new("/t/env")));
+        assert!(
+            msg.contains("FUSE 3 (fusermount3)") && msg.contains("/t/env is not empty"),
+            "{}",
+            msg
+        );
+        let other = format!(
+            "{:#}",
+            explain_mount_error(anyhow!("no such device"), sq, Path::new("/t"))
+        );
+        assert_eq!(other, "no such device");
+    }
+
     #[test]
     fn distro_lib_dirs() {
         let root = std::env::temp_dir().join(format!("cvenv-test-sqfs-{}", std::process::id()));
@@ -1335,6 +1623,14 @@ mod tests {
         fs::create_dir_all(root.join("usr/bin")).unwrap();
         fs::create_dir_all(root.join("usr/lib").join(&triple)).unwrap();
         fs::create_dir_all(root.join("lib").join(&triple)).unwrap();
+        fs::write(
+            root.join("usr/lib")
+                .join(&triple)
+                .join("libsquashfuse_ll.so.0"),
+            "",
+        )
+        .unwrap();
+        fs::write(root.join("lib").join(&triple).join("libfuse3.so.3"), "").unwrap();
         let bin = root.join("usr/bin/squashfuse_ll");
         fs::write(&bin, "").unwrap();
         let dirs = squashfuse_lib_dirs(&bin);
@@ -1342,6 +1638,15 @@ mod tests {
         assert!(dirs.contains(&root.join("usr/lib").join(&triple)));
         assert!(dirs.contains(&root.join("lib").join(&triple)));
         assert!(squashfuse_lib_dirs(Path::new("/usr/bin/squashfuse_ll")).is_empty());
+        // like /usr/local/bin/squashfuse_ll: lib dirs exist but hold no FUSE libraries, so
+        // nothing is added to LD_LIBRARY_PATH (the system's libraries are used)
+        let plain = root.join("other/local/bin");
+        fs::create_dir_all(&plain).unwrap();
+        fs::create_dir_all(root.join("other/local/lib")).unwrap();
+        fs::create_dir_all(root.join("other/lib").join(&triple)).unwrap();
+        fs::write(root.join("other/local/lib/libz.so.1"), "").unwrap();
+        fs::write(plain.join("squashfuse_ll"), "").unwrap();
+        assert!(squashfuse_lib_dirs(&plain.join("squashfuse_ll")).is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 }
