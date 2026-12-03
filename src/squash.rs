@@ -848,8 +848,19 @@ pub fn exec(env: &Env, args: &[String], mode: &str) -> Result<()> {
     {
         penv.insert("PYTHONNOUSERSITE".into(), "1".into());
     }
-    penv.entry("PIP_USER".into()).or_insert_with(|| "0".into());
-    let host_path = penv.get("PATH").cloned().unwrap_or_default();
+    // pip can't write to the read-only image; never let it fall back to ~/.local
+    if std::env::var_os("CVENV_ALLOW_PIP").is_none() {
+        penv.insert("PIP_USER".into(), "0".into());
+    }
+    // another env's shims (it is active in this shell) must not stand in for commands this
+    // env lacks; this env's own shim dir stays (its pip guards)
+    let mut host_path = penv.get("PATH").cloned().unwrap_or_default();
+    if let Some(other) = std::env::var_os("CVENV_SHIM_DIR").filter(|d| !d.is_empty()) {
+        let other = PathBuf::from(other);
+        if crate::util::normalize(&other) != crate::util::normalize(&env.shim_dir()) {
+            host_path = crate::runtime::path_without(&host_path, &[other]);
+        }
+    }
     let mut path: Vec<String> = prepend.clone();
     path.extend(
         host_path

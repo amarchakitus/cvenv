@@ -312,7 +312,22 @@ pub struct ContainerCmd {
 pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<ContainerCmd> {
     let app = find_apptainer()?;
     let cfg = env.cfg();
-    let mut argv = vec![app.to_string_lossy().to_string(), mode.to_string()];
+    let meta = env.meta().unwrap_or_default();
+    // `apptainer shell` takes no arguments and skips conda's activate.d scripts: run bash
+    // through `exec` for `cvenv shell ARGS...` and for conda trees of wrap-install envs
+    let shell_exec =
+        mode == "shell" && (!args.is_empty() || (env.kind == Kind::WrapInstall && meta.conda));
+    let args: Vec<String> = if shell_exec {
+        let mut v = vec!["/bin/bash".to_string(), "--norc".into()];
+        v.extend(args.iter().cloned());
+        v
+    } else {
+        args.to_vec()
+    };
+    let mut argv = vec![
+        app.to_string_lossy().to_string(),
+        if shell_exec { "exec" } else { mode }.to_string(),
+    ];
     argv.extend(gpu_flags(env));
 
     let covered = site_bind_paths(&app);
@@ -348,7 +363,6 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
         });
     }
     // host-valid paths / wrapped installation mounts
-    let meta = env.meta().unwrap_or_default();
     let mut prepend: Vec<String> = vec![];
     let mut cmd_path: Option<String> = None;
     let first = args.first().filter(|a| !a.contains('/')).cloned();
@@ -399,14 +413,14 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
     }
     argv.extend(env.cfg_str_list("apptainer-args"));
     if let Ok(a) = std::env::var("CVENV_APPTAINER_ARGS") {
-        argv.extend(a.split_whitespace().map(String::from));
+        argv.extend(crate::util::split_shell_words(&a));
     }
     if mode == "shell" {
         argv.push("--env".into());
         argv.push(format!("PS1=({}) [container] \\w \\$ ", env.name));
     }
     argv.push(env.image().to_string_lossy().to_string());
-    let mut args: Vec<String> = args.to_vec();
+    let mut args = args;
     if let (Some(p), false) = (&cmd_path, args.is_empty()) {
         args[0] = p.clone(); // run via the host-valid path so sys.executable etc. are valid on the host
     }
@@ -446,15 +460,29 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
         penv.insert("PYTHONNOUSERSITE".into(), "1".into());
     }
     // pip can't write to the read-only image; never let it fall back to ~/.local
-    penv.entry("PIP_USER".into()).or_insert_with(|| "0".into());
+    if std::env::var_os("CVENV_ALLOW_PIP").is_none() {
+        penv.insert("PIP_USER".into(), "0".into());
+    }
+    // another env's shims (active in this shell) must not stand in for this env's commands
+    if let Some(other) = std::env::var_os("CVENV_SHIM_DIR").filter(|d| !d.is_empty()) {
+        let other = PathBuf::from(other);
+        if crate::util::normalize(&other) != crate::util::normalize(&env.shim_dir()) {
+            if let Some(p) = penv.get("PATH").cloned() {
+                penv.insert("PATH".into(), path_without(&p, &[other]));
+            }
+        }
+    }
     if !prepend.is_empty() {
-        if let Some(user) = penv
-            .get("APPTAINERENV_PREPEND_PATH")
-            .filter(|v| !v.is_empty())
-        {
+        // SingularityCE only reads SINGULARITYENV_*
+        let var = if crate::build::is_singularity(&app) {
+            "SINGULARITYENV_PREPEND_PATH"
+        } else {
+            "APPTAINERENV_PREPEND_PATH"
+        };
+        if let Some(user) = penv.get(var).filter(|v| !v.is_empty()) {
             prepend.push(user.clone());
         }
-        penv.insert("APPTAINERENV_PREPEND_PATH".into(), prepend.join(":"));
+        penv.insert(var.into(), prepend.join(":"));
     }
     Ok(ContainerCmd { argv, env: penv })
 }
@@ -611,7 +639,8 @@ pub fn shim_target(argv0: &str) -> Option<(PathBuf, String)> {
 // shell integration
 // ---------------------------------------------------------------------------
 
-fn path_without(path: &str, remove: &[PathBuf]) -> String {
+/// `path` (a PATH value) without the directories in `remove`.
+pub fn path_without(path: &str, remove: &[PathBuf]) -> String {
     path.split(':')
         .filter(|p| !p.is_empty())
         .filter(|p| {
@@ -679,6 +708,12 @@ cvenv() {{
     local __cvenv_code __cvenv_rc
     case "${{1-}}" in
         activate|deactivate)
+            # help output is text, not shell code
+            for __cvenv_code in "$@"; do
+                case "$__cvenv_code" in
+                    -h|--help) command {exe} "$@"; return $? ;;
+                esac
+            done
             __cvenv_code="$(command {exe} "$@")" || return $?
             eval "$__cvenv_code"
             ;;
@@ -699,4 +734,59 @@ cvenv() {{
 "#,
         exe = exe
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_filtering() {
+        let p = path_without(
+            "/a/.cvenv/bin:/usr/bin::/b/./bin:/usr/local/bin",
+            &[PathBuf::from("/a/.cvenv/bin"), PathBuf::from("/b/bin")],
+        );
+        assert_eq!(p, "/usr/bin:/usr/local/bin");
+    }
+
+    #[test]
+    fn singularity_detection() {
+        assert!(crate::build::is_singularity(Path::new(
+            "/opt/bin/singularity"
+        )));
+        assert!(!crate::build::is_singularity(Path::new(
+            "/usr/bin/apptainer"
+        )));
+    }
+
+    #[test]
+    fn shell_init_skips_eval_for_help() {
+        let code = shell_init();
+        let dir = std::env::temp_dir().join(format!("cvenv-test-init-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // a fake cvenv whose `activate --help` prints help text that would fail if eval'ed
+        let fake = dir.join("cvenv");
+        fs::write(
+            &fake,
+            "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --help ] && { echo 'Usage: cvenv activate [NAME]'; exit 0; }; done\necho 'export CVENV_TEST_OK=1'\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let code = code.replace(&qp(&exe_path()), &qp(&fake));
+        let script = format!(
+            "{}\ncvenv activate --help || exit 7\ncvenv deactivate -h || exit 8\ncvenv activate x; echo \"ok=$CVENV_TEST_OK\"\n",
+            code
+        );
+        let out = Command::new("bash")
+            .args(["--noprofile", "--norc", "-c", &script])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{:?}", out);
+        assert!(stdout.contains("Usage: cvenv activate"), "{}", stdout);
+        assert!(stdout.contains("ok=1"), "{}", stdout);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
