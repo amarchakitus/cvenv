@@ -194,6 +194,17 @@ pub struct Meta {
     pub activation: BTreeMap<String, String>,
     /// squashfuse: directories the activation puts in front of PATH
     pub path_prepend: Vec<String>,
+    /// wrap-install: the original tree was replaced by a stub (`--replace`)
+    pub replaced: bool,
+}
+
+/// How `cvenv share` opened an env to others (re-applied after every build).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ShareSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub world: bool,
 }
 
 /// `<env>/.cvenv/env.json`
@@ -209,6 +220,9 @@ pub struct EnvFile {
     /// permanent id (survives `cvenv move`); names the env's squashfuse mount directory
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// set by `cvenv share`, cleared by `cvenv share --private`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<ShareSpec>,
 }
 
 pub struct Env {
@@ -290,8 +304,29 @@ impl Env {
             manifest,
             pixi_env: self.pixi_env.clone(),
             id: self.env_id(),
+            share: self.share(),
         };
         write_json(&self.art().join(ENV_FILE), &ef)
+    }
+
+    /// The sharing recorded by `cvenv share`, if any.
+    pub fn share(&self) -> Option<ShareSpec> {
+        read_json::<EnvFile>(&self.art().join(ENV_FILE)).and_then(|f| f.share)
+    }
+
+    /// Record (or clear) the sharing in env.json.
+    pub fn set_share(&self, share: Option<ShareSpec>) -> Result<()> {
+        let path = self.art().join(ENV_FILE);
+        let mut ef = match read_json::<EnvFile>(&path) {
+            Some(ef) => ef,
+            None => {
+                self.write_env_file()?;
+                read_json::<EnvFile>(&path)
+                    .ok_or_else(|| anyhow!("could not read {}", path.display()))?
+            }
+        };
+        ef.share = share;
+        write_json(&path, &ef)
     }
 
     /// The env's permanent id, if it has one (see `ensure_env_id`).
@@ -325,6 +360,7 @@ impl Env {
             manifest,
             pixi_env: self.pixi_env.clone(),
             id: Some(id.clone()),
+            share: self.share(),
         };
         write_json(&self.art().join(ENV_FILE), &ef)?;
         Ok(id)
@@ -400,6 +436,10 @@ impl Env {
         read_json(&self.meta_path())
     }
     pub fn is_active(&self) -> bool {
+        // the directory identifies the env (another user's shared env may share a name)
+        if let Some(dir) = std::env::var_os("CVENV_ACTIVE_DIR").filter(|d| !d.is_empty()) {
+            return realpath(Path::new(&dir)) == realpath(&self.path);
+        }
         std::env::var("CVENV_ACTIVE")
             .map(|a| a == self.name)
             .unwrap_or(false)
@@ -464,6 +504,24 @@ impl Env {
         } else {
             d.clone()
         }
+    }
+
+    /// The pixi workspace name (it names pixi's detached env directory `<name>-<hash>`).
+    pub fn workspace_name(&self) -> Option<String> {
+        let t = self.pixi_table();
+        let name = |tab: Option<&toml::Value>| {
+            tab.and_then(|w| w.get("name"))
+                .and_then(|n| n.as_str())
+                .map(String::from)
+        };
+        name(t.get("workspace"))
+            .or_else(|| name(t.get("project")))
+            .or_else(|| {
+                // pyproject.toml: [project] name
+                self.is_pyproject()
+                    .then(|| self.data().ok().and_then(|d| name(d.get("project"))))
+                    .flatten()
+            })
     }
 
     pub fn cfg_str_list(&self, key: &str) -> Vec<String> {
