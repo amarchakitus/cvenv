@@ -56,8 +56,9 @@ Environment management
   share NAME [--world] [--group GRP] | --private
                           make an env usable by your group (or everyone); kept
                           across rebuilds until `share NAME --private`
-  envs                    list registered envs and their build status
-  info [--env NAME]       details about an env
+  envs [--json]           list registered envs and their build status
+  info [--env NAME] [--json]
+                          details about an env
   move NAME DEST          relocate an env directory
   unregister NAME [--delete [--yes]]
                           forget an env (optionally deleting its files)
@@ -211,11 +212,18 @@ enum Cmd {
         private: bool,
     },
     /// List registered envs
-    Envs,
+    Envs {
+        /// Print JSON (sizes in bytes) instead of a table
+        #[arg(long)]
+        json: bool,
+    },
     /// Show details about an env
     Info {
         #[arg(long, short = 'n')]
         env: Option<String>,
+        /// Print JSON (sizes in bytes) instead of text
+        #[arg(long)]
+        json: bool,
     },
     /// Build the env's image from its manifest
     #[command(alias = "build")]
@@ -405,8 +413,8 @@ fn dispatch(argv: &[String]) -> Result<()> {
             group,
             private,
         } => cmd_share(&env, world, group.as_deref(), private),
-        Cmd::Envs => cmd_envs(),
-        Cmd::Info { env } => cmd_info(env.as_deref()),
+        Cmd::Envs { json } => cmd_envs(json),
+        Cmd::Info { env, json } => cmd_info(env.as_deref(), json),
         Cmd::Rebuild {
             env,
             update,

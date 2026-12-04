@@ -299,6 +299,23 @@ OUT="$(CVENV_SHIM_DIR="$FAKE" PATH="$FAKE:$PATH" "$BIN" run --env analysis \
     sh -c 'command -v cvenv-e2e-only-elsewhere || echo none')"
 assert_eq "$OUT" none "a command found only in another env's shims"
 
+step "envs and info as JSON"
+cv_out envs --json
+python3 -c '
+import json, sys
+envs = {e["name"]: e for e in json.load(sys.stdin)}
+a = envs["analysis"]
+assert a["status"] == "ok" and a["kind"] == "pixi" and a["size"] > 0, a
+assert envs["scratch"]["status"] == "not-built" and envs["scratch"]["backend"] is None
+' <<<"$OUT" || fail "unexpected \`cvenv envs --json\`:"$'\n'"$OUT"
+cv_out info --env analysis --json
+python3 -c '
+import json, sys
+i = json.load(sys.stdin)
+assert i["built"] and i["up_to_date"] and i["backend"] == sys.argv[1], i
+assert i["commands"] > 0 and i["image_size"] > 0, i
+' "$BACKEND" <<<"$OUT" || fail "unexpected \`cvenv info --json\`:"$'\n'"$OUT"
+
 step "list"
 cv_out list --env analysis six
 assert_contains "$OUT" "six" "cvenv list six"
