@@ -482,7 +482,19 @@ pub fn lock_file(path: &Path, blocking: bool, what: &str) -> Result<FileLock> {
         .open(path)
         .with_context(|| format!("opening lock {}", path.display()))?;
     let flags = libc::LOCK_EX | if blocking { 0 } else { libc::LOCK_NB };
-    let rc = unsafe { libc::flock(f.as_raw_fd(), flags) };
+    let mut rc = unsafe { libc::flock(f.as_raw_fd(), flags) };
+    // non-blocking: retry for ~100 ms, so a moment's hold (`cvenv info` probing whether a
+    // build runs, a note in image.json) isn't taken for a running build
+    for _ in 0..10 {
+        if blocking
+            || rc == 0
+            || std::io::Error::last_os_error().raw_os_error() != Some(libc::EWOULDBLOCK)
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        rc = unsafe { libc::flock(f.as_raw_fd(), flags) };
+    }
     if rc != 0 {
         let err = std::io::Error::last_os_error();
         match err.raw_os_error() {
