@@ -699,9 +699,11 @@ pub fn slurm_build_state(env: &Env) -> Option<(String, String)> {
 /// True while a build runs: a local build holding the lock, or a queued/running Slurm job
 /// (flock is not reliable across nodes on parallel filesystems, so jobs are tracked by id).
 pub fn is_building(env: &Env) -> bool {
-    if slurm_build_state(env).is_some() {
-        return true;
-    }
+    slurm_build_state(env).is_some() || build_lock_held(env)
+}
+
+/// True while a local build holds the env's build lock (no `squeue`).
+pub fn build_lock_held(env: &Env) -> bool {
     let p = env.art().join(".build.lock");
     if !p.exists() {
         return false;

@@ -23,15 +23,44 @@ pub(crate) fn shim_main(shim_dir: &Path, prog: &str, args: &[String]) -> Result<
             shim_dir.display()
         ),
     };
+    // (`pip install --help` and `--version` change nothing)
+    let info_only = args
+        .iter()
+        .skip(1)
+        .any(|a| matches!(a.as_str(), "-h" | "--help" | "-V" | "--version"));
     if is_pip(prog)
         && args.first().map(|a| a == "install").unwrap_or(false)
+        && !info_only
         && std::env::var_os("CVENV_ALLOW_PIP").is_none()
     {
-        let pkgs: Vec<&str> = args[1..]
-            .iter()
-            .map(String::as_str)
-            .filter(|a| !a.starts_with('-'))
-            .collect();
+        // package names, not option values (-r FILE, -c FILE, -i URL, ...)
+        let mut pkgs: Vec<&str> = vec![];
+        let mut requirements = false;
+        let mut it = args[1..].iter().map(String::as_str);
+        while let Some(a) = it.next() {
+            if matches!(a, "-r" | "--requirement") {
+                requirements = true;
+                it.next();
+            } else if a.starts_with("--requirement=") || (a.starts_with("-r") && a.len() > 2) {
+                requirements = true;
+            } else if matches!(
+                a,
+                "-c" | "--constraint"
+                    | "-i"
+                    | "--index-url"
+                    | "--extra-index-url"
+                    | "-f"
+                    | "--find-links"
+                    | "-e"
+                    | "--editable"
+                    | "-t"
+                    | "--target"
+            ) {
+                it.next();
+            } else if !a.starts_with('-') {
+                pkgs.push(a);
+            }
+        }
         if !env.is_pixi() {
             crate::bail_hint!(
                 format!(
@@ -43,10 +72,19 @@ pub(crate) fn shim_main(shim_dir: &Path, prog: &str, args: &[String]) -> Result<
                 env.name
             );
         }
+        let add = if requirements {
+            "`cvenv init NAME --import requirements.txt` imports a requirements file into a new env; \
+             or `cvenv add --pypi PKG...`"
+                .to_string()
+        } else if pkgs.is_empty() {
+            "`cvenv add --pypi PKG`".to_string()
+        } else {
+            format!("`cvenv add --pypi {}`", pkgs.join(" "))
+        };
         crate::bail_hint!(
             format!(
-                "`cvenv add --pypi {}`, then `{}` (CVENV_ALLOW_PIP=1 runs pip anyway)",
-                pkgs.join(" "),
+                "{}, then `{}` (CVENV_ALLOW_PIP=1 runs pip anyway)",
+                add,
                 env.rebuild_hint()
             ),
             "`pip install` can't change the read-only image of env '{}'",

@@ -350,6 +350,12 @@ OUT="$(cd / && "$BIN" help shell)" || fail "cvenv help shell failed"
 assert_contains "$OUT" "usage: cvenv shell" "cvenv help shell"
 cv_out run --env analysis python --version
 assert_contains "$OUT" "Python 3.12" "cvenv run python --version"
+# settings cvenv would misread, and versions that don't exist, are refused
+expect_fail "invalid backend" config set backend bogus
+expect_fail "not a release version" self-update --version bogus --check
+cv_out info --env analysis --json
+python3 -c 'import json,sys; i=json.load(sys.stdin); assert i["building"] is False and i["job"] is None, i' <<<"$OUT" ||
+    fail "cvenv info --json lacks building/job:"$'\n'"$OUT"
 
 step "list"
 cv_out list --env analysis six

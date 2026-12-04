@@ -49,7 +49,8 @@ fn env_row(name: &str, e: &Env) -> EnvRow {
             },
             Some(job),
         )
-    } else if build::is_building(e) {
+    } else if build::build_lock_held(e) {
+        // (squeue was asked above already)
         ("building", None)
     } else if e.is_pixi() && !e.manifest.is_file() {
         ("manifest-missing", None)
@@ -154,6 +155,9 @@ struct MountInfo {
     state: Option<&'static str>,
     /// why the mount point is unknown
     error: Option<String>,
+    /// text for `cvenv info` ("mounted", "stale mount", ...)
+    #[serde(skip)]
+    label: Option<&'static str>,
 }
 
 /// Everything `cvenv info` shows.
@@ -197,6 +201,39 @@ struct Info {
     gpu_flags: Option<Vec<String>>,
     up_to_date: bool,
     issues: Vec<String>,
+    /// a build is running (locally, or as a Slurm job)
+    building: bool,
+    /// the Slurm job building it, while queued or running
+    job: Option<String>,
+    /// text for `cvenv info`: Slurm state of `job`; why squashfuse auto-unmount doesn't work
+    #[serde(skip)]
+    job_state: Option<String>,
+    #[serde(skip)]
+    timeout_problem: Option<String>,
+    #[serde(skip)]
+    planned_squashfuse: bool,
+}
+
+/// The backend an unbuilt env's next build would most likely use, without the warnings
+/// `select_backend` prints (only used to avoid showing Apptainer details for squashfuse).
+fn planned_backend(e: &Env) -> Backend {
+    if e.kind == Kind::Wrap {
+        return Backend::Apptainer;
+    }
+    if let Some(b) = config::value("backend").and_then(|v| Backend::parse(&v)) {
+        return b;
+    }
+    let configured = config::value("apptainer")
+        .map(|v| crate::util::is_executable(&crate::util::expand(&v)))
+        .unwrap_or(false);
+    if configured
+        || crate::util::which("apptainer").is_some()
+        || crate::util::which("singularity").is_some()
+    {
+        Backend::Apptainer
+    } else {
+        Backend::Squashfuse
+    }
 }
 
 fn mount_state_key(s: squash::MountState) -> &'static str {
@@ -212,21 +249,36 @@ fn collect_info(e: &Env) -> Info {
     let meta = e.meta();
     let built = e.built();
     let squashfuse = built && e.backend() == Backend::Squashfuse;
+    let planned_squashfuse = !built && planned_backend(e) == Backend::Squashfuse;
+    // each of these runs a command or touches the mount: once
+    let (job, job_state) = match build::slurm_build_state(e) {
+        Some((j, s)) => (Some(j), Some(s)),
+        None => (None, None),
+    };
+    let building = job.is_some() || build::build_lock_held(e);
+    let sq = squashfuse.then(|| squash::find_squashfuse().ok()).flatten();
+    let timeout_problem = sq.as_deref().and_then(squash::timeout_problem);
     let mount = squashfuse.then(|| match squash::mount_point(e) {
-        Ok(Some(mp)) => MountInfo {
-            state: Some(mount_state_key(squash::state(&mp))),
-            path: Some(mp),
-            error: None,
-        },
+        Ok(Some(mp)) => {
+            let st = squash::state(&mp);
+            MountInfo {
+                state: Some(mount_state_key(st)),
+                label: Some(st.label()),
+                path: Some(mp),
+                error: None,
+            }
+        }
         Ok(None) => MountInfo {
             path: None,
             state: None,
             error: None,
+            label: None,
         },
         Err(err) => MountInfo {
             path: None,
             state: None,
             error: Some(format!("{:#}", err)),
+            label: None,
         },
     });
     let commands = built.then(|| {
@@ -266,22 +318,21 @@ fn collect_info(e: &Env) -> Info {
             .then(|| meta.as_ref().map(|m| m.base_image.clone()))
             .flatten(),
         mount,
-        squashfuse: squashfuse.then(|| squash::find_squashfuse().ok()).flatten(),
         // unknown (None) without a squashfuse
-        auto_unmount: squashfuse
-            .then(|| {
-                squash::find_squashfuse()
-                    .ok()
-                    .map(|_| squash::timeout_problem().is_none())
-            })
-            .flatten(),
+        auto_unmount: sq.as_ref().map(|_| timeout_problem.is_none()),
+        squashfuse: sq,
         host_valid_paths: (built && !squashfuse)
             .then(|| e.art().join(runtime::LAYER_DIR).is_dir() || e.kind == Kind::WrapInstall),
         commands,
         shim_dir: e.shim_dir(),
-        gpu_flags: (!squashfuse).then(|| gpu_flags(e)),
+        gpu_flags: (!squashfuse && !planned_squashfuse).then(|| gpu_flags(e)),
         up_to_date: s.reasons.is_empty(),
         issues: s.reasons,
+        building,
+        job,
+        job_state,
+        timeout_problem,
+        planned_squashfuse,
     }
 }
 
@@ -328,11 +379,15 @@ pub(crate) fn cmd_info(name: Option<&str>, json: bool) -> Result<()> {
     if let Some(b) = i.backend {
         println!("backend     : {}", b);
     }
-    println!(
-        "image       : {}{}",
-        i.image.display(),
-        if i.built { "" } else { "  (not built)" }
-    );
+    if i.built || !i.planned_squashfuse {
+        println!(
+            "image       : {}{}",
+            i.image.display(),
+            if i.built { "" } else { "  (not built)" }
+        );
+    } else {
+        println!("image       : (not built)");
+    }
     if i.built {
         println!(
             "image size  : {}",
@@ -351,14 +406,14 @@ pub(crate) fn cmd_info(name: Option<&str>, json: bool) -> Result<()> {
                 (Some(p), _) => println!(
                     "mount point : {}  ({} on this node)",
                     p.display(),
-                    squash::state(p).label()
+                    m.label.unwrap_or("?")
                 ),
                 (None, Some(err)) => println!("mount point : {}", err),
                 (None, None) => {
                     println!("mount point : none (the original tree is still in place)")
                 }
             }
-            if let Some(problem) = squash::timeout_problem() {
+            if let Some(problem) = &i.timeout_problem {
                 println!("auto-unmount: no - {}", problem);
             }
             match &i.squashfuse {
@@ -384,6 +439,7 @@ pub(crate) fn cmd_info(name: Option<&str>, json: bool) -> Result<()> {
         }
     }
     match &i.gpu_flags {
+        None if !i.built => {}
         None => println!("gpu         : host GPUs and drivers are used directly"),
         Some(gf) => println!(
             "gpu flags   : {}",
@@ -394,14 +450,14 @@ pub(crate) fn cmd_info(name: Option<&str>, json: bool) -> Result<()> {
             }
         ),
     }
-    println!(
-        "status      : {}",
-        if i.up_to_date {
-            "up to date"
-        } else {
-            "needs attention"
-        }
-    );
+    let status = match (&i.job, i.job_state.as_deref()) {
+        (Some(j), Some("PENDING")) => format!("queued (job {})", j),
+        (Some(j), _) => format!("building (job {})", j),
+        (None, _) if i.building => "building".to_string(),
+        _ if i.up_to_date => "up to date".to_string(),
+        _ => "needs attention".to_string(),
+    };
+    println!("status      : {}", status);
     for r in &i.issues {
         println!("              - {}", r);
     }
@@ -433,5 +489,81 @@ mod tests {
             ["active", "backend", "job", "kind", "manifest", "name", "path", "size", "status"]
         );
         assert!(v["backend"].is_null() && v["size"].is_null());
+    }
+
+    #[test]
+    fn info_json_fields_are_stable() {
+        // v0.6.1's fields, plus `building` and `job`; the text-only fields never appear
+        let i = Info {
+            name: "a".into(),
+            kind: "pixi",
+            path: "/e/a".into(),
+            active: false,
+            registered: true,
+            manifest: "/e/a/pixi.toml".into(),
+            pixi_env: Some("default".into()),
+            source: None,
+            linked: false,
+            install_path: None,
+            conda: false,
+            built: false,
+            backend: None,
+            image: "/e/a/.cvenv/image.sif".into(),
+            image_size: None,
+            built_at: None,
+            build_seconds: None,
+            base_image: None,
+            mount: None,
+            squashfuse: None,
+            auto_unmount: None,
+            host_valid_paths: None,
+            commands: None,
+            shim_dir: "/e/a/.cvenv/bin".into(),
+            gpu_flags: None,
+            up_to_date: false,
+            issues: vec![],
+            building: false,
+            job: None,
+            job_state: Some("RUNNING".into()),
+            timeout_problem: Some("x".into()),
+            planned_squashfuse: true,
+        };
+        let v: serde_json::Value = serde_json::to_value(&i).unwrap();
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "active",
+                "auto_unmount",
+                "backend",
+                "base_image",
+                "build_seconds",
+                "building",
+                "built",
+                "built_at",
+                "commands",
+                "conda",
+                "gpu_flags",
+                "host_valid_paths",
+                "image",
+                "image_size",
+                "install_path",
+                "issues",
+                "job",
+                "kind",
+                "linked",
+                "manifest",
+                "mount",
+                "name",
+                "path",
+                "pixi_env",
+                "registered",
+                "shim_dir",
+                "source",
+                "squashfuse",
+                "up_to_date"
+            ]
+        );
     }
 }

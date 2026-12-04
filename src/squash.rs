@@ -452,9 +452,8 @@ fn explain_mount_error(e: anyhow::Error, sq: &Path, mnt: &Path) -> anyhow::Error
 }
 
 /// None, or why mounts from this squashfuse never go away by themselves (for `cvenv info`).
-pub fn timeout_problem() -> Option<String> {
-    let sq = find_squashfuse().ok()?;
-    (mount_timeout() > 0 && !supports_timeout(&sq)).then(|| {
+pub fn timeout_problem(sq: &Path) -> Option<String> {
+    (mount_timeout() > 0 && !supports_timeout(sq)).then(|| {
         format!(
             "{} has no `-o timeout=`: mounts stay until unmounted",
             sq.display()
