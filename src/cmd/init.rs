@@ -411,8 +411,8 @@ pub(crate) fn parse_requirements(file: &Path, out: &mut Vec<String>, depth: usiz
         }
         // -r FILE, -rFILE, --requirement FILE, --requirement=FILE
         let include = line
-            .strip_prefix("--requirement")
-            .map(|r| r.trim_start_matches('='))
+            .strip_prefix("--requirement ")
+            .or_else(|| line.strip_prefix("--requirement="))
             .or_else(|| line.strip_prefix("-r").filter(|r| !r.starts_with('-')))
             .map(str::trim)
             .filter(|f| !f.is_empty());
@@ -574,14 +574,14 @@ mod tests {
         fs::write(d.join("inc.txt"), "tqdm\n").unwrap();
         fs::write(
             &f,
-            "# top\r\nnumpy>=1.0\t# tab comment\r\nrequests \\\r\n  --hash=sha256:abc\r\nurl#frag\nsix --hash sha256:def\n-rinc.txt\n",
+            "# top\r\nnumpy>=1.0\t# tab comment\r\nrequests \\\r\n  --hash=sha256:abc\r\nurl#frag\nsix --hash sha256:def\n-rinc.txt\n--requirements-foo bar\n--requirement=inc.txt\n",
         )
         .unwrap();
         let mut out = vec![];
         parse_requirements(&f, &mut out, 0).unwrap();
         assert_eq!(
             out,
-            s(&["numpy>=1.0", "requests", "url#frag", "six", "tqdm"])
+            s(&["numpy>=1.0", "requests", "url#frag", "six", "tqdm", "tqdm"])
         );
         let _ = fs::remove_dir_all(&d);
     }
