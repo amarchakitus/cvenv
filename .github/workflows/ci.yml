@@ -122,7 +122,7 @@ jobs:
   # The real workflows (scripts/e2e.sh) with the release binaries built above: both backends
   # on x86_64 and aarch64 (catches x86-only assumptions, e.g. linux-64 manifests).
   e2e:
-    name: e2e (${{ matrix.backend }}, ${{ matrix.arch }})
+    name: e2e (${{ matrix.backend }}, ${{ matrix.arch }}${{ matrix.runtime && format(', {0}', matrix.runtime) || '' }})
     needs: binaries
     strategy:
       fail-fast: false
@@ -132,6 +132,8 @@ jobs:
           - { backend: apptainer, arch: x86_64, runner: ubuntu-24.04 }
           - { backend: squashfuse, arch: aarch64, runner: ubuntu-24.04-arm }
           - { backend: apptainer, arch: aarch64, runner: ubuntu-24.04-arm }
+          # SingularityCE (only x86_64 packages); cvenv drives it through the same backend
+          - { backend: apptainer, arch: x86_64, runner: ubuntu-24.04, runtime: singularity }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -156,7 +158,7 @@ jobs:
       # x86_64: the .deb from the GitHub release (the PPA is often unavailable). Apptainer
       # publishes no arm64 .deb, so aarch64 builds the release tarball (cached).
       - name: Install Apptainer (x86_64)
-        if: matrix.backend == 'apptainer' && matrix.arch == 'x86_64'
+        if: matrix.backend == 'apptainer' && matrix.arch == 'x86_64' && matrix.runtime != 'singularity'
         env:
           APPTAINER_VERSION: 1.5.5
         run: |
@@ -199,12 +201,24 @@ jobs:
             make -C builddir install
           fi
           echo "$HOME/apptainer/bin" >> "$GITHUB_PATH"
+      - name: Install SingularityCE
+        if: matrix.runtime == 'singularity'
+        env:
+          SINGULARITY_VERSION: 4.6.0
+        run: |
+          deb="singularity-ce_${SINGULARITY_VERSION}-noble_amd64.deb"
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/$deb" \
+            "https://github.com/sylabs/singularity/releases/download/v${SINGULARITY_VERSION}/$deb"
+          sudo apt-get update -q
+          sudo apt-get install -y -q "$RUNNER_TEMP/$deb"
+          # cvenv picks the variables (SINGULARITY_*) by the binary's name
+          echo "CVENV_APPTAINER=$(command -v singularity)" >> "$GITHUB_ENV"
       - name: Allow unprivileged user namespaces
         if: matrix.backend == 'apptainer'
         run: |
           # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          apptainer --version
+          "${CVENV_APPTAINER:-apptainer}" --version
       - name: scripts/e2e.sh
         run: bash scripts/e2e.sh "$RUNNER_TEMP/bin/cvenv"
         env:
