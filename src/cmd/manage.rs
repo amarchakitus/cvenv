@@ -94,8 +94,10 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
         dest.display()
     ));
     // squashfuse mount points live outside the env directory (`mount-root`), so moving it
-    // never pulls a mounted directory away from a running job
-    move_dir(&e.path, &dest)?;
+    // never pulls a mounted directory away from a running job. The real directory: the
+    // registered path may be a link to it.
+    move_dir(&util::canonical(&e.path), &dest)?;
+    drop_link(&e.path);
     let old = e.path.clone();
     let mut new_rec = None;
     update_registry(|r| {
@@ -137,6 +139,17 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
     Ok(())
 }
 
+/// `p` was registered as a link to an env that has been moved or deleted: remove the link,
+/// which would dangle.
+fn drop_link(p: &Path) {
+    if fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+        && !p.exists()
+        && fs::remove_file(p).is_ok()
+    {
+        info(&format!("removed the link {} to it", p.display()));
+    }
+}
+
 /// rename(2), falling back to copy + delete across filesystems.
 pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<()> {
     if fs::rename(src, dst).is_ok() {
@@ -161,7 +174,14 @@ pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> 
     // NAME may be a path: the registry knows the env by its name
     let name = e.name.as_str();
     if delete {
-        if e.unregistered || !e.is_owner() {
+        if e.unregistered {
+            crate::bail_hint!(
+                "select it by its registered name, or `cvenv register PATH` it first",
+                "{} is not in your registry",
+                e.path.display()
+            );
+        }
+        if !e.is_owner() {
             crate::bail_hint!(
                 format!(
                     "`cvenv unregister {}` (without --delete) forgets it and deletes nothing",
@@ -184,10 +204,11 @@ pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> 
     let install_path = e.meta().and_then(|m| m.install_path);
     let backend = e.backend();
     if delete {
+        // the real directories: the registered path may be a link to the env
         let targets: Vec<PathBuf> = if e.manifest_inside() {
-            vec![e.path.clone()]
+            vec![util::canonical(&e.path)]
         } else {
-            vec![e.art()]
+            vec![util::canonical(&e.art())]
         };
         if !yes {
             if !stdin_is_tty() {
@@ -223,8 +244,9 @@ pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> 
         }
         // external manifest: drop the (now empty) artifacts directory too
         if !e.manifest_inside() {
-            let _ = fs::remove_dir(&e.path);
+            let _ = fs::remove_dir(util::canonical(&e.path));
         }
+        drop_link(&e.path);
     }
     update_registry(|r| {
         r.envs.remove(name);

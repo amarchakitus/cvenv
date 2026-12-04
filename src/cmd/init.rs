@@ -59,10 +59,9 @@ pub(crate) fn cmd_init(
     let path = path
         .map(|p| expand(&p))
         .unwrap_or_else(|| config::store_dir().join(name));
-    for (n, r) in &reg.envs {
-        if util::same_path(&r.path, &path) {
-            bail!("{} is already used by env '{}'", path.display(), n);
-        }
+    // registered_at: no realpath of every entry (one on a hung filesystem would stall this)
+    if let Some((n, _)) = crate::env::registered_at(&reg, &crate::util::canonical(&path)) {
+        bail!("{} is already used by env '{}'", path.display(), n);
     }
 
     // where the manifest is looked for / created: the project dir, else the env dir
