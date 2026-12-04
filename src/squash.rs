@@ -1075,6 +1075,14 @@ fn built_before_0_6(version: &str) -> bool {
     }
 }
 
+/// Whether `version` is 0.6.0 or 0.6.1, which kept unrecorded envs' mount point bits.
+fn built_by_0_6_0_or_1(version: &str) -> bool {
+    matches!(
+        version.split('.').take(3).collect::<Vec<_>>()[..],
+        ["0", "6", "0" | "1"]
+    )
+}
+
 /// pixi must record the mount point, not the scratch directory behind the build symlink.
 fn check_no_stage_leak(prefix: &Path, stage: &Path) -> Result<()> {
     let needle = stage.display().to_string();
@@ -1424,10 +1432,11 @@ pub fn build(
         .meta()
         .filter(|m| m.backend == Backend::Squashfuse && m.kind == Kind::Pixi);
     // Shared envs: open the new mount point before the switch below, so others never meet a
-    // 0700 one (`share::reapply` then does the rest). Envs shared by cvenv <= 0.5.x have no
-    // record: keep their old mount point's group/other bits, as before (mode bits alone can't
-    // tell a shared env from one created under umask 0002, so only for images built by
-    // <= 0.5.x, or marked as such by an earlier rebuild). Everything else stays 0700.
+    // 0700 one (`share::reapply` then does the rest). Envs without a sharing record may have
+    // been shared by cvenv <= 0.5.x, which recorded nothing; 0.6.0 and 0.6.1 kept their mount
+    // point's group/other bits on rebuilds. Keep them (and mark the env, for later rebuilds)
+    // when the previous image is from <= 0.5.x, or from 0.6.0/0.6.1 and others can write the
+    // mount point (as sharing sets it; a umask leaves write off). Everything else stays 0700.
     if let Some(spec) = env.share() {
         if !crate::share::open_mount_point(&mnt, &spec, false) {
             warn(&format!(
@@ -1435,21 +1444,60 @@ pub fn build(
                 mnt.display()
             ));
         }
-    } else if env.share_record().is_none()
-        && (env.legacy_share()
-            || previous
-                .as_ref()
-                .is_some_and(|m| built_before_0_6(&m.cvenv_version)))
-    {
-        if let Some(old) = previous.as_ref().and_then(|m| m.mount_dir.clone()) {
-            use std::os::unix::fs::PermissionsExt;
-            if let Ok(md) = fs::metadata(&old) {
-                let extra = md.permissions().mode() & 0o077;
-                let _ = fs::set_permissions(&mnt, fs::Permissions::from_mode(0o700 | extra));
-                if extra != 0 {
-                    let _ = env.set_legacy_share();
+    } else if env.share_record().is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let version = previous.as_ref().map(|m| m.cvenv_version.as_str());
+        let candidate = env.legacy_share()
+            || version.is_some_and(built_before_0_6)
+            || version.is_some_and(built_by_0_6_0_or_1);
+        // a mounted directory shows the image's root, not its own mode: release it first
+        let old_bits = match previous.as_ref().and_then(|m| m.mount_dir.as_ref()) {
+            Some(d) if candidate => {
+                if state(d) != MountState::NotMounted {
+                    unmount(d, false);
+                }
+                if state(d) == MountState::NotMounted {
+                    fs::metadata(d)
+                        .ok()
+                        .map(|md| md.permissions().mode() & 0o077)
+                } else {
+                    warn_hint(
+                        &format!(
+                            "could not check whether env '{}' was shared by an older cvenv: \
+                             {} is in use",
+                            env.name,
+                            d.display()
+                        ),
+                        &format!(
+                            "if others use the env, run `cvenv share {} [--group GRP] [--world]`",
+                            env.name
+                        ),
+                    );
+                    None
                 }
             }
+            _ => None,
+        }
+        .unwrap_or(0);
+        let legacy = env.legacy_share()
+            || version.is_some_and(built_before_0_6)
+            || (version.is_some_and(built_by_0_6_0_or_1) && old_bits & 0o022 != 0);
+        if legacy && old_bits != 0 {
+            let _ = fs::set_permissions(&mnt, fs::Permissions::from_mode(0o700 | old_bits));
+            let _ = env.set_legacy_share();
+            warn_hint(
+                &format!(
+                    "env '{}' has no recorded sharing; its mount point keeps the permissions \
+                     of the previous one ({:o})",
+                    env.name,
+                    0o700 | old_bits
+                ),
+                &format!(
+                    "record it: `cvenv share {n} [--group GRP] [--world]`, or `cvenv share {n} \
+                     --private`",
+                    n = env.name
+                ),
+            );
         }
     }
     // switch: new processes use the new image from here on; running ones keep the old mount
@@ -1611,6 +1659,8 @@ mod tests {
         assert!(!built_before_0_6("0.6.0"));
         assert!(!built_before_0_6("0.6.2"));
         assert!(!built_before_0_6("1.0.0"));
+        assert!(built_by_0_6_0_or_1("0.6.0") && built_by_0_6_0_or_1("0.6.1"));
+        assert!(!built_by_0_6_0_or_1("0.6.2") && !built_by_0_6_0_or_1("0.5.4"));
     }
 
     #[test]

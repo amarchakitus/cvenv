@@ -20,8 +20,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `activate`; only the owner can now. Files shown as owned by `nobody` (NFSv4) count as owned
   if writable.
 - `cvenv share --private` skipped mounted squashfuse mount points, and the next rebuild
-  reopened them; new mount points are private unless shared. **Envs shared by cvenv <= 0.5.x
-  and since rebuilt by 0.6.0 or 0.6.1 need `cvenv share` once more.**
+  reopened them; new mount points are private unless shared. Envs shared by cvenv <= 0.5.x
+  (no recorded sharing) stay shared, with a warning to record it with `cvenv share`.
 - `cvenv move` and `cvenv unregister --delete` of an env registered through a link to its
   directory moved or deleted only the link.
 - `detached-environments` in `~/.pixi/config.toml` broke pixi tasks in Apptainer envs; a
