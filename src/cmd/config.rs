@@ -4,6 +4,36 @@ use crate::config;
 use crate::util::{expand, info};
 use anyhow::{bail, Result};
 
+/// Values cvenv would otherwise misread silently (`rebuild-mode = slurm1` acts as local; an
+/// empty path becomes the current directory).
+fn validate(key: &str, v: &str) -> Result<()> {
+    let t = v.trim().to_lowercase();
+    let ok = match key {
+        k if config::PATH_KEYS.contains(&k) && t.is_empty() => {
+            crate::bail_hint!(
+                format!("`cvenv config unset {}` clears it", key),
+                "{} can't be empty",
+                key
+            )
+        }
+        "backend" => t.is_empty() || t == "auto" || crate::env::Backend::parse(&t).is_some(),
+        "rebuild-mode" => matches!(t.as_str(), "local" | "slurm"),
+        "mount-mode" => matches!(t.as_str(), "" | "auto" | "systemd" | "direct"),
+        "mount-timeout" | "mount-retention" => t.parse::<u64>().is_ok(),
+        _ => true,
+    };
+    if !ok {
+        let expected = match key {
+            "backend" => "auto, apptainer or squashfuse",
+            "rebuild-mode" => "local or slurm",
+            "mount-mode" => "auto, systemd or direct",
+            _ => "a whole number (0 or more)",
+        };
+        bail!("invalid {} '{}': expected {}", key, v, expected);
+    }
+    Ok(())
+}
+
 pub(crate) fn cmd_config(
     action: Option<&str>,
     key: Option<&str>,
@@ -62,6 +92,7 @@ pub(crate) fn cmd_config(
                 "set" => {
                     let v = value
                         .ok_or_else(|| anyhow::anyhow!("usage: cvenv config set KEY VALUE"))?;
+                    validate(key, v)?;
                     let v = if config::PATH_KEYS.contains(&key) {
                         expand(v).display().to_string()
                     } else {
@@ -81,5 +112,23 @@ pub(crate) fn cmd_config(
             Ok(())
         }
         Some(other) => bail!("unknown config action '{}' (list, get, set, unset)", other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_values_are_checked() {
+        assert!(validate("backend", "Squashfuse").is_ok());
+        assert!(validate("backend", "bogus").is_err());
+        assert!(validate("rebuild-mode", "slurm1").is_err());
+        assert!(validate("rebuild-mode", "SLURM").is_ok());
+        assert!(validate("mount-mode", "direct").is_ok());
+        assert!(validate("mount-timeout", "-1").is_err());
+        assert!(validate("mount-retention", "14").is_ok());
+        assert!(validate("store", "").is_err());
+        assert!(validate("slurm-args", "").is_ok());
     }
 }

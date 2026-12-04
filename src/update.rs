@@ -445,6 +445,9 @@ pub fn self_update(
         Some(v) => normalize_tag(&v),
         None => latest_tag(&base)?,
     };
+    if parse_version(&tag).is_none() {
+        bail!("'{}' is not a release version (e.g. v0.6.1)", tag);
+    }
     let newer = is_newer(&tag, current);
     let same = parse_version(&tag) == parse_version(current);
     if check {
