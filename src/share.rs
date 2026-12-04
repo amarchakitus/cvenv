@@ -121,23 +121,7 @@ pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
         }
     }
     for mp in &mount_points {
-        if e.kind != Kind::WrapInstall {
-            // `<mount-root>/<env-id>` and `<mount-root>` must be enterable (best effort:
-            // the mount root may belong to someone else)
-            for d in mp.ancestors().skip(1).take(2) {
-                if let Some(g) = group {
-                    run("chgrp", &[g], d);
-                }
-                run("chmod", &[if spec.world { "g+x,o+x" } else { "g+x" }], d);
-            }
-        }
-        // the mount point is the user's own tree for wrap-install envs: leave its group
-        if let (Some(g), false) = (group, e.kind == Kind::WrapInstall) {
-            run("chgrp", &[g], mp);
-        }
-        // r: `read_dir` to check the mount; w: fusermount needs it; x: to enter it
-        let w = if spec.world { "g+rwx,o+rwx" } else { "g+rwx" };
-        if squash::state(mp) == MountState::NotMounted && run("chmod", &[w], mp) {
+        if open_mount_point(mp, spec, e.kind == Kind::WrapInstall) {
             if verbose {
                 info(&format!(
                     "{} can now mount the image at {}",
@@ -155,6 +139,28 @@ pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Let `spec`'s users mount the image at the (unmounted) mount point `mp`. Whether it worked.
+pub fn open_mount_point(mp: &Path, spec: &ShareSpec, wrap_install: bool) -> bool {
+    let group = spec.group.as_deref();
+    if !wrap_install {
+        // `<mount-root>/<env-id>` and `<mount-root>` must be enterable (best effort:
+        // the mount root may belong to someone else)
+        for d in mp.ancestors().skip(1).take(2) {
+            if let Some(g) = group {
+                run("chgrp", &[g], d);
+            }
+            run("chmod", &[if spec.world { "g+x,o+x" } else { "g+x" }], d);
+        }
+        // the mount point is the user's own tree for wrap-install envs: leave its group
+        if let Some(g) = group {
+            run("chgrp", &[g], mp);
+        }
+    }
+    // r: `read_dir` to check the mount; w: fusermount needs it; x: to enter it
+    let w = if spec.world { "g+rwx,o+rwx" } else { "g+rwx" };
+    squash::state(mp) == MountState::NotMounted && run("chmod", &[w], mp)
 }
 
 /// After a build: re-apply the recorded sharing (new image, mount point, shims, ...).
