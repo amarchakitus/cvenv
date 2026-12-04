@@ -30,7 +30,7 @@ use crate::env::{
 use crate::runtime::{find_pixi, pixi_version, write_shims, HOST_ENV_DROP, LAYER_DIR};
 use crate::util::{
     expand, home, human_size, info, is_executable, lock_file, now_iso, q, realpath, remove_tree,
-    sha256_bytes, warn, which, write_json,
+    sha256_bytes, warn, warn_hint, which, write_json,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
@@ -95,9 +95,10 @@ pub fn find_squashfuse() -> Result<PathBuf> {
             return Ok(p);
         }
     }
-    bail!(
-        "squashfuse not found. Install it (installation.sh can fetch it on Debian/Ubuntu; \
-         conda-forge has it too) or run `cvenv config set squashfuse /path/to/squashfuse_ll`"
+    crate::bail_hint!(
+        "install it (installation.sh can fetch it; conda-forge has it too), or \
+         `cvenv config set squashfuse PATH`",
+        "squashfuse not found"
     )
 }
 
@@ -403,12 +404,13 @@ fn mount_options(help: &str, timeout: u64, nonempty: bool, sq: &Path) -> Vec<Str
         if help.contains("timeout=") {
             opts.push(format!("timeout={}", timeout));
         } else {
-            warn(&format!(
-                "{} has no `-o timeout=` (an older squashfuse): its mounts are never unmounted when \
-                 idle. Use a newer squashfuse (installation.sh can fetch one) or unmount with \
-                 `fusermount3 -u DIR`",
-                sq.display()
-            ));
+            warn_hint(
+                &format!(
+                    "{} has no `-o timeout=`: idle mounts are never unmounted",
+                    sq.display()
+                ),
+                "use a newer squashfuse, or unmount with `fusermount3 -u DIR`",
+            );
         }
     }
     if nonempty {
@@ -435,16 +437,18 @@ fn explain_mount_error(e: anyhow::Error, sq: &Path, mnt: &Path) -> anyhow::Error
     let fm = find_fusermount()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "fusermount".into());
-    e.context(format!(
-        "{mnt} is not empty (a wrap-install stub), and FUSE on this node refuses to mount over it. \
-         That works with FUSE 3 (fusermount3), or with a squashfuse built for FUSE 2 (cvenv then \
-         passes -o nonempty). Here {sq} is built for FUSE 3 and {fm} is FUSE 2's: install FUSE 3 \
-         (fusermount3) on the nodes, or point cvenv at a squashfuse built for this node's FUSE \
-         (`cvenv config set squashfuse PATH`)",
-        mnt = mnt.display(),
-        sq = sq.display(),
-        fm = fm
-    ))
+    e.context(crate::util::Hinted {
+        msg: format!(
+            "FUSE on this node can't mount over {} (a wrap-install stub): {} is built for FUSE 3, \
+             {} is FUSE 2's",
+            mnt.display(),
+            sq.display(),
+            fm
+        ),
+        hint: "install FUSE 3 (fusermount3) on the nodes, or `cvenv config set squashfuse` to a \
+               squashfuse built for FUSE 2"
+            .into(),
+    })
 }
 
 /// None, or why mounts from this squashfuse never go away by themselves (for `cvenv info`).
@@ -452,7 +456,7 @@ pub fn timeout_problem() -> Option<String> {
     let sq = find_squashfuse().ok()?;
     (mount_timeout() > 0 && !supports_timeout(&sq)).then(|| {
         format!(
-            "{} has no `-o timeout=`: mounts stay until unmounted by hand",
+            "{} has no `-o timeout=`: mounts stay until unmounted",
             sq.display()
         )
     })
@@ -593,7 +597,7 @@ fn lock_mount_point(mnt: &Path) -> Result<Option<fs::File>> {
         }
         if t0.elapsed() > Duration::from_secs(30) {
             bail!(
-                "{} is locked by another user who is mounting it right now (waited 30s); try again",
+                "{} is being mounted by another user (waited 30s); try again",
                 mnt.display()
             );
         }
@@ -628,17 +632,20 @@ pub fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<()> {
         match state(mnt) {
             MountState::Mounted => return Ok(()),
             MountState::NotMounted => break,
-            MountState::Foreign => bail!(
-                "{} is mounted by another user on this node. FUSE mounts are private to the user who made \
-                 them (this node does not allow sharing), so use another node, or wait until it is \
-                 unmounted (automatically, once it has been unused for a while)",
+            MountState::Foreign => crate::bail_hint!(
+                "use another node, or wait until the mount is idle and goes away by itself",
+                "{} is mounted by another user on this node",
                 mnt.display()
             ),
             MountState::Stale => {
                 // left behind by a killed squashfuse (e.g. at the end of a Slurm job)
                 repairs += 1;
                 if repairs > 4 || !unmount(mnt, true) {
-                    bail!("{} is a stale mount that could not be removed; try `fusermount3 -uz {}`", mnt.display(), q(&mnt.display().to_string()));
+                    crate::bail_hint!(
+                        format!("fusermount3 -uz {}", q(&mnt.display().to_string())),
+                        "{} is a stale mount that could not be removed",
+                        mnt.display()
+                    );
                 }
             }
         }
@@ -799,7 +806,14 @@ pub fn exec(env: &Env, args: &[String], mode: &str) -> Result<()> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     if depth >= MAX_DEPTH {
-        bail!("env '{}': the command keeps resolving back to a cvenv shim (is the image mounted? see `cvenv info`)", env.name);
+        crate::bail_hint!(
+            format!(
+                "check the image's mount with `cvenv info --env {}`",
+                env.selector()
+            ),
+            "env '{}': the command keeps resolving back to a cvenv shim",
+            env.name
+        );
     }
     let meta = env.meta().ok_or_else(|| {
         anyhow!(
@@ -905,8 +919,12 @@ pub fn exec(env: &Env, args: &[String], mode: &str) -> Result<()> {
                 .as_ref()
                 .is_some_and(|ip| crate::util::is_under(r, ip));
         if expected_in_image && crate::runtime::is_shim(r) {
-            bail!(
-                "env '{}': {} resolves to a cvenv shim instead of the image's command (is the image mounted? see `cvenv info`)",
+            crate::bail_hint!(
+                format!(
+                    "check the image's mount with `cvenv info --env {}`",
+                    env.selector()
+                ),
+                "env '{}': {} resolves to a cvenv shim, not to the image's command",
                 env.name,
                 cmd
             );
@@ -1044,9 +1062,9 @@ fn check_no_stage_leak(prefix: &Path, stage: &Path) -> Result<()> {
         if let Ok(mut fh) = fs::File::open(&f) {
             let n = fh.read(&mut buf).unwrap_or(0);
             if String::from_utf8_lossy(&buf[..n]).contains(&needle) {
-                bail!(
-                    "{} refers to the build directory {} instead of the mount point; this pixi version \
-                     resolves the build symlink, which the squashfuse backend can't handle",
+                crate::bail_hint!(
+                    "this pixi version resolves the build symlink; use another one (`cvenv config set pixi PATH`)",
+                    "{} refers to the build directory {}, not the mount point",
                     f.display(),
                     needle
                 );
@@ -1081,7 +1099,7 @@ pub fn build(
         &format!("env '{}' (another build is running?)", env.name),
     )?;
     if incremental {
-        info("--incremental is not needed with the squashfuse backend (packages are hard-linked from the cache); doing a normal build");
+        info("--incremental has no effect with the squashfuse backend (builds reuse the package cache)");
     }
 
     let tmp_root = build_tmp_root()?;
@@ -1106,11 +1124,11 @@ pub fn build(
     let id_dir = mount_root().join(env.ensure_env_id()?);
     let mnt = id_dir.join(&id);
     if mnt.as_os_str().len() > 180 {
-        bail!(
-            "the mount path is too long for the squashfuse backend ({} characters in {}; conda packages \
-             allow about 200 for the install location). Use a shorter one: `cvenv config set mount-root DIR`",
-            mnt.as_os_str().len(),
-            mnt.display()
+        crate::bail_hint!(
+            "use a shorter mount root: `cvenv config set mount-root DIR`",
+            "the mount path {} is too long ({} characters; conda packages allow about 200)",
+            mnt.display(),
+            mnt.as_os_str().len()
         );
     }
     fs::create_dir_all(&id_dir).with_context(|| format!("creating {}", id_dir.display()))?;
@@ -1680,11 +1698,12 @@ mod tests {
         let sq = Path::new("/x/squashfuse_ll");
         let e = anyhow!("fusermount: mountpoint is not empty\nfusermount: if you are sure this is safe, use the 'nonempty' mount option");
         let msg = format!("{:#}", explain_mount_error(e, sq, Path::new("/t/env")));
-        assert!(
-            msg.contains("FUSE 3 (fusermount3)") && msg.contains("/t/env is not empty"),
-            "{}",
-            msg
-        );
+        assert!(msg.contains("can't mount over /t/env"), "{}", msg);
+        let e = explain_mount_error(anyhow!("mountpoint is not empty"), sq, Path::new("/t/env"));
+        let hint = e
+            .downcast_ref::<crate::util::Hinted>()
+            .map(|h| h.hint.clone());
+        assert!(hint.is_some_and(|h| h.contains("fusermount3")));
         let other = format!(
             "{:#}",
             explain_mount_error(anyhow!("no such device"), sq, Path::new("/t"))

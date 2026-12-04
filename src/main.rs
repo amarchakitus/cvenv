@@ -307,7 +307,7 @@ fn main() {
         dispatch(&args[1..])
     };
     if let Err(e) = result {
-        util::error_line(&format!("{:#}", e));
+        util::report(&e);
         std::process::exit(1);
     }
 }
@@ -436,8 +436,10 @@ fn dispatch(argv: &[String]) -> Result<()> {
                     wait,
                 )
             } else {
-                if !in_job && !local && util::which("sbatch").is_some() {
-                    info("building on this node; for heavy envs use `cvenv rebuild --slurm` (or `cvenv config set rebuild-mode slurm`)");
+                // a tip until the user has chosen where builds run
+                let mode_set = config::value("rebuild-mode").is_some();
+                if !in_job && !local && !mode_set && util::which("sbatch").is_some() {
+                    info("building on this node (`--slurm` builds in a job; set the default with `cvenv config set rebuild-mode`)");
                 }
                 build::build_env(&e, update, no_cache, keep_build_dir, incremental, backend)
             }

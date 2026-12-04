@@ -344,15 +344,14 @@ pub fn install_release(
     let attest = if verify_attestation {
         let repo = github_repo(base).ok_or_else(|| {
             anyhow!(
-                "--verify-attestation needs a GitHub releases URL \
-                 (https://github.com/OWNER/REPO/releases), not {}",
+                "--verify-attestation needs a GitHub releases URL, not {}",
                 base
             )
         })?;
         let gh = which("gh").ok_or_else(|| {
-            anyhow!(
-                "--verify-attestation needs the GitHub CLI (gh), which is not on PATH: \
-                 install the GitHub CLI and run `gh auth login`, or omit --verify-attestation"
+            crate::util::hinted(
+                "--verify-attestation needs the GitHub CLI (gh), which is not on PATH",
+                "install it and run `gh auth login`",
             )
         })?;
         Some((gh, repo))
@@ -476,9 +475,9 @@ pub fn self_update(
     }
     if let Some(repo) = config::repo_dir() {
         if repo.join("Cargo.toml").is_file() && repo.join(".git").exists() && !force {
-            bail!(
-                "{} was built from the checkout {}; update it with `git pull && pixi run build` \
-                 (or pass --force to replace it with the release binary)",
+            crate::bail_hint!(
+                "update it with `git pull && pixi run build`, or use --force to install the release binary",
+                "{} was built from the checkout {}",
                 exe.display(),
                 repo.display()
             );
@@ -486,9 +485,9 @@ pub fn self_update(
     }
     let dir = exe.parent().unwrap_or(Path::new("/"));
     if !is_writable(dir) {
-        bail!(
-            "can't write to {}: cvenv is installed where you have no write access. Ask its owner \
-             to update it, or install your own copy with installation.sh",
+        crate::bail_hint!(
+            "ask its owner to update it, or install your own copy with installation.sh",
+            "no write access to {}",
             dir.display()
         );
     }
@@ -498,7 +497,7 @@ pub fn self_update(
     }
     let new_version = install_release(&base, &tag, triple, &exe, verify_attestation)?;
     info(&format!("installed {} at {}", new_version, exe.display()));
-    info("pixi, squashfuse and your settings are unchanged; re-run installation.sh to refresh those too");
+    info("pixi, squashfuse and your settings are unchanged (installation.sh updates them)");
     Ok(())
 }
 

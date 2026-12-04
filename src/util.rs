@@ -39,9 +39,67 @@ pub fn error_line(msg: &str) {
     eprintln!("{} {}", paint("1;31", "cvenv: error:"), msg);
 }
 
+/// What to do about the preceding error or warning, on a line of its own.
+pub fn hint(msg: &str) {
+    eprintln!("{} {}", paint("1;36", "cvenv: hint:"), msg);
+}
+
+/// A warning with a suggested fix.
+pub fn warn_hint(msg: &str, fix: &str) {
+    warn(msg);
+    hint(fix);
+}
+
+/// An error with a suggested fix: `main` prints the message as the error and the fix as a
+/// `hint:` line (keeps error messages to what went wrong).
+#[derive(Debug)]
+pub struct Hinted {
+    pub msg: String,
+    pub hint: String,
+}
+
+impl std::fmt::Display for Hinted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.msg)
+    }
+}
+
+impl std::error::Error for Hinted {}
+
+/// `Hinted` as an `anyhow::Error`.
+pub fn hinted(msg: impl Into<String>, hint: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(Hinted {
+        msg: msg.into(),
+        hint: hint.into(),
+    })
+}
+
+/// `bail!` with a hint: `bail_hint!(HINT, "format", args...)`.
+#[macro_export]
+macro_rules! bail_hint {
+    ($hint:expr, $($arg:tt)+) => {
+        return Err($crate::util::hinted(format!($($arg)+), $hint))
+    };
+}
+
+/// Print an error (and its hint, if any) for `main`.
+pub fn report(e: &anyhow::Error) {
+    error_line(&format!("{:#}", e));
+    if let Some(h) = e.downcast_ref::<Hinted>() {
+        hint(&h.hint);
+    }
+}
+
 /// Print an error and exit with `code` (for user-facing usage errors).
 pub fn die(msg: &str, code: i32) -> ! {
     error_line(msg);
+    std::process::exit(code)
+}
+
+/// `die` with a hint.
+pub fn die_hint(msg: &str, fix: &str, code: i32) -> ! {
+    error_line(msg);
+    hint(fix);
     std::process::exit(code)
 }
 
@@ -472,6 +530,18 @@ mod tests {
         // no temp files left behind
         assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn hints_survive_context() {
+        let e = hinted("no env selected", "pass --env NAME").context("cvenv run");
+        assert_eq!(format!("{:#}", e), "cvenv run: no env selected");
+        assert_eq!(
+            e.downcast_ref::<Hinted>().map(|h| h.hint.as_str()),
+            Some("pass --env NAME")
+        );
+        let plain = anyhow::anyhow!("boom");
+        assert!(plain.downcast_ref::<Hinted>().is_none());
     }
 
     #[test]

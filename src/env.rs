@@ -634,7 +634,10 @@ pub fn resolve_env(name: Option<&str>, allow_active: bool, allow_cwd: bool) -> R
             }
         }
     }
-    bail!("no env selected: activate one (`cvenv activate NAME`), pass --env NAME (or --env /path/to/env), or run from inside an env directory")
+    crate::bail_hint!(
+        "pass --env NAME (or a path), activate one with `cvenv activate NAME`, or run from inside an env directory",
+        "no env selected"
+    )
 }
 
 pub fn env_for_dir(d: &Path, reg: &Registry) -> Option<Env> {

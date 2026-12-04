@@ -13,7 +13,7 @@ use crate::runtime::{
 };
 use crate::util::{
     expand, human_size, info, is_executable, is_under, lock_file, now_iso, q, realpath,
-    remove_tree, warn, which, write_atomic, write_json,
+    remove_tree, warn, warn_hint, which, write_atomic, write_json,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
@@ -276,7 +276,7 @@ pub fn cmd_wrap(name: &str, source: &str, path: Option<String>, opts: WrapOpts) 
     }
     register(&env)?;
     println!(
-        "Next steps:\n    cvenv activate {n}          # or: cvenv run --env {n} CMD\n    edit {cfg}   # optional runtime settings",
+        "Next steps:\n  cvenv activate {n}    # or: cvenv run --env {n} CMD\n  settings: {cfg}",
         n = name,
         cfg = env.manifest.display()
     );
@@ -293,7 +293,10 @@ fn wrap_image(env: &Env, source: &str, opts: &WrapOpts) -> Result<()> {
     fetch_image(source, &env.image(), opts.link)?;
     let exec_paths = scan_container(&env.image(), &opts.bin_dirs, &opts.commands)?;
     if exec_paths.is_empty() {
-        warn("found no executables to expose; use --bin-dir DIR or --command NAME");
+        warn_hint(
+            "found no executables to expose",
+            "use --bin-dir DIR or --command NAME",
+        );
     }
     let bins: Vec<String> = exec_paths.keys().cloned().collect();
     let meta = Meta {
@@ -551,18 +554,16 @@ pub fn cmd_wrap_install(
     if opts.replace {
         replace_with_stub(&env, &tree, &bin_dirs)?;
     } else if backend == Backend::Squashfuse {
+        // squashfuse runs the commands from the original tree until it is replaced
         println!(
-            "The original files in {t} are untouched, and commands keep running from them: the\n\
-             image (checked when it was built) is only used once the tree is replaced. To free\n\
-             their quota:\n    cvenv wrap-install {n} {qt} --replace",
+            "{t} is unchanged and still in use. To free its quota:\n  cvenv wrap-install {n} {qt} --replace",
             t = tree.display(),
             n = name,
             qt = q(&tree.display().to_string())
         );
     } else {
         println!(
-            "The original files in {t} are untouched (and still used outside the container).\n\
-             To free their quota, check the env works, then:\n    cvenv wrap-install {n} {qt} --replace",
+            "{t} is unchanged. Check the env works, then free its quota:\n  cvenv wrap-install {n} {qt} --replace",
             t = tree.display(),
             n = name,
             qt = q(&tree.display().to_string())
@@ -582,7 +583,7 @@ fn clean_bin_dirs(dirs: &[String]) -> Result<Vec<String>> {
             .any(|c| matches!(c, std::path::Component::ParentDir));
         if d.trim().is_empty() || p.is_absolute() || escapes || n == Path::new(".") {
             bail!(
-                "--bin-dir {}: give a directory inside the tree, relative to it (e.g. bin)",
+                "--bin-dir {}: must be a directory inside the tree, relative to it (e.g. bin)",
                 q(d)
             );
         }
@@ -629,30 +630,31 @@ fn replace_existing(env: &Env, meta: &Meta, tree: &Path) -> Result<()> {
     let squashed = fs::metadata(&sqfs)
         .and_then(|m| m.modified())
         .map_err(|_| {
-            anyhow::anyhow!(
-                "env '{}' has no squashed tree ({}); run `cvenv rebuild --env {}`",
-                env.name,
-                sqfs.display(),
-                env.name
+            crate::util::hinted(
+                format!(
+                    "env '{}' has no squashed tree ({})",
+                    env.name,
+                    sqfs.display()
+                ),
+                format!("cvenv rebuild --env {}", env.name),
             )
         })?;
     if fs::read_dir(tree)
         .map(|mut d| d.next().is_none())
         .unwrap_or(true)
     {
-        bail!(
-            "{} is empty: there is nothing left to replace (the env runs from its image)",
-            tree.display()
-        );
+        bail!("{} is empty: nothing left to replace", tree.display());
     }
     // the image must hold what is there now. (Not detected: changes made while it was being
     // squashed - the image's mtime is when mksquashfs finished.)
     if newest_change(tree, &meta.bin_dirs).is_some_and(|t| t > squashed) {
-        bail!(
-            "{} changed after it was squashed (packages installed or removed?); update the image \
-             first with `cvenv rebuild --env {}`, then re-run with --replace",
-            tree.display(),
-            env.name
+        crate::bail_hint!(
+            format!(
+                "update the image with `cvenv rebuild --env {}`, then use --replace again",
+                env.name
+            ),
+            "{} changed after it was squashed",
+            tree.display()
         );
     }
     let _lock = lock_file(
@@ -724,7 +726,10 @@ fn install_image(
     verify_sqfs(&env.art().join(INSTALL_SQFS))?;
     let exec_paths = list_host_bins(tree, bin_dirs);
     if exec_paths.is_empty() {
-        warn("no executables found to expose; use --bin-dir DIR (relative to the tree)");
+        warn_hint(
+            "found no executables to expose",
+            "use --bin-dir DIR (relative to the tree)",
+        );
     }
     let bins: Vec<String> = exec_paths.keys().cloned().collect();
     let sqfs_size = fs::metadata(env.art().join(INSTALL_SQFS))?.len();
@@ -838,15 +843,19 @@ fn replace_with_stub(env: &Env, tree: &Path, bin_dirs: &[String]) -> Result<()> 
                 }
                 if crate::squash::state(tree) != crate::squash::MountState::NotMounted {
                     // can't remove the stub under a mount: leave everything as it is
-                    return Err(e.context(format!(
-                        "the image did not work at the original path, and {} could not be \
-                         unmounted; the original tree is at {} (restore it with: \
-                         fusermount3 -uz {t} && rm -rf {t} && mv {b} {t})",
-                        tree.display(),
-                        backup.display(),
-                        t = q(&tree.display().to_string()),
-                        b = q(&backup.display().to_string())
-                    )));
+                    return Err(e.context(crate::util::Hinted {
+                        msg: format!(
+                            "the image did not work at {}, which could not be unmounted; the \
+                             original tree is at {}",
+                            tree.display(),
+                            backup.display()
+                        ),
+                        hint: format!(
+                            "restore it: fusermount3 -uz {t} && rm -rf {t} && mv {b} {t}",
+                            t = q(&tree.display().to_string()),
+                            b = q(&backup.display().to_string())
+                        ),
+                    }));
                 }
                 return Err(restore("the image did not work at the original path", e));
             }
@@ -854,9 +863,9 @@ fn replace_with_stub(env: &Env, tree: &Path, bin_dirs: &[String]) -> Result<()> 
             // the mount, it simply stays until it is idle
             crate::squash::unmount(tree, false);
         } else {
-            warn(
-                "FUSE is not available on this node, so the image was not tried at the original \
-                 path; run a command of the env on a node with FUSE before deleting the original",
+            warn_hint(
+                "FUSE is not available here: the image was not tried at the original path",
+                "run one of the env's commands on a node with FUSE before deleting the original",
             );
         }
     }
@@ -870,8 +879,7 @@ fn replace_with_stub(env: &Env, tree: &Path, bin_dirs: &[String]) -> Result<()> 
         backup.display()
     ));
     println!(
-        "Check that everything works, e.g.\n    cvenv run --env {n} {cmd}\n\
-         then delete the original files to free the quota:\n    rm -rf {b}",
+        "Check it works:  cvenv run --env {n} {cmd}\nThen free the quota:  rm -rf {b}",
         n = env.name,
         cmd = if env
             .meta()
@@ -916,18 +924,25 @@ pub fn after_delete(install_path: &Path, backend: Backend) {
     backups.sort();
     let ip = q(&install_path.display().to_string());
     match backups.last() {
-        Some(b) => warn(&format!(
-            "{} is a stub of the deleted env and no longer works; restore the original with:\n    rm -rf {} && mv {} {}",
-            install_path.display(),
-            ip,
-            q(&b.display().to_string()),
-            ip
-        )),
-        None => warn(&format!(
-            "{} is a stub of the deleted env and no longer works (its original files were already deleted); remove it with `rm -rf {}`",
-            install_path.display(),
-            ip
-        )),
+        Some(b) => warn_hint(
+            &format!(
+                "{} is a stub of the deleted env and no longer works",
+                install_path.display()
+            ),
+            &format!(
+                "restore the original: rm -rf {} && mv {} {}",
+                ip,
+                q(&b.display().to_string()),
+                ip
+            ),
+        ),
+        None => warn_hint(
+            &format!(
+                "{} is a stub of the deleted env; its original files were already deleted",
+                install_path.display()
+            ),
+            &format!("remove it: rm -rf {}", ip),
+        ),
     }
 }
 
@@ -983,10 +998,9 @@ pub fn refresh_install(env: &Env, backend: Option<Backend>) -> Result<()> {
         .unwrap_or(false);
     let mounted = crate::squash::state(&tree) != crate::squash::MountState::NotMounted;
     if is_stub(meta.replaced, &tree) || mounted || empty || !tree.is_dir() {
-        bail!(
-            "the original tree of '{}' was replaced (or moved away), so there is nothing to \
-             re-squash: the env's content now lives only in {}. The env keeps working; to \
-             change it, wrap a new tree with `cvenv wrap-install`",
+        crate::bail_hint!(
+            "the env keeps working; to change it, wrap a new tree with `cvenv wrap-install`",
+            "nothing to re-squash: the tree of '{}' was replaced or moved away (its content is only in {} now)",
             env.name,
             env.art().join(INSTALL_SQFS).display()
         );
