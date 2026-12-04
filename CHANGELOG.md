@@ -9,8 +9,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- SingularityCE builds failed (`%setup` used a variable SingularityCE doesn't set, and a
-  manifest reached through a symlink couldn't be bound); CI now tests SingularityCE too.
+- SingularityCE builds failed (`%setup` used a variable SingularityCE doesn't set, and an
+  env reached through a symlink couldn't be bound); CI now tests SingularityCE too.
 - Apptainer builds cached base images in `$HOME/.apptainer/cache`; the cache is on node-local
   scratch now, and only the runtime's own variable prefix is set.
 - `cvenv move PATH` and `cvenv unregister PATH --delete` left the registry inconsistent when
