@@ -42,6 +42,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A failed build that needs `--fakeroot` (SingularityCE, or no user namespaces) says how to
+  set it.
 - `cvenv info --json` has `building` and `job`; `cvenv info` shows a running or queued build.
 
 ## [0.6.1] - 2026-12-03

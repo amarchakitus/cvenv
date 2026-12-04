@@ -207,6 +207,9 @@ original tree (`wrap-install` without `--replace`).
 
 ## Apptainer builds fail without user namespaces
 
+Also on SingularityCE, which builds as a non-root user only with `--fakeroot`
+("--remote, --fakeroot, or the proot command are required").
+
 **Fix:** `cvenv config set build-apptainer-args --fakeroot`, or per env
 `build-apptainer-args = ["--fakeroot"]` under `[tool.cvenv]`.
 
