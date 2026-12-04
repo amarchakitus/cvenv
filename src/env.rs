@@ -504,12 +504,15 @@ impl Env {
     }
 
     /// The manifest path inside the container: what the image's build used (pixi finds its
-    /// env by it), unless the env has moved since; else the manifest as registered.
+    /// env by it), or its real path now if the env has moved since.
     pub fn container_manifest(&self) -> PathBuf {
-        self.meta()
-            .and_then(|m| m.container_manifest)
-            .filter(|p| *p == self.real_manifest())
-            .unwrap_or_else(|| self.manifest.clone())
+        match self.meta().and_then(|m| m.container_manifest) {
+            // moved since: the new real path (a symlinked one can't be bound everywhere)
+            Some(p) if p != self.real_manifest() => self.real_manifest(),
+            Some(p) => p,
+            // built by cvenv <= 0.6.1, which used the manifest path as registered
+            None => self.manifest.clone(),
+        }
     }
 
     pub fn manifest_dir(&self) -> PathBuf {
