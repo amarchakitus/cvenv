@@ -1588,7 +1588,7 @@ fn retention() -> Duration {
     let days = config::value("mount-retention")
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_MOUNT_RETENTION_DAYS);
-    Duration::from_secs(days * 86400)
+    Duration::from_secs(days.saturating_mul(86400))
 }
 
 fn retired_marker(mnt: &Path) -> Option<PathBuf> {
