@@ -300,26 +300,35 @@ pub fn human_size(n: u64) -> String {
     unreachable!()
 }
 
-/// Write a file atomically (temp file in the same directory + rename).
-pub fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    // unique per call: PIDs repeat across the nodes sharing this directory
+/// A temporary name in `dir` for replacing `name`, unique per call: PIDs repeat across the
+/// nodes sharing a directory. `remove_stale_temps` cleans up what a killed process left.
+pub fn unique_tmp(dir: &Path, name: &str) -> PathBuf {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp = dir.join(format!(
+    dir.join(format!(
         "{}{}-{}-{}-{}",
         TMP_PREFIX,
         std::process::id(),
         nanos,
         SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        path.file_name()
+        name
+    ))
+}
+
+/// Write a file atomically (temp file in the same directory + rename).
+pub fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let tmp = unique_tmp(
+        dir,
+        &path
+            .file_name()
             .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default()
-    ));
+            .unwrap_or_default(),
+    );
     let res = (|| -> Result<()> {
         {
             let mut f = File::create(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
@@ -353,8 +362,8 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<()> {
 /// Prefix of `write_atomic`'s temp files.
 pub const TMP_PREFIX: &str = ".tmp-";
 
-/// Remove `write_atomic` temp files in `dir` older than a day (left by crashes; with unique
-/// names they are never overwritten).
+/// Remove `unique_tmp` files and links in `dir` older than a day (left by crashes; with
+/// unique names they are never overwritten).
 pub fn remove_stale_temps(dir: &Path) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.filter_map(|e| e.ok()) {
