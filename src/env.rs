@@ -800,7 +800,8 @@ pub fn registered_at<'a>(reg: &'a Registry, dir: &Path) -> Option<(&'a String, &
             reg.envs
                 .iter()
                 .filter(|(_, r)| r.path.file_name() == dir.file_name())
-                .find(|(_, r)| realpath(&r.path) == dir)
+                // canonical: also an entry whose directory is gone, stored through a link
+                .find(|(_, r)| crate::util::canonical(&r.path) == dir)
         })
 }
 
