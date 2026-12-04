@@ -465,11 +465,42 @@ if [ "$BACKEND" = squashfuse ]; then
 else
     assert_group_bits "$SP_ENV/.cvenv/image.sif" r
 fi
+if [ "$BACKEND" = squashfuse ]; then
+    # --private releases an idle mount, so it can close the mount point too
+    cv run --env My-Project python -c "pass"
+fi
 cv share My-Project --private
 assert_no_group_bits "$SP_ENV"
-if grep -q '"share"' "$SP_ENV/.cvenv/env.json"; then fail "share --private did not clear env.json"; fi
+grep -q '"share": null' "$SP_ENV/.cvenv/env.json" || fail "share --private did not record the env as private"
+if [ "$BACKEND" = squashfuse ]; then
+    assert_no_group_bits "$(mount_point_of My-Project)"
+    # private stays private, also under umask 0002 (where new directories are 0775)
+    (umask 002 && cv rebuild --env My-Project)
+    assert_eq "$(mode_of "$(mount_point_of My-Project)")" 700 "mode of a private env's new mount point"
+
+    step "legacy sharing (shared by cvenv <= 0.5.x: no record in env.json)"
+    cv share My-Project --group "$(id -gn)"
+    python3 - "$SP_ENV/.cvenv/env.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d.pop("share", None)
+json.dump(d, open(p, "w"), indent=2)
+PY
+    (umask 077 && cv rebuild --env My-Project)
+    assert_group_bits "$(mount_point_of My-Project)" r w x
+    if grep -q '"share"' "$SP_ENV/.cvenv/env.json"; then
+        fail "a rebuild recorded sharing that cvenv share never recorded"
+    fi
+fi
 cd "$T/work"
 cv unregister My-Project --delete --yes
+
+step "a never-shared env rebuilt under umask 0002 gains no permissions"
+before="$(mode_of "$STORE_ENV")"
+(umask 002 && cv rebuild --env analysis)
+assert_eq "$(mode_of "$STORE_ENV")" "$before" "mode of a never-shared env after a rebuild"
+if grep -q '"share"' "$STORE_ENV/.cvenv/env.json"; then fail "a rebuild recorded sharing for a never-shared env"; fi
 
 if [ "$BACKEND" = apptainer ]; then
     step "wrap an image with several --bin-dir"

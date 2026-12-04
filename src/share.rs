@@ -187,7 +187,24 @@ pub fn make_private(e: &Env) -> Result<()> {
     }
     let mut failed = vec![];
     for d in &dirs {
-        if squash::state(d) != MountState::NotMounted || !d.exists() {
+        // a mount point in use can't be changed: release it if nothing uses it
+        if squash::state(d) != MountState::NotMounted {
+            squash::unmount(d, false);
+        }
+        if squash::state(d) != MountState::NotMounted {
+            warn_hint(
+                &format!(
+                    "{} is mounted on this node; its permissions were not changed",
+                    d.display()
+                ),
+                &format!(
+                    "run `cvenv share {} --private` again once it is unmounted",
+                    e.selector()
+                ),
+            );
+            continue;
+        }
+        if !d.exists() {
             continue;
         }
         if run("chmod", &["go-rwx"], d) {

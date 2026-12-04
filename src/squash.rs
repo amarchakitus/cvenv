@@ -1306,9 +1306,14 @@ pub fn build(
             bail!("mksquashfs failed");
         }
         fs::rename(&partial, &image)?;
-        // the build symlink becomes the (empty) mount point
+        // the build symlink becomes the (empty) mount point: private unless shared below
+        // (create_dir would leave it 0775 under umask 0002)
         fs::remove_file(&mnt)?;
         fs::create_dir(&mnt)?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&mnt, fs::Permissions::from_mode(0o700))?;
+        }
 
         let fresh = Env::new(&env.name, &env.record()); // re-read the manifest: pixi may have touched it
         let image_size = fs::metadata(&image)?.len();
@@ -1371,12 +1376,17 @@ pub fn build(
     let previous = env
         .meta()
         .filter(|m| m.backend == Backend::Squashfuse && m.kind == Kind::Pixi);
-    // a shared env (`cvenv share`) keeps its mount point writable for the group
-    if let Some(old) = previous.as_ref().and_then(|m| m.mount_dir.clone()) {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(md) = fs::metadata(&old) {
-            let extra = md.permissions().mode() & 0o077;
-            let _ = fs::set_permissions(&mnt, fs::Permissions::from_mode(0o700 | extra));
+    // Envs shared by cvenv <= 0.5.x have no sharing record: keep their old mount point's
+    // group/other bits (as before) and record nothing - mode bits can't tell a shared env from
+    // one created under umask 0002. Recorded envs: `share::reapply` below (shared), or the
+    // mount point stays 0700 (private).
+    if env.share_record().is_none() {
+        if let Some(old) = previous.as_ref().and_then(|m| m.mount_dir.clone()) {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(md) = fs::metadata(&old) {
+                let extra = md.permissions().mode() & 0o077;
+                let _ = fs::set_permissions(&mnt, fs::Permissions::from_mode(0o700 | extra));
+            }
         }
     }
     // switch: new processes use the new image from here on; running ones keep the old mount
