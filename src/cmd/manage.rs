@@ -104,6 +104,8 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
         .strip_prefix(&old_real)
         .ok()
         .map(Path::to_path_buf);
+    // before the move: CVENV_ACTIVE_DIR names the old place
+    let was_active = e.is_active();
     move_dir(&old_real, &dest)?;
     drop_link(&e.path);
     let mut new_rec = None;
@@ -133,7 +135,7 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
             name
         ));
     }
-    if moved.is_active() {
+    if was_active {
         info(&format!(
             "other shells where it is active need `cvenv activate {}` again",
             name
