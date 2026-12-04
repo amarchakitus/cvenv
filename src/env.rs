@@ -1023,16 +1023,47 @@ pub fn task_names(env: &Env) -> Vec<String> {
         }
     }
     let pix = env.pixi_table();
+    let (features, with_default) = env_features(&pix, &env.pixi_env);
     let mut out = vec![];
-    collect(&pix, &mut out);
-    if let Some(features) = pix.get("feature").and_then(|v| v.as_table()) {
-        for f in features.values() {
-            if let Some(ft) = f.as_table() {
+    if with_default {
+        collect(&pix, &mut out); // the default feature: top-level tasks
+    }
+    if let Some(table) = pix.get("feature").and_then(|v| v.as_table()) {
+        for f in &features {
+            if let Some(ft) = table.get(f).and_then(|v| v.as_table()) {
                 collect(ft, &mut out);
             }
         }
     }
     out
+}
+
+/// The features pixi environment `name` is made of, and whether it includes the default
+/// feature: `[environments] name = ["a", "b"]` or `{ features = [...], no-default-feature =
+/// true }`. `default` is the default feature alone unless `[environments]` defines it.
+fn env_features(pix: &toml::Table, name: &str) -> (Vec<String>, bool) {
+    let strings = |v: Option<&toml::Value>| -> Vec<String> {
+        v.and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    match pix.get("environments").and_then(|e| e.get(name)) {
+        Some(toml::Value::Array(_)) => (
+            strings(pix.get("environments").and_then(|e| e.get(name))),
+            true,
+        ),
+        Some(toml::Value::Table(t)) => (
+            strings(t.get("features")),
+            !t.get("no-default-feature")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        ),
+        _ => (vec![], true),
+    }
 }
 
 /// Highest CUDA version declared in `[system-requirements]` (top level or features).
@@ -1235,6 +1266,39 @@ mod tests {
         assert_eq!(find_manifest(&d), Some(py.clone()));
         fs::write(d.join("pixi.toml"), "").unwrap();
         assert_eq!(find_manifest(&d), Some(d.join("pixi.toml"))); // pixi.toml first
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn tasks_of_the_selected_environment() {
+        let d = std::env::temp_dir().join(format!("cvenv-test-tasks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let write = |extra: &str| {
+            fs::write(
+                d.join("pixi.toml"),
+                format!(
+                    "[workspace]\nname = \"t\"\n[tasks]\ntop = \"echo\"\n\
+                     [feature.gpu.tasks]\ntrain = \"echo\"\n\
+                     [feature.lint.tasks]\ncheck = \"echo\"\n{}",
+                    extra
+                ),
+            )
+            .unwrap();
+        };
+        let tasks = |pixi_env: &str| {
+            let mut r = rec(&d);
+            r.pixi_env = pixi_env.into();
+            let mut t = task_names(&Env::new("t", &r));
+            t.sort();
+            t
+        };
+        write("[environments]\ncuda = [\"gpu\"]\nci = { features = [\"lint\"], no-default-feature = true }\n");
+        assert_eq!(tasks("default"), ["top"]); // other environments' features don't count
+        assert_eq!(tasks("cuda"), ["top", "train"]);
+        assert_eq!(tasks("ci"), ["check"]); // no-default-feature: no top-level tasks
+        write("[environments]\ndefault = [\"gpu\"]\n");
+        assert_eq!(tasks("default"), ["top", "train"]); // an explicit `default` counts
         let _ = fs::remove_dir_all(&d);
     }
 
