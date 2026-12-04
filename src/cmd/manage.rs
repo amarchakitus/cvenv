@@ -96,9 +96,16 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
     // squashfuse mount points live outside the env directory (`mount-root`), so moving it
     // never pulls a mounted directory away from a running job. The real directory: the
     // registered path may be a link to it.
-    move_dir(&util::canonical(&e.path), &dest)?;
+    let old_real = util::canonical(&e.path);
+    // where the manifest lands, from real paths: the registered path and manifest may reach
+    // the env through different links
+    let manifest_rel = e
+        .real_manifest()
+        .strip_prefix(&old_real)
+        .ok()
+        .map(Path::to_path_buf);
+    move_dir(&old_real, &dest)?;
     drop_link(&e.path);
-    let old = e.path.clone();
     let mut new_rec = None;
     update_registry(|r| {
         let rec = r
@@ -106,12 +113,8 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
             .get_mut(name)
             .ok_or_else(|| anyhow::anyhow!("env vanished from the registry"))?;
         rec.path = dest.clone();
-        if is_under(&rec.manifest, &old) {
-            rec.manifest = dest.join(
-                rec.manifest
-                    .strip_prefix(&old)
-                    .unwrap_or(Path::new("pixi.toml")),
-            );
+        if let Some(rel) = &manifest_rel {
+            rec.manifest = dest.join(rel);
         }
         new_rec = Some(rec.clone());
         Ok(())

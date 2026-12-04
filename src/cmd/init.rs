@@ -59,8 +59,14 @@ pub(crate) fn cmd_init(
     let path = path
         .map(|p| expand(&p))
         .unwrap_or_else(|| config::store_dir().join(name));
-    // registered_at: no realpath of every entry (one on a hung filesystem would stall this)
-    if let Some((n, _)) = crate::env::registered_at(&reg, &crate::util::canonical(&path)) {
+    // the path as given (also an alias link), then registered_at: no realpath of every
+    // entry (one on a hung filesystem would stall this)
+    let dup = reg
+        .envs
+        .iter()
+        .find(|(_, r)| util::absolute(&r.path) == util::absolute(&path))
+        .or_else(|| crate::env::registered_at(&reg, &crate::util::canonical(&path)));
+    if let Some((n, _)) = dup {
         bail!("{} is already used by env '{}'", path.display(), n);
     }
 
