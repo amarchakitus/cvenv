@@ -207,9 +207,12 @@ pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> 
     let install_path = e.meta().and_then(|m| m.install_path);
     let backend = e.backend();
     if delete {
-        // the real directories: the registered path may be a link to the env
-        let targets: Vec<PathBuf> = if e.manifest_inside() {
-            vec![util::canonical(&e.path)]
+        // the real directories: the registered path (and the manifest, maybe through
+        // another link) may lead to the env through links
+        let real_path = util::canonical(&e.path);
+        let manifest_inside = is_under(&e.real_manifest(), &real_path);
+        let targets: Vec<PathBuf> = if manifest_inside {
+            vec![real_path.clone()]
         } else {
             vec![util::canonical(&e.art())]
         };
@@ -246,8 +249,8 @@ pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> 
             }
         }
         // external manifest: drop the (now empty) artifacts directory too
-        if !e.manifest_inside() {
-            let _ = fs::remove_dir(util::canonical(&e.path));
+        if !manifest_inside {
+            let _ = fs::remove_dir(&real_path);
         }
         drop_link(&e.path);
     }
