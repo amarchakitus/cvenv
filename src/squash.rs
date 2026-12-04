@@ -462,6 +462,21 @@ pub fn timeout_problem() -> Option<String> {
     })
 }
 
+/// The user bus of *this* node: a DBUS_SESSION_BUS_ADDRESS inherited from the login node
+/// (Slurm exports the submitting shell's environment) can point at a bus that doesn't exist
+/// here, which makes `systemd-run --user` fail.
+fn user_bus_env(c: &mut Command, runtime: &Path) {
+    let bus = runtime.join("bus");
+    if bus.exists() {
+        c.env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", bus.display()),
+        );
+    } else {
+        c.env_remove("DBUS_SESSION_BUS_ADDRESS"); // systemd then uses its private socket
+    }
+}
+
 /// Mount through `systemd-run --user`: the squashfuse process then belongs to the user's
 /// systemd instance instead of the current Slurm job, so it outlives the job.
 fn mount_systemd(
@@ -493,6 +508,7 @@ fn mount_systemd(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    user_bus_env(&mut c, runtime);
     let out = c.output().context("running systemd-run")?;
     if !out.status.success() {
         bail!(
@@ -503,11 +519,12 @@ fn mount_systemd(
     if wait_mounted(mnt, Duration::from_secs(10)) {
         return Ok(());
     }
-    let _ = Command::new("systemctl")
-        .args(["--user", "stop", &unit])
+    let mut stop = Command::new("systemctl");
+    stop.args(["--user", "stop", &unit])
         .env("XDG_RUNTIME_DIR", runtime)
-        .stderr(Stdio::null())
-        .status();
+        .stderr(Stdio::null());
+    user_bus_env(&mut stop, runtime);
+    let _ = stop.status();
     bail!(
         "the systemd unit {} did not mount the image: {}",
         unit,
@@ -729,21 +746,26 @@ pub fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<()> {
 /// image is mounted, host pixi (`cvenv add`, ...) would follow it, find an env it thinks was
 /// moved and refuse to work, so the link is removed after builds and before host pixi runs.
 pub fn drop_pixi_envs_link(env: &Env) {
-    let link = env.manifest_dir().join(".pixi").join("envs");
-    let Some(id_dir) = env
+    if let Some(id_dir) = env
         .meta()
         .and_then(|m| m.mount_dir)
         .and_then(|m| m.parent().map(Path::to_path_buf))
-    else {
-        return;
-    };
+    {
+        drop_pixi_envs_link_under(env, &id_dir);
+    }
+}
+
+/// `drop_pixi_envs_link` for the env's mount directory `id_dir` (`<mount-root>/<env-id>`): also
+/// right for a failed first build, which has no metadata yet.
+fn drop_pixi_envs_link_under(env: &Env, id_dir: &Path) {
+    let link = env.manifest_dir().join(".pixi").join("envs");
     if let Ok(target) = fs::read_link(&link) {
         let target = if target.is_absolute() {
             target
         } else {
             link.parent().unwrap_or(Path::new("/")).join(target)
         };
-        if crate::util::is_under(&target, &id_dir) {
+        if crate::util::is_under(&target, id_dir) {
             let _ = fs::remove_file(&link);
         }
     }
@@ -1015,6 +1037,7 @@ fn split_activation(
     for (k, v) in vars {
         let v = match v {
             serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Null => continue, // unset, not the string "null"
             other => other.to_string(),
         };
         if k == "PATH" {
@@ -1101,6 +1124,15 @@ pub fn build(
     )?;
     if incremental {
         info("--incremental has no effect with the squashfuse backend (builds reuse the package cache)");
+    }
+    // the squashfuse backend runs on the host OS: no base image, nothing to run commands in
+    for key in ["post-commands", "base-image"] {
+        if env.cfg().contains_key(key) {
+            warn(&format!(
+                "[tool.cvenv] {} is ignored by the squashfuse backend (it runs on the host OS)",
+                key
+            ));
+        }
     }
 
     let tmp_root = build_tmp_root()?;
@@ -1367,6 +1399,8 @@ pub fn build(
             }
             let _ = fs::remove_file(&partial);
             let _ = fs::remove_file(&image); // new id: nothing refers to it yet
+                                             // pixi's .pixi/envs link into this (failed) build's mount directory
+            drop_pixi_envs_link_under(env, &id_dir);
             if !keep_build_dir {
                 remove_tree(&work);
             }
@@ -1399,7 +1433,7 @@ pub fn build(
     fs::write(env.art().join("packages.txt"), &packages)?;
     env.write_env_file()?;
     let n = write_shims(env, &meta.bins)?;
-    drop_pixi_envs_link(env);
+    drop_pixi_envs_link_under(env, &id_dir);
     if let Some(old) = previous.as_ref().and_then(|m| m.mount_dir.as_ref()) {
         if *old != mnt {
             retire_mount(old);
@@ -1563,13 +1597,15 @@ mod tests {
     fn activation_split() {
         let v: serde_json::Value = serde_json::from_str(
             r#"{"PATH": "/e/bin:/e/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                "CONDA_PREFIX": "/e", "PIXI_IN_SHELL": "1", "HOME": "/h", "CONDA_SHLVL": 1}"#,
+                "CONDA_PREFIX": "/e", "PIXI_IN_SHELL": "1", "HOME": "/h", "CONDA_SHLVL": 1,
+                "UNSET_ME": null}"#,
         )
         .unwrap();
         let (set, pre) = split_activation(v.as_object().unwrap(), BASE_PATH);
         assert_eq!(pre, vec!["/e/bin", "/e/sbin"]);
         assert_eq!(set.get("CONDA_PREFIX").map(String::as_str), Some("/e"));
         assert_eq!(set.get("CONDA_SHLVL").map(String::as_str), Some("1"));
+        assert!(!set.contains_key("UNSET_ME")); // null: not the string "null"
         assert!(
             !set.contains_key("PIXI_IN_SHELL")
                 && !set.contains_key("HOME")
