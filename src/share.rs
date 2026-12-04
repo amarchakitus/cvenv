@@ -163,6 +163,14 @@ pub fn open_mount_point(mp: &Path, spec: &ShareSpec, wrap_install: bool) -> bool
     squash::state(mp) == MountState::NotMounted && run("chmod", &[w], mp)
 }
 
+/// Let `spec`'s users read the file `f` (a new image, before commands switch to it).
+pub fn open_file(f: &Path, spec: &ShareSpec) -> bool {
+    if let Some(g) = spec.group.as_deref() {
+        run("chgrp", &[g], f);
+    }
+    run("chmod", &[if spec.world { "g+r,o+r" } else { "g+r" }], f)
+}
+
 /// After a build: re-apply the recorded sharing (new image, mount point, shims, ...).
 pub fn reapply(e: &Env) {
     if let Some(spec) = e.share() {

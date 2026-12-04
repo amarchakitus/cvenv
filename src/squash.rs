@@ -1438,9 +1438,13 @@ pub fn build(
     // later rebuilds), when the previous image is from <= 0.6.1 and others can write the
     // mount point (as sharing sets it). Everything else stays 0700.
     if let Some(spec) = env.share() {
-        if !crate::share::open_mount_point(&mnt, &spec, false) {
+        // and the image: mksquashfs wrote it under the umask
+        if !crate::share::open_mount_point(&mnt, &spec, false)
+            || !crate::share::open_file(&image, &spec)
+        {
             warn(&format!(
-                "could not open the mount point {} to the users the env is shared with",
+                "could not open the new image or its mount point {} to the users the env is \
+                 shared with",
                 mnt.display()
             ));
         }
@@ -1499,9 +1503,12 @@ pub fn build(
         if let Some(ls) = recorded.or(found) {
             if let Some(g) = ls.gid {
                 crate::util::keep_group(&mnt, g); // `--group GRP` of the old share
+                crate::util::keep_group(&image, g);
             }
             let mode = 0o700 | (ls.mode & 0o077);
             let _ = fs::set_permissions(&mnt, fs::Permissions::from_mode(mode));
+            // the image readable for the same users (`share::reapply` doesn't run: no record)
+            let _ = fs::set_permissions(&image, fs::Permissions::from_mode(0o600 | (mode & 0o044)));
             warn_hint(
                 &format!(
                     "env '{}' has no recorded sharing; its mount point keeps the permissions \
