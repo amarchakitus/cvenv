@@ -160,6 +160,7 @@ for shim use, `up_to_date`, `issues`), `cvenv envs --json` (one object per env; 
 <env>/.cvenv/packages.txt  # `pixi list` of the image
 <env>/.cvenv/.gitignore    # `*`: .cvenv/ keeps itself out of git
 ~/.config/cvenv/config.json   # settings (cvenv config); registry.json: env name -> path
+~/.config/cvenv/runtimes.json # cache: is a `singularity` binary Apptainer or SingularityCE
 ```
 
 Optional per-env settings live in the manifest under `[tool.cvenv]`: `base-image`,
