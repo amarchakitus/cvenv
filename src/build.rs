@@ -412,12 +412,10 @@ pub fn check_workspace_pixi_config(env: &Env) -> Result<()> {
     let Ok(text) = fs::read_to_string(&p) else {
         return Ok(());
     };
+    // any value: even `false` overrides cvenv's setting (pixi then installs into
+    // <workspace>/.pixi/envs)
     let sets_it = toml::from_str::<toml::Table>(&text)
-        // `false` is pixi's default (envs in the workspace): harmless
-        .map(|t| {
-            t.get("detached-environments")
-                .is_some_and(|v| v.as_bool() != Some(false))
-        })
+        .map(|t| t.contains_key("detached-environments"))
         .unwrap_or(false);
     if sets_it {
         crate::bail_hint!(
@@ -1079,7 +1077,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_detached_environments_false_is_allowed() {
+    fn workspace_detached_environments_any_value_is_refused() {
         let dir = std::env::temp_dir().join(format!("cvenv-test-detached-{}", std::process::id()));
         fs::create_dir_all(dir.join(".pixi")).unwrap();
         fs::write(dir.join("pixi.toml"), "[workspace]\nname = \"p\"\n").unwrap();
@@ -1094,8 +1092,11 @@ mod tests {
             },
         );
         let cfg = dir.join(".pixi").join("config.toml");
-        fs::write(&cfg, "detached-environments = false\n").unwrap();
+        fs::write(&cfg, "[pypi-config]\nindex-url = \"https://x/simple\"\n").unwrap();
         assert!(check_workspace_pixi_config(&env).is_ok());
+        // `false` too: it overrides cvenv's detached-environments
+        fs::write(&cfg, "detached-environments = false\n").unwrap();
+        assert!(check_workspace_pixi_config(&env).is_err());
         fs::write(&cfg, "detached-environments = true\n").unwrap();
         assert!(check_workspace_pixi_config(&env).is_err());
         fs::write(&cfg, "detached-environments = \"/x\"\n").unwrap();
