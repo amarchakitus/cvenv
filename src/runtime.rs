@@ -595,7 +595,6 @@ pub fn write_activate_script(env: &Env) -> Result<()> {
     write_atomic(&p, body.as_bytes(), None)
 }
 
-/// (Re)create the host-valid path layer: `<art>/inner-bin/NAME -> <path inside the image>`.
 /// Point `dir/name` at `target`, atomically (temp link + rename) and only if it differs: a
 /// command started meanwhile always finds a valid link.
 fn ensure_symlink(dir: &Path, name: &str, target: &Path) -> Result<()> {

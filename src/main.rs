@@ -329,7 +329,13 @@ fn dispatch(argv: &[String]) -> Result<()> {
                 .get(1)
                 .is_some_and(|s| !matches!(s.as_str(), "help" | "-h" | "--help")) =>
         {
-            let rest = vec![argv[1].clone(), "--help".to_string()];
+            // `self update` is an alias of `self-update`
+            let sub = if argv[1] == "self" {
+                "self-update"
+            } else {
+                &argv[1]
+            };
+            let rest = vec![sub.to_string(), "--help".to_string()];
             return dispatch(&rest);
         }
         None | Some("-h") | Some("--help") | Some("help") => {
