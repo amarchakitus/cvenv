@@ -148,10 +148,17 @@ pub fn open_mount_point(mp: &Path, spec: &ShareSpec, wrap_install: bool) -> bool
         // `<mount-root>/<env-id>` and `<mount-root>` must be enterable (best effort:
         // the mount root may belong to someone else)
         for d in mp.ancestors().skip(1).take(2) {
-            if let Some(g) = group {
-                run("chgrp", &[g], d);
+            // group traversal only with the share's group (else it opens our primary group)
+            let group_ok = group.is_none_or(|g| run("chgrp", &[g], d));
+            let bits = match (group_ok, spec.world) {
+                (true, true) => Some("g+x,o+x"),
+                (true, false) => Some("g+x"),
+                (false, true) => Some("o+x"),
+                (false, false) => None,
+            };
+            if let Some(bits) = bits {
+                run("chmod", &[bits], d);
             }
-            run("chmod", &[if spec.world { "g+x,o+x" } else { "g+x" }], d);
         }
         // the mount point is the user's own tree for wrap-install envs: leave its group.
         // Without the group, group bits would open it to our primary group instead.
