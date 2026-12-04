@@ -233,7 +233,7 @@ pub fn build_tmp_root() -> Result<PathBuf> {
 
 /// The bind-path variable for `app` (SingularityCE reads SINGULARITY_BINDPATH; setting both
 /// makes Apptainer complain) and its value: binds already set by the site or user, then ours.
-fn build_bind_path(app: &Path, binds: &[String]) -> (&'static str, String) {
+fn build_bind_path(app: &Path, binds: &[String]) -> (&'static str, &'static str, String) {
     bind_path_with(app, binds, |k| std::env::var(k).ok())
 }
 
@@ -242,19 +242,23 @@ fn bind_path_with(
     app: &Path,
     binds: &[String],
     lookup: impl Fn(&str) -> Option<String>,
-) -> (&'static str, String) {
-    let var = if is_singularity(app) {
-        "SINGULARITY_BINDPATH"
+) -> (&'static str, &'static str, String) {
+    let (var, other) = if is_singularity(app) {
+        ("SINGULARITY_BINDPATH", "APPTAINER_BINDPATH")
     } else {
-        "APPTAINER_BINDPATH"
+        ("APPTAINER_BINDPATH", "SINGULARITY_BINDPATH")
     };
-    let existing = lookup(var).filter(|v| !v.trim().is_empty());
+    // a site's binds may be in the other runtime's variable (removed from the build's
+    // environment: Apptainer warns when both are set)
+    let existing = lookup(var)
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| lookup(other).filter(|v| !v.trim().is_empty()));
     let value = existing
         .into_iter()
         .chain(binds.iter().cloned())
         .collect::<Vec<_>>()
         .join(",");
-    (var, value)
+    (var, other, value)
 }
 
 /// The `base-image` setting, else `DEFAULT_BASE_IMAGE`.
@@ -539,7 +543,7 @@ pub fn build_env(
     // Binds for %post go through APPTAINER_BINDPATH, not `build --bind`: Apptainer passes
     // `build --bind` paths to the nested %post exec both as -B and as APPTAINER_BINDPATH,
     // so each would be mounted twice ("destination is already in the mount point list").
-    let (bind_var, bind_path) = build_bind_path(
+    let (bind_var, other_bind_var, bind_path) = build_bind_path(
         &app,
         &[
             in_container
@@ -582,7 +586,10 @@ pub fn build_env(
     )?;
 
     let mut cmd = Command::new(&app);
-    cmd.args(&args).current_dir(&work).env(bind_var, &bind_path);
+    cmd.args(&args)
+        .current_dir(&work)
+        .env_remove(other_bind_var)
+        .env(bind_var, &bind_path);
     // Apptainer unpacks the base image and runs the build in its TMPDIR: keep those (many)
     // files, and the image cache, on node-local disk, never on the quota'd filesystem
     apply_apptainer_scratch_env(&mut cmd, &app, &work, &tmp_root)?;
@@ -1053,18 +1060,27 @@ mod tests {
     fn bind_path_variable_and_value() {
         let binds = ["/a".to_string(), "/c:/cvenv-build/cache".to_string()];
         // the variable matches the executable; the user's binds come first
-        let (v, val) = bind_path_with(Path::new("/usr/bin/apptainer"), &binds, |_| None);
+        let (v, o, val) = bind_path_with(Path::new("/usr/bin/apptainer"), &binds, |_| None);
         assert_eq!(
-            (v, val.as_str()),
-            ("APPTAINER_BINDPATH", "/a,/c:/cvenv-build/cache")
+            (v, o, val.as_str()),
+            (
+                "APPTAINER_BINDPATH",
+                "SINGULARITY_BINDPATH",
+                "/a,/c:/cvenv-build/cache"
+            )
         );
-        let (v, val) = bind_path_with(Path::new("/opt/bin/singularity"), &binds, |k| {
+        let (v, _, val) = bind_path_with(Path::new("/opt/bin/singularity"), &binds, |k| {
             (k == "SINGULARITY_BINDPATH").then(|| "/site".to_string())
         });
         assert_eq!(
             (v, val.as_str()),
             ("SINGULARITY_BINDPATH", "/site,/a,/c:/cvenv-build/cache")
         );
+        // the site's binds in the other runtime's variable count too
+        let (_, _, val) = bind_path_with(Path::new("/usr/bin/apptainer"), &binds, |k| {
+            (k == "SINGULARITY_BINDPATH").then(|| "/site".to_string())
+        });
+        assert_eq!(val, "/site,/a,/c:/cvenv-build/cache");
     }
 
     #[test]
