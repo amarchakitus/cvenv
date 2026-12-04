@@ -343,6 +343,14 @@ expect_fail "detached-environments" rebuild --env analysis
 assert_contains "$OUT" "hint:" "refused build with a workspace detached-environments"
 rm "$PROJ/.pixi/config.toml"
 
+# help of the pass-through commands needs no env; the command's own --help reaches it
+OUT="$(cd / && env -u CVENV_ACTIVE -u CVENV_ACTIVE_DIR "$BIN" run --help)" || fail "cvenv run --help failed outside an env"
+assert_contains "$OUT" "usage: cvenv run" "cvenv run --help"
+OUT="$(cd / && "$BIN" help shell)" || fail "cvenv help shell failed"
+assert_contains "$OUT" "usage: cvenv shell" "cvenv help shell"
+cv_out run --env analysis python --version
+assert_contains "$OUT" "Python 3.12" "cvenv run python --version"
+
 step "list"
 cv_out list --env analysis six
 assert_contains "$OUT" "six" "cvenv list six"

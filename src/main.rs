@@ -323,6 +323,15 @@ fn main() {
 fn dispatch(argv: &[String]) -> Result<()> {
     let first = argv.first().map(String::as_str);
     match first {
+        // `cvenv help COMMAND` is `cvenv COMMAND --help`
+        Some("help")
+            if argv
+                .get(1)
+                .is_some_and(|s| !matches!(s.as_str(), "help" | "-h" | "--help")) =>
+        {
+            let rest = vec![argv[1].clone(), "--help".to_string()];
+            return dispatch(&rest);
+        }
         None | Some("-h") | Some("--help") | Some("help") => {
             print!("{}", HELP);
             return Ok(());
