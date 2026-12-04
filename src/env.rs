@@ -220,9 +220,23 @@ pub struct EnvFile {
     /// permanent id (survives `cvenv move`); names the env's squashfuse mount directory
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// set by `cvenv share`, cleared by `cvenv share --private`
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub share: Option<ShareSpec>,
+    /// Sharing, in three states: absent (never recorded: envs shared by cvenv <= 0.5.x),
+    /// `null` (`cvenv share --private`), or the spec `cvenv share` applied.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub share: Option<Option<ShareSpec>>,
+}
+
+/// For `Option<Option<T>>` fields: a present `null` is `Some(None)`, an absent key `None`.
+fn present<'de, D, T>(d: D) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 pub struct Env {
@@ -322,17 +336,23 @@ impl Env {
             manifest,
             pixi_env: self.pixi_env.clone(),
             id: self.env_id(),
-            share: self.share(),
+            share: self.share_record(),
         };
         write_json(&self.art().join(ENV_FILE), &ef)
     }
 
-    /// The sharing recorded by `cvenv share`, if any.
-    pub fn share(&self) -> Option<ShareSpec> {
+    /// The sharing recorded in env.json: None if never recorded (cvenv <= 0.5.x),
+    /// Some(None) if made private, Some(Some(spec)) if shared.
+    pub fn share_record(&self) -> Option<Option<ShareSpec>> {
         read_json::<EnvFile>(&self.art().join(ENV_FILE)).and_then(|f| f.share)
     }
 
-    /// Record (or clear) the sharing in env.json.
+    /// The sharing to (re-)apply, if the env is recorded as shared.
+    pub fn share(&self) -> Option<ShareSpec> {
+        self.share_record().flatten()
+    }
+
+    /// Record the sharing in env.json: `Some(spec)` shared, `None` private.
     pub fn set_share(&self, share: Option<ShareSpec>) -> Result<()> {
         let path = self.art().join(ENV_FILE);
         let mut ef = match read_json::<EnvFile>(&path) {
@@ -343,7 +363,7 @@ impl Env {
                     .ok_or_else(|| anyhow!("could not read {}", path.display()))?
             }
         };
-        ef.share = share;
+        ef.share = Some(share);
         write_json(&path, &ef)
     }
 
@@ -378,7 +398,7 @@ impl Env {
             manifest,
             pixi_env: self.pixi_env.clone(),
             id: Some(id.clone()),
-            share: self.share(),
+            share: self.share_record(),
         };
         write_json(&self.art().join(ENV_FILE), &ef)?;
         Ok(id)
@@ -1051,6 +1071,44 @@ mod tests {
         reg2.envs.insert("v".into(), rec(&d.join("latest")));
         assert!(registered_at(&reg2, &real).is_none());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn share_record_has_three_states() {
+        let parse = |s: &str| -> Option<Option<ShareSpec>> {
+            serde_json::from_str::<EnvFile>(&format!(
+                r#"{{"name": "x", "manifest": "pixi.toml"{}}}"#,
+                s
+            ))
+            .unwrap()
+            .share
+        };
+        assert_eq!(parse(""), None); // never recorded
+        assert_eq!(parse(r#", "share": null"#), Some(None)); // private
+        let spec = ShareSpec {
+            group: Some("lab".into()),
+            world: false,
+        };
+        assert_eq!(
+            parse(r#", "share": {"group": "lab"}"#),
+            Some(Some(spec.clone()))
+        );
+        // and back: absent stays absent, private stays null
+        let ef = |share| EnvFile {
+            name: "x".into(),
+            kind: Kind::Pixi,
+            manifest: "pixi.toml".into(),
+            pixi_env: "default".into(),
+            id: None,
+            share,
+        };
+        assert!(!serde_json::to_string(&ef(None)).unwrap().contains("share"));
+        assert!(serde_json::to_string(&ef(Some(None)))
+            .unwrap()
+            .contains(r#""share":null"#));
+        assert!(serde_json::to_string(&ef(Some(Some(spec))))
+            .unwrap()
+            .contains(r#""group":"lab""#));
     }
 
     #[test]
