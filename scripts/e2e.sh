@@ -227,6 +227,17 @@ STORE_ENV="$STORE/analysis"
 assert_eq "$(env_path analysis)" "$STORE_ENV" "env path of a project env"
 assert_missing "$PROJ/.cvenv"
 
+step "init: a plain pyproject.toml gets a pixi.toml next to it"
+PYPROJ="$T/work/pep621"
+mkdir -p "$PYPROJ"
+printf '[project]\nname = "pep621"\nversion = "0.1.0"\n' >"$PYPROJ/pyproject.toml"
+cp "$PYPROJ/pyproject.toml" "$T/pyproject.orig"
+(cd "$PYPROJ" && cv init . python=3.12)
+assert_file "$PYPROJ/pixi.toml"
+cmp -s "$PYPROJ/pyproject.toml" "$T/pyproject.orig" || fail "cvenv init changed a plain pyproject.toml"
+assert_contains "$(toml_section "$PYPROJ/pixi.toml" dependencies)" "python" "pixi.toml next to a plain pyproject.toml"
+cv unregister pep621 --delete --yes
+
 step "init: a named env in the store gets no git repo"
 cd "$T/work"
 cv init scratch python=3.12

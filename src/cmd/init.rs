@@ -99,6 +99,12 @@ pub(crate) fn cmd_init(
     let (manifest, created, created_ws) = if let Some(m) = manifest {
         let mf = find_manifest(&expand(&m))
             .ok_or_else(|| anyhow::anyhow!("no pixi.toml/pyproject.toml found at {}", m))?;
+        if mf.file_name().is_some_and(|n| n == "pyproject.toml") && !env::pyproject_has_pixi(&mf) {
+            warn_hint(
+                &format!("{} has no [tool.pixi] table", mf.display()),
+                "add one (`pixi init --format pyproject`), or create a separate pixi.toml",
+            );
+        }
         fs::create_dir_all(&path)?;
         (mf, false, false)
     } else if let Some(mf) = if ws.is_dir() {
@@ -111,8 +117,11 @@ pub(crate) fn cmd_init(
     } else {
         let pixi = find_pixi()?;
         let existed = ws.is_dir();
+        if ws.join("pyproject.toml").is_file() {
+            info("pyproject.toml has no [tool.pixi]; creating pixi.toml next to it");
+        }
         fs::create_dir_all(&ws)?;
-        let mut cmd = Command::new(&pixi);
+        let mut cmd = host_pixi_cmd(&pixi);
         cmd.arg("init").arg(&ws);
         if import_kind == Some("conda") {
             // pixi converts environment.yml (channels, conda deps and the pip: section)
@@ -244,7 +253,7 @@ pub(crate) fn cmd_init(
     runtime::write_activate_script(&env)?;
     env.write_env_file()?;
     if created && !packages.is_empty() {
-        let ok = Command::new(find_pixi()?)
+        let ok = host_pixi_cmd(&find_pixi()?)
             .arg("add")
             .arg("--manifest-path")
             .arg(&manifest)
@@ -299,6 +308,15 @@ pub(crate) fn inside_git_repo(dir: &Path) -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+/// Host pixi, without host variables that point at other installations (CONDA_PREFIX, ...).
+fn host_pixi_cmd(pixi: &Path) -> Command {
+    let mut c = Command::new(pixi);
+    for k in crate::runtime::HOST_ENV_DROP {
+        c.env_remove(k);
+    }
+    c
 }
 
 /// `manifest` (pixi.toml text) with `cuda = "<ver>"` in `[system-requirements]`, added to an
@@ -361,21 +379,29 @@ pub(crate) fn parse_requirements(file: &Path, out: &mut Vec<String>, depth: usiz
             None if raw.trim_start().starts_with('#') => "",
             None => raw,
         };
-        // drop per-requirement options such as --hash=...
-        let line: String = line
-            .split_whitespace()
-            .filter(|w| !w.starts_with("--hash"))
-            .collect::<Vec<_>>()
-            .join(" ");
+        // drop per-requirement options: --hash=VALUE and --hash VALUE
+        let mut words = vec![];
+        let mut it = line.split_whitespace();
+        while let Some(w) = it.next() {
+            if w == "--hash" {
+                it.next();
+            } else if !w.starts_with("--hash=") {
+                words.push(w);
+            }
+        }
+        let line = words.join(" ");
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
-        if let Some(inc) = line
-            .strip_prefix("-r ")
-            .or_else(|| line.strip_prefix("--requirement "))
-            .or_else(|| line.strip_prefix("--requirement="))
-        {
+        // -r FILE, -rFILE, --requirement FILE, --requirement=FILE
+        let include = line
+            .strip_prefix("--requirement")
+            .map(|r| r.trim_start_matches('='))
+            .or_else(|| line.strip_prefix("-r").filter(|r| !r.starts_with('-')))
+            .map(str::trim)
+            .filter(|f| !f.is_empty());
+        if let Some(inc) = include {
             parse_requirements(&base.join(inc.trim()), out, depth + 1)?;
         } else if line.starts_with('-') {
             warn_hint(
@@ -402,10 +428,10 @@ pub(crate) fn import_requirements(manifest: &Path, file: &Path, python: &str) ->
         })
         .unwrap_or(false);
     if !has_python {
-        let spec = if python.contains(['=', '<', '>', '*']) {
+        let spec = if python.contains(['=', '<', '>', '*', '~', '!']) {
             format!(
                 "python{}",
-                if python.starts_with(['=', '<', '>']) {
+                if python.starts_with(['=', '<', '>', '~', '!']) {
                     python.to_string()
                 } else {
                     format!("={}", python)
@@ -414,7 +440,7 @@ pub(crate) fn import_requirements(manifest: &Path, file: &Path, python: &str) ->
         } else {
             format!("python={}", python)
         };
-        let ok = Command::new(&pixi)
+        let ok = host_pixi_cmd(&pixi)
             .args(["add", "--frozen", "--manifest-path"])
             .arg(manifest)
             .arg(&spec)
@@ -425,7 +451,7 @@ pub(crate) fn import_requirements(manifest: &Path, file: &Path, python: &str) ->
         }
     }
     let add = |specs: &[String]| -> Result<std::process::Output> {
-        Ok(Command::new(&pixi)
+        Ok(host_pixi_cmd(&pixi)
             .args(["add", "--frozen", "--pypi", "--manifest-path"])
             .arg(manifest)
             .args(specs)
@@ -530,14 +556,18 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         let f = d.join("requirements.txt");
+        fs::write(d.join("inc.txt"), "tqdm\n").unwrap();
         fs::write(
             &f,
-            "# top\r\nnumpy>=1.0\t# tab comment\r\nrequests \\\r\n  --hash=sha256:abc\r\nurl#frag\n",
+            "# top\r\nnumpy>=1.0\t# tab comment\r\nrequests \\\r\n  --hash=sha256:abc\r\nurl#frag\nsix --hash sha256:def\n-rinc.txt\n",
         )
         .unwrap();
         let mut out = vec![];
         parse_requirements(&f, &mut out, 0).unwrap();
-        assert_eq!(out, s(&["numpy>=1.0", "requests", "url#frag"]));
+        assert_eq!(
+            out,
+            s(&["numpy>=1.0", "requests", "url#frag", "six", "tqdm"])
+        );
         let _ = fs::remove_dir_all(&d);
     }
 }
