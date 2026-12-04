@@ -8,8 +8,6 @@ use anyhow::{bail, Result};
 use std::fs;
 use std::process::Command;
 
-/// Extract `--env NAME` / `-n NAME` / `--env=NAME`. With `stop_at_positional`, only
-/// options before the first positional argument are examined (for `run CMD ...`).
 /// `-h`/`--help` for cvenv itself: before `--` and before the first command word, skipping
 /// `--env NAME` (`cvenv run python --help` and `cvenv run -- --help` are the command's).
 fn wants_help(argv: &[String]) -> bool {
@@ -28,6 +26,8 @@ fn wants_help(argv: &[String]) -> bool {
     false
 }
 
+/// Extract `--env NAME` / `-n NAME` / `--env=NAME`. With `stop_at_positional`, only
+/// options before the first positional argument are examined (for `run CMD ...`).
 pub(crate) fn split_env_opt(
     argv: &[String],
     stop_at_positional: bool,
@@ -109,9 +109,14 @@ pub(crate) fn cmd_add_remove(verb: &str, argv: &[String]) -> Result<()> {
 
 pub(crate) fn cmd_task(argv: &[String]) -> Result<()> {
     let (name, mut rest) = split_env_opt(argv, false)?;
-    // pixi's own help (it lists the task subcommands) needs no env
-    let before_sep = rest.iter().take_while(|a| *a != "--");
-    if before_sep.into_iter().any(|a| a == "-h" || a == "--help") {
+    // pixi's own help (`task --help`, `task SUB --help`) needs no env. Only there: later
+    // arguments may belong to the task's command (`task add serve python -m http.server -h ::`)
+    if rest
+        .iter()
+        .take(2)
+        .take_while(|a| *a != "--")
+        .any(|a| a == "-h" || a == "--help")
+    {
         let mut args = vec!["task".to_string()];
         args.extend(rest.iter().cloned());
         if !host_pixi(&args)? {
