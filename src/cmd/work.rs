@@ -10,6 +10,24 @@ use std::process::Command;
 
 /// Extract `--env NAME` / `-n NAME` / `--env=NAME`. With `stop_at_positional`, only
 /// options before the first positional argument are examined (for `run CMD ...`).
+/// `-h`/`--help` for cvenv itself: before `--` and before the first command word, skipping
+/// `--env NAME` (`cvenv run python --help` and `cvenv run -- --help` are the command's).
+fn wants_help(argv: &[String]) -> bool {
+    let mut it = argv.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-h" | "--help" => return true,
+            "--" => return false,
+            "--env" | "-n" => {
+                it.next();
+            }
+            a if !a.starts_with('-') => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 pub(crate) fn split_env_opt(
     argv: &[String],
     stop_at_positional: bool,
@@ -91,6 +109,16 @@ pub(crate) fn cmd_add_remove(verb: &str, argv: &[String]) -> Result<()> {
 
 pub(crate) fn cmd_task(argv: &[String]) -> Result<()> {
     let (name, mut rest) = split_env_opt(argv, false)?;
+    // pixi's own help (it lists the task subcommands) needs no env
+    let before_sep = rest.iter().take_while(|a| *a != "--");
+    if before_sep.into_iter().any(|a| a == "-h" || a == "--help") {
+        let mut args = vec!["task".to_string()];
+        args.extend(rest.iter().cloned());
+        if !host_pixi(&args)? {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let e = resolve_env(name.as_deref(), true, true)?;
     require_pixi(&e, "task")?;
     squash::drop_pixi_envs_link(&e);
@@ -111,6 +139,13 @@ pub(crate) fn cmd_task(argv: &[String]) -> Result<()> {
 }
 
 pub(crate) fn cmd_list(argv: &[String]) -> Result<()> {
+    if wants_help(argv) {
+        println!(
+            "usage: cvenv list [--env NAME|PATH] [PATTERN...]\n\
+             Packages in the env's image (substring match); for wrapped envs, the commands they expose."
+        );
+        return Ok(());
+    }
     let (name, rest) = split_env_opt(argv, false)?;
     let e = resolve_env(name.as_deref(), true, true)?;
     if !e.is_pixi() {
@@ -141,10 +176,22 @@ pub(crate) fn cmd_list(argv: &[String]) -> Result<()> {
 }
 
 pub(crate) fn cmd_run(argv: &[String], exec_mode: bool) -> Result<()> {
-    let (name, mut rest) = split_env_opt(argv, true)?;
-    if rest.first().map(|a| a == "--").unwrap_or(false) {
-        rest.remove(0);
+    if wants_help(argv) {
+        let verb = if exec_mode { "exec" } else { "run" };
+        println!(
+            "usage: cvenv {v} [--env NAME|PATH] [--] COMMAND [ARGS...]\n{what}",
+            v = verb,
+            what = if exec_mode {
+                "Runs COMMAND in the env (never as a pixi task)."
+            } else {
+                "Runs COMMAND in the env; a pixi task of that name runs as the task \
+                 (`cvenv exec` never does)."
+            }
+        );
+        return Ok(());
     }
+    // (split_env_opt already consumed a `--` separator)
+    let (name, mut rest) = split_env_opt(argv, true)?;
     if rest.is_empty() {
         bail!("usage: cvenv run [--env NAME] COMMAND [ARGS...]   (COMMAND may be a pixi task)");
     }
@@ -199,6 +246,13 @@ pub(crate) fn cmd_run(argv: &[String], exec_mode: bool) -> Result<()> {
 }
 
 pub(crate) fn cmd_shell(argv: &[String]) -> Result<()> {
+    if wants_help(argv) {
+        println!(
+            "usage: cvenv shell [--env NAME|PATH] [ARGS...]\n\
+             Starts an interactive bash in the env; ARGS go to bash."
+        );
+        return Ok(());
+    }
     let (name, rest) = split_env_opt(argv, true)?;
     let e = resolve_env(name.as_deref(), true, true)?;
     if !e.built() {
@@ -245,5 +299,17 @@ mod tests {
         let (n, r) = split_env_opt(&s(&["--env=bar", "--", "-c", "1"]), true).unwrap();
         assert_eq!(n.as_deref(), Some("bar"));
         assert_eq!(r, s(&["-c", "1"]));
+        // only the first `--` is the separator
+        let (_, r) = split_env_opt(&s(&["--", "--", "foo"]), true).unwrap();
+        assert_eq!(r, s(&["--", "foo"]));
+    }
+
+    #[test]
+    fn help_flags_for_cvenv_or_the_command() {
+        assert!(wants_help(&s(&["--help"])));
+        assert!(wants_help(&s(&["--env", "x", "-h"])));
+        assert!(!wants_help(&s(&["python", "--help"])));
+        assert!(!wants_help(&s(&["--", "--help"])));
+        assert!(!wants_help(&s(&["--env", "--help"]))); // the env's name
     }
 }
