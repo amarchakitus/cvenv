@@ -394,7 +394,11 @@ pub fn check_workspace_pixi_config(env: &Env) -> Result<()> {
         return Ok(());
     };
     let sets_it = toml::from_str::<toml::Table>(&text)
-        .map(|t| t.contains_key("detached-environments"))
+        // `false` is pixi's default (envs in the workspace): harmless
+        .map(|t| {
+            t.get("detached-environments")
+                .is_some_and(|v| v.as_bool() != Some(false))
+        })
         .unwrap_or(false);
     if sets_it {
         crate::bail_hint!(
@@ -1051,5 +1055,30 @@ mod tests {
         assert!(build_failure_hint(log, &["build".into()]).is_some());
         assert!(build_failure_hint(log, &["build".into(), "--fakeroot".into()]).is_none());
         assert!(build_failure_hint("FATAL: some other error", &[]).is_none());
+    }
+
+    #[test]
+    fn workspace_detached_environments_false_is_allowed() {
+        let dir = std::env::temp_dir().join(format!("cvenv-test-detached-{}", std::process::id()));
+        fs::create_dir_all(dir.join(".pixi")).unwrap();
+        fs::write(dir.join("pixi.toml"), "[workspace]\nname = \"p\"\n").unwrap();
+        let env = Env::new(
+            "p",
+            &crate::env::Record {
+                path: dir.clone(),
+                manifest: dir.join("pixi.toml"),
+                kind: Kind::Pixi,
+                pixi_env: "default".into(),
+                created: None,
+            },
+        );
+        let cfg = dir.join(".pixi").join("config.toml");
+        fs::write(&cfg, "detached-environments = false\n").unwrap();
+        assert!(check_workspace_pixi_config(&env).is_ok());
+        fs::write(&cfg, "detached-environments = true\n").unwrap();
+        assert!(check_workspace_pixi_config(&env).is_err());
+        fs::write(&cfg, "detached-environments = \"/x\"\n").unwrap();
+        assert!(check_workspace_pixi_config(&env).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
