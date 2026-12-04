@@ -505,6 +505,13 @@ pub fn cmd_wrap_install(
             let existing = Env::new(name, rec);
             if let (Kind::WrapInstall, Some(meta)) = (existing.kind, existing.meta()) {
                 if meta.install_path.as_deref() == Some(tree.as_path()) {
+                    if !existing.is_owner() {
+                        crate::bail_hint!(
+                            "only its owner can replace it",
+                            "env '{}' belongs to another user",
+                            existing.name
+                        );
+                    }
                     check_replace_flags(&existing, &meta, &opts, path.as_deref())?;
                     return replace_existing(&existing, &meta, &tree);
                 }
