@@ -343,7 +343,7 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<()> {
         // for good if the group can't be set) to our primary group
         let group_ok = old.as_ref().is_none_or(|o| keep_group(&tmp, o.gid()));
         if let Some(m) = mode.or_else(|| old.as_ref().map(|o| o.mode() & 0o7777)) {
-            let m = if group_ok { m } else { m & !0o070 };
+            let m = if group_ok { m } else { group_as_other(m) };
             fs::set_permissions(&tmp, fs::Permissions::from_mode(m))?;
         }
         fs::rename(&tmp, path)
@@ -381,6 +381,12 @@ pub fn remove_stale_temps(dir: &Path) {
 }
 
 /// Best effort `chgrp gid p` (only works for groups the user belongs to).
+/// `mode` for a file in the wrong group: the group gets what everyone else gets (0770 -> 0700,
+/// 0775 -> 0755), not its intended access, nor less than others (0707).
+pub fn group_as_other(mode: u32) -> u32 {
+    (mode & !0o070) | ((mode & 0o007) << 3)
+}
+
 /// Whether `p` now has group `gid`.
 pub fn keep_group(p: &Path, gid: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -586,6 +592,15 @@ pub fn username() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_bits_fall_back_to_others() {
+        assert_eq!(group_as_other(0o770), 0o700);
+        assert_eq!(group_as_other(0o777), 0o777);
+        assert_eq!(group_as_other(0o775), 0o755);
+        assert_eq!(group_as_other(0o640), 0o600);
+        assert_eq!(group_as_other(0o644), 0o644);
+    }
 
     #[test]
     fn quoting() {

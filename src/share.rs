@@ -153,7 +153,8 @@ pub fn open_mount_point(mp: &Path, spec: &ShareSpec, wrap_install: bool) -> bool
             let bits = match (group_ok, spec.world) {
                 (true, true) => Some("g+x,o+x"),
                 (true, false) => Some("g+x"),
-                (false, true) => Some("o+x"),
+                // everyone may enter anyway: the group too (not 0701)
+                (false, true) => Some("g+x,o+x"),
                 (false, false) => None,
             };
             if let Some(bits) = bits {
