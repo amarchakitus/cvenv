@@ -851,6 +851,25 @@ pub fn env_for_shim_dir(shim_dir: &Path) -> Option<Env> {
     Env::from_dir(&env_dir).ok()
 }
 
+/// The registered env that already uses directory `path` (for `init` and `wrap`): by the
+/// path as given (also an alias link), by `registered_at` (no realpath of every entry: one on
+/// a hung filesystem would stall this), or by the env.json there (an env registered through a
+/// link whose name differs from the directory's).
+pub fn env_using_dir<'a>(reg: &'a Registry, path: &Path) -> Option<&'a String> {
+    let abs = crate::util::absolute(path);
+    let real = crate::util::canonical(path);
+    reg.envs
+        .iter()
+        .find(|(_, r)| crate::util::absolute(&r.path) == abs)
+        .or_else(|| registered_at(reg, &real))
+        .map(|(n, _)| n)
+        .or_else(|| {
+            let ef = read_json::<EnvFile>(&path.join(ART_DIR).join(ENV_FILE))?;
+            let (n, r) = reg.envs.get_key_value(&ef.name)?;
+            (crate::util::canonical(&r.path) == real).then_some(n)
+        })
+}
+
 /// The registry entry for the env directory `dir` (canonical). Cheap string comparisons
 /// first; `realpath` only for entries whose last component matches, so an entry on a hung
 /// or unmounted filesystem can't stall every lookup. An alias registered through a link
