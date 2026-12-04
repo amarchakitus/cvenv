@@ -145,15 +145,6 @@ cvenv unregister NAME                     # forget the env; deletes nothing with
 cvenv init NAME --manifest /path/to/project/pixi.toml
 ```
 
-## "is not in your registry" for an env you registered
-
-**Cause:** you registered it under another name through a link whose last component differs
-from the directory's (e.g. `cvenv register ~/envs/latest --name ml`, with `latest` a link to
-`v3`). Selected by path, cvenv can't match it to that entry, so `move` and `unregister
---delete` by path refuse.
-
-**Fix:** select it by its registered name (`cvenv move ml DEST`, `--env ml`).
-
 ## "belongs to another user; only its owner can rebuild it"
 
 **Cause:** only the owner of an env (of its `.cvenv/` directory) can rebuild, move, delete or
