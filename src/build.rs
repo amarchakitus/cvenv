@@ -234,12 +234,21 @@ pub fn build_tmp_root() -> Result<PathBuf> {
 /// The bind-path variable for `app` (SingularityCE reads SINGULARITY_BINDPATH; setting both
 /// makes Apptainer complain) and its value: binds already set by the site or user, then ours.
 fn build_bind_path(app: &Path, binds: &[String]) -> (&'static str, String) {
+    bind_path_with(app, binds, |k| std::env::var(k).ok())
+}
+
+/// `build_bind_path` with the caller's environment lookup (tests).
+fn bind_path_with(
+    app: &Path,
+    binds: &[String],
+    lookup: impl Fn(&str) -> Option<String>,
+) -> (&'static str, String) {
     let var = if is_singularity(app) {
         "SINGULARITY_BINDPATH"
     } else {
         "APPTAINER_BINDPATH"
     };
-    let existing = std::env::var(var).ok().filter(|v| !v.trim().is_empty());
+    let existing = lookup(var).filter(|v| !v.trim().is_empty());
     let value = existing
         .into_iter()
         .chain(binds.iter().cloned())
@@ -286,14 +295,24 @@ pub fn apply_apptainer_scratch_env(
     work: &Path,
     tmp_root: &Path,
 ) -> Result<()> {
+    scratch_env_with(cmd, app, work, tmp_root, |k| std::env::var(k).ok())
+}
+
+/// `apply_apptainer_scratch_env` with the caller's environment lookup (tests).
+fn scratch_env_with(
+    cmd: &mut Command,
+    app: &Path,
+    work: &Path,
+    tmp_root: &Path,
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<()> {
     let (on, off) = if is_singularity(app) {
         ("SINGULARITY_", "APPTAINER_")
     } else {
         ("APPTAINER_", "SINGULARITY_")
     };
     let set = |name: &str| {
-        std::env::var(name)
-            .ok()
+        var(name)
             .filter(|v| !v.trim().is_empty())
             .map(PathBuf::from)
     };
@@ -939,11 +958,10 @@ mod tests {
     fn scratch_env_uses_one_prefix() {
         let tmp = std::env::temp_dir().join(format!("cvenv-test-scratch-{}", std::process::id()));
         let work = tmp.join("work");
-        std::env::remove_var("APPTAINER_CACHEDIR");
-        std::env::remove_var("SINGULARITY_CACHEDIR");
         let envs = |app: &str| -> BTreeMap<String, Option<String>> {
             let mut c = Command::new("true");
-            apply_apptainer_scratch_env(&mut c, Path::new(app), &work, &tmp).unwrap();
+            // nothing set by the user (no process-wide remove_var: tests run in parallel)
+            scratch_env_with(&mut c, Path::new(app), &work, &tmp, |_| None).unwrap();
             c.get_envs()
                 .map(|(k, v)| {
                     (
@@ -1036,16 +1054,19 @@ mod tests {
     #[test]
     fn bind_path_variable_and_value() {
         let binds = ["/a".to_string(), "/c:/cvenv-build/cache".to_string()];
-        // the variable matches the executable; nothing set beforehand in the test env
-        std::env::remove_var("APPTAINER_BINDPATH");
-        std::env::remove_var("SINGULARITY_BINDPATH");
-        let (v, val) = build_bind_path(Path::new("/usr/bin/apptainer"), &binds);
+        // the variable matches the executable; the user's binds come first
+        let (v, val) = bind_path_with(Path::new("/usr/bin/apptainer"), &binds, |_| None);
         assert_eq!(
             (v, val.as_str()),
             ("APPTAINER_BINDPATH", "/a,/c:/cvenv-build/cache")
         );
-        let (v, _) = build_bind_path(Path::new("/opt/bin/singularity"), &binds);
-        assert_eq!(v, "SINGULARITY_BINDPATH");
+        let (v, val) = bind_path_with(Path::new("/opt/bin/singularity"), &binds, |k| {
+            (k == "SINGULARITY_BINDPATH").then(|| "/site".to_string())
+        });
+        assert_eq!(
+            (v, val.as_str()),
+            ("SINGULARITY_BINDPATH", "/site,/a,/c:/cvenv-build/cache")
+        );
     }
 
     #[test]
