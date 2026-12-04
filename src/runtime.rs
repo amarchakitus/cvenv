@@ -223,6 +223,21 @@ fn apptainer_conf(app: &Path) -> Option<PathBuf> {
     .find(|c| c.is_file())
 }
 
+/// Where the host path `p` is inside the container if a bound directory (`binds`, in
+/// order) holds it: a symlink in a bound directory is visible in the container, and
+/// SingularityCE refuses a bind destination that leads through one, so the path is resolved
+/// below that directory. Otherwise `p` as is (the runtime creates it).
+fn path_in_binds(p: &Path, binds: &[PathBuf]) -> PathBuf {
+    let real = crate::util::canonical(p);
+    binds
+        .iter()
+        .find_map(|b| {
+            let rel = real.strip_prefix(crate::util::canonical(b)).ok()?;
+            Some(b.join(rel))
+        })
+        .unwrap_or_else(|| p.to_path_buf())
+}
+
 /// Directories apptainer already binds on this machine.
 fn site_bind_paths(app: &Path) -> Vec<PathBuf> {
     let mut v = vec![
@@ -384,7 +399,7 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
                 // it writable and warns on every command
                 "{}:{}:ro,image-src=/",
                 env.art().join(INSTALL_SQFS).display(),
-                ip.display()
+                path_in_binds(ip, &covered).display()
             ));
             prepend.extend(
                 meta.bin_dirs
@@ -404,12 +419,13 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
         if enabled && layer.is_dir() && !meta.exec_paths.is_empty() {
-            binds.push(format!("{}:{}", layer.display(), env.shim_dir().display()));
-            prepend.push(env.shim_dir().display().to_string());
+            let shims = path_in_binds(&env.shim_dir(), &covered);
+            binds.push(format!("{}:{}", layer.display(), shims.display()));
+            prepend.push(shims.display().to_string());
             cmd_path = first
                 .as_ref()
                 .filter(|f| meta.exec_paths.contains_key(*f))
-                .map(|f| env.shim_dir().join(f).display().to_string());
+                .map(|f| shims.join(f).display().to_string());
         }
     }
     for b in binds {
@@ -944,5 +960,27 @@ mod tests {
         assert!(stdout.contains("Usage: cvenv activate"), "{}", stdout);
         assert!(stdout.contains("ok=1"), "{}", stdout);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bind_destinations_resolve_links_below_bound_dirs() {
+        let t = std::env::temp_dir().join(format!("cvenv-test-binds-{}", std::process::id()));
+        let real = t.join("store/env/.cvenv/bin");
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(t.join("store"), t.join("link")).unwrap();
+        let via_link = t.join("link/env/.cvenv/bin");
+        // the link is inside a bound directory: its target, below that directory
+        assert_eq!(path_in_binds(&via_link, std::slice::from_ref(&t)), real);
+        // a bound directory reached through the link itself stays as given
+        assert_eq!(
+            path_in_binds(&via_link, &[t.join("link")]),
+            t.join("link/env/.cvenv/bin")
+        );
+        // not in a bound directory: unchanged
+        assert_eq!(
+            path_in_binds(&via_link, &[PathBuf::from("/nonexistent")]),
+            via_link
+        );
+        let _ = fs::remove_dir_all(&t);
     }
 }
