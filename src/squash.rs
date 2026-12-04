@@ -1415,9 +1415,17 @@ pub fn build(
         .filter(|m| m.backend == Backend::Squashfuse && m.kind == Kind::Pixi);
     // Envs shared by cvenv <= 0.5.x have no sharing record: keep their old mount point's
     // group/other bits (as before) and record nothing - mode bits can't tell a shared env from
-    // one created under umask 0002. Recorded envs: `share::reapply` below (shared), or the
-    // mount point stays 0700 (private).
-    if env.share_record().is_none() {
+    // one created under umask 0002. Shared envs: open the new mount point before the switch
+    // below, so others never meet a 0700 one (`share::reapply` then does the rest); private
+    // envs keep it 0700.
+    if let Some(spec) = env.share() {
+        if !crate::share::open_mount_point(&mnt, &spec, false) {
+            warn(&format!(
+                "could not open the mount point {} to the users the env is shared with",
+                mnt.display()
+            ));
+        }
+    } else if env.share_record().is_none() {
         if let Some(old) = previous.as_ref().and_then(|m| m.mount_dir.clone()) {
             use std::os::unix::fs::PermissionsExt;
             if let Ok(md) = fs::metadata(&old) {
