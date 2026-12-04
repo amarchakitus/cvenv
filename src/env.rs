@@ -252,6 +252,10 @@ pub struct EnvFile {
         skip_serializing_if = "Option::is_none"
     )]
     pub legacy_share: Option<LegacyShare>,
+    /// A mount point left by cvenv <= 0.6.1 that a rebuild couldn't check for legacy sharing
+    /// (in use): the next rebuild checks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_share_probe: Option<PathBuf>,
 }
 
 /// Mount point permissions of an env shared by cvenv <= 0.5.x (see `EnvFile::legacy_share`).
@@ -386,6 +390,7 @@ impl Env {
             id: self.env_id(),
             share: self.share_record(),
             legacy_share: self.legacy_share(),
+            legacy_share_probe: self.legacy_share_probe(),
         };
         write_json(&self.art().join(ENV_FILE), &ef)
     }
@@ -414,6 +419,7 @@ impl Env {
         };
         ef.share = Some(share);
         ef.legacy_share = None;
+        ef.legacy_share_probe = None;
         write_json(&path, &ef)
     }
 
@@ -426,7 +432,24 @@ impl Env {
         let path = self.art().join(ENV_FILE);
         if let Some(mut ef) = read_json::<EnvFile>(&path) {
             ef.legacy_share = Some(ls);
+            ef.legacy_share_probe = None;
             write_json(&path, &ef)?;
+        }
+        Ok(())
+    }
+
+    /// See `EnvFile::legacy_share_probe`.
+    pub fn legacy_share_probe(&self) -> Option<PathBuf> {
+        read_json::<EnvFile>(&self.art().join(ENV_FILE)).and_then(|f| f.legacy_share_probe)
+    }
+
+    pub fn set_legacy_share_probe(&self, dir: Option<PathBuf>) -> Result<()> {
+        let path = self.art().join(ENV_FILE);
+        if let Some(mut ef) = read_json::<EnvFile>(&path) {
+            if ef.legacy_share_probe != dir {
+                ef.legacy_share_probe = dir;
+                write_json(&path, &ef)?;
+            }
         }
         Ok(())
     }
@@ -464,6 +487,7 @@ impl Env {
             id: Some(id.clone()),
             share: self.share_record(),
             legacy_share: self.legacy_share(),
+            legacy_share_probe: self.legacy_share_probe(),
         };
         write_json(&self.art().join(ENV_FILE), &ef)?;
         Ok(id)
@@ -1297,6 +1321,7 @@ mod tests {
             id: None,
             share,
             legacy_share: None,
+            legacy_share_probe: None,
         };
         assert!(!serde_json::to_string(&ef(None)).unwrap().contains("share"));
         assert!(serde_json::to_string(&ef(Some(None)))

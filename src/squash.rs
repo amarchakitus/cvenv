@@ -1453,19 +1453,35 @@ pub fn build(
         // recorded by an earlier rebuild: applied as is (the old mount point may be busy)
         let recorded = env.legacy_share();
         let version = previous.as_ref().map(|m| m.cvenv_version.as_str());
-        let probe = recorded.is_none()
-            && version.is_some_and(|v| built_before_0_6(v) || built_by_0_6_0_or_1(v));
+        // the mount point to check: one an earlier rebuild couldn't (in use), else the
+        // previous one if cvenv <= 0.6.1 made it
+        let probe = if recorded.is_some() {
+            None
+        } else {
+            env.legacy_share_probe().or_else(|| {
+                previous
+                    .as_ref()
+                    .filter(|_| {
+                        version.is_some_and(|v| built_before_0_6(v) || built_by_0_6_0_or_1(v))
+                    })
+                    .and_then(|m| m.mount_dir.clone())
+            })
+        };
         // a mounted directory shows the image's root, not its own mode: release it first
-        let old = match previous.as_ref().and_then(|m| m.mount_dir.as_ref()) {
-            Some(d) if probe => {
-                if state(d) != MountState::NotMounted {
-                    unmount(d, false);
+        let old = match probe {
+            Some(d) => {
+                if state(&d) != MountState::NotMounted {
+                    unmount(&d, false);
                 }
-                if state(d) == MountState::NotMounted {
-                    fs::metadata(d)
+                if state(&d) == MountState::NotMounted {
+                    // checked now (also if gone): nothing left to check later
+                    let _ = env.set_legacy_share_probe(None);
+                    fs::metadata(&d)
                         .ok()
                         .map(|md| (md.permissions().mode() & 0o077, md.gid()))
                 } else {
+                    // keep it for the next rebuild (this image is from 0.6.2: it wouldn't)
+                    let _ = env.set_legacy_share_probe(Some(d.clone()));
                     warn_hint(
                         &format!(
                             "could not check whether env '{}' was shared by an older cvenv: \
@@ -1474,14 +1490,15 @@ pub fn build(
                             d.display()
                         ),
                         &format!(
-                            "if others use the env, run `cvenv share {} [--group GRP] [--world]`",
+                            "the next rebuild checks again; if others use the env meanwhile, run \
+                             `cvenv share {} [--group GRP] [--world]`",
                             env.name
                         ),
                     );
                     None
                 }
             }
-            _ => None,
+            None => None,
         };
         // sharing always made the mount point writable for others (fusermount needs it); the
         // default umask doesn't, so read-only bits (0755) are not a share, nor group write
