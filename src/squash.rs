@@ -30,7 +30,7 @@ use crate::env::{
 use crate::runtime::{find_pixi, pixi_version, write_shims, HOST_ENV_DROP, LAYER_DIR};
 use crate::util::{
     expand, home, human_size, info, is_executable, lock_file, now_iso, q, realpath, remove_tree,
-    sha256_bytes, warn, warn_hint, which, write_json,
+    sha256_bytes, warn, warn_hint, which,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
@@ -1394,7 +1394,7 @@ pub fn build(
         }
     }
     // switch: new processes use the new image from here on; running ones keep the old mount
-    write_json(&env.meta_path(), &meta)?;
+    env.save_meta(&meta)?;
     // only now: a failed build leaves the previous build's package list
     fs::write(env.art().join("packages.txt"), &packages)?;
     env.write_env_file()?;

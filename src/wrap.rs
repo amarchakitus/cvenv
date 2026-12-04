@@ -310,7 +310,7 @@ fn wrap_image(env: &Env, source: &str, opts: &WrapOpts) -> Result<()> {
         link: opts.link,
         ..Default::default()
     };
-    write_json(&env.meta_path(), &meta)?;
+    env.save_meta(&meta)?;
     write_layer(env, &exec_paths)?;
     let n = write_shims(env, &bins)?;
     crate::share::reapply(env);
@@ -762,7 +762,7 @@ fn install_image(
         exec_paths,
         ..Default::default()
     };
-    write_json(&env.meta_path(), &meta)?;
+    env.save_meta(&meta)?;
     let n = write_shims(env, &bins)?;
     crate::share::reapply(env);
     info(&format!(
