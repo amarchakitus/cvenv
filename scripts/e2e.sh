@@ -316,6 +316,22 @@ assert i["built"] and i["up_to_date"] and i["backend"] == sys.argv[1], i
 assert i["commands"] > 0 and i["image_size"] > 0, i
 ' "$BACKEND" <<<"$OUT" || fail "unexpected \`cvenv info --json\`:"$'\n'"$OUT"
 
+# a user's own pixi config (here: a temporary HOME, never the real one) must not move pixi's
+# envs away from the image / mount point
+HOSTILE="$T/hostile-home"
+mkdir -p "$HOSTILE/.pixi" "$HOSTILE/.config/pixi"
+printf 'detached-environments = "/nonexistent"\n' >"$HOSTILE/.pixi/config.toml"
+cp "$HOSTILE/.pixi/config.toml" "$HOSTILE/.config/pixi/config.toml"
+OUT="$(env -u PIXI_HOME -u XDG_CONFIG_HOME HOME="$HOSTILE" "$BIN" run --env analysis answer)" ||
+    fail "a pixi task failed with detached-environments in the user's pixi config"
+assert_eq "$OUT" 42 "pixi task with a hostile user pixi config"
+# a workspace's own .pixi/config.toml outranks everything cvenv sets: refused with a hint
+mkdir -p "$PROJ/.pixi"
+printf 'detached-environments = "/nonexistent"\n' >"$PROJ/.pixi/config.toml"
+expect_fail "detached-environments" rebuild --env analysis
+assert_contains "$OUT" "hint:" "refused build with a workspace detached-environments"
+rm "$PROJ/.pixi/config.toml"
+
 step "list"
 cv_out list --env analysis six
 assert_contains "$OUT" "six" "cvenv list six"

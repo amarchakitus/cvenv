@@ -14,6 +14,11 @@ use std::process::Command;
 pub const IMG_ROOT: &str = "/opt/cvenv";
 pub const IMG_PIXI: &str = "/opt/cvenv/bin/pixi";
 pub const IMG_ENVS: &str = "/opt/cvenv/envs";
+/// pixi's home inside images (its config sets `detached-environments` to IMG_ENVS).
+pub const IMG_PIXI_HOME: &str = "/opt/cvenv/pixi-home";
+/// Host pixi settings that would make the image's pixi read the user's config (bound in with
+/// $HOME) instead of the image's. Dropped when entering a pixi image; host pixi keeps them.
+pub const PIXI_CONFIG_VARS: &[&str] = &["PIXI_HOME", "PIXI_CONFIG_FILE", "PIXI_NO_CONFIG"];
 /// `<env>/.cvenv/inner-bin`: symlinks to the real executables inside the image. Bound over
 /// the shim directory inside the container, so `<env>/.cvenv/bin/python` is the shim on the
 /// host and the real interpreter in the container - `sys.executable` is valid on both sides.
@@ -407,6 +412,18 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
         argv.push("--bind".into());
         argv.push(b);
     }
+    // pixi inside the image reads the image's config, not the user's (before the
+    // [tool.cvenv] env entries, so a deliberate override there still wins). Only pixi images
+    // have /etc/pixi/config.toml.
+    if env.is_pixi() {
+        for (k, v) in [
+            ("PIXI_HOME", IMG_PIXI_HOME),
+            ("PIXI_CONFIG_FILE", "/etc/pixi/config.toml"),
+        ] {
+            argv.push("--env".into());
+            argv.push(format!("{}={}", k, v));
+        }
+    }
     if let Some(t) = cfg.get("env").and_then(|v| v.as_table()) {
         for (k, v) in t {
             argv.push("--env".into());
@@ -447,6 +464,11 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
     let mut penv: BTreeMap<String, String> = std::env::vars().collect();
     for k in HOST_ENV_DROP {
         penv.remove(*k);
+    }
+    if env.is_pixi() {
+        for k in PIXI_CONFIG_VARS {
+            penv.remove(*k);
+        }
     }
     penv.insert("CVENV_ENV".into(), env.name.clone());
     penv.insert(
