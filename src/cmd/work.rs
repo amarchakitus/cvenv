@@ -1,0 +1,247 @@
+//! Working with an env: `add`, `remove`, `task` (pixi pass-through), `list`, `run`, `shell`.
+
+use crate::env::{resolve_env, warn_if_stale, Backend, Env};
+use crate::runtime::{exec_in_container, find_pixi, IMG_PIXI};
+use crate::util::info;
+use crate::{build, env, runtime, squash};
+use anyhow::{bail, Result};
+use std::fs;
+use std::process::Command;
+
+/// Extract `--env NAME` / `-n NAME` / `--env=NAME`. With `stop_at_positional`, only
+/// options before the first positional argument are examined (for `run CMD ...`).
+pub(crate) fn split_env_opt(
+    argv: &[String],
+    stop_at_positional: bool,
+) -> Result<(Option<String>, Vec<String>)> {
+    let mut name = None;
+    let mut rest = vec![];
+    let mut i = 0;
+    while i < argv.len() {
+        let a = &argv[i];
+        if a == "--" {
+            let from = if stop_at_positional { i + 1 } else { i };
+            rest.extend(argv[from..].iter().cloned());
+            break;
+        }
+        if a == "--env" || a == "-n" {
+            name = Some(
+                argv.get(i + 1)
+                    .ok_or_else(|| anyhow::anyhow!("{} needs a value", a))?
+                    .clone(),
+            );
+            i += 2;
+            continue;
+        }
+        if let Some(v) = a.strip_prefix("--env=") {
+            name = Some(v.to_string());
+            i += 1;
+            continue;
+        }
+        if stop_at_positional && !a.starts_with('-') {
+            rest.extend(argv[i..].iter().cloned());
+            break;
+        }
+        rest.push(a.clone());
+        i += 1;
+    }
+    Ok((name, rest))
+}
+
+pub(crate) fn host_pixi(args: &[String]) -> Result<bool> {
+    let mut cmd = Command::new(find_pixi()?);
+    cmd.args(args);
+    for k in runtime::HOST_ENV_DROP {
+        cmd.env_remove(k);
+    }
+    Ok(cmd.status()?.success())
+}
+
+pub(crate) fn cmd_add_remove(verb: &str, argv: &[String]) -> Result<()> {
+    let (name, rest) = split_env_opt(argv, false)?;
+    if rest.is_empty() || rest[0] == "-h" || rest[0] == "--help" {
+        println!(
+            "usage: cvenv {v} [--env NAME] [pixi {v} options] SPEC...\n\
+             Edits the env's manifest only (`pixi {v} --frozen`); run `cvenv rebuild` to apply.\n\
+             Examples: cvenv {v} numpy 'scipy>=1.11'   cvenv {v} --pypi requests   cvenv {v} --feature cuda pytorch-gpu",
+            v = verb
+        );
+        return Ok(());
+    }
+    let e = resolve_env(name.as_deref(), true, true)?;
+    require_pixi(&e, verb)?;
+    squash::drop_pixi_envs_link(&e);
+    let mut args = vec![
+        verb.to_string(),
+        "--manifest-path".into(),
+        e.manifest.display().to_string(),
+        "--frozen".into(),
+    ];
+    args.extend(rest);
+    if !host_pixi(&args)? {
+        std::process::exit(1);
+    }
+    info(&format!(
+        "{} updated; the image is unchanged until you run `{}`",
+        e.manifest.file_name().unwrap_or_default().to_string_lossy(),
+        e.rebuild_hint()
+    ));
+    Ok(())
+}
+
+pub(crate) fn cmd_task(argv: &[String]) -> Result<()> {
+    let (name, mut rest) = split_env_opt(argv, false)?;
+    let e = resolve_env(name.as_deref(), true, true)?;
+    require_pixi(&e, "task")?;
+    squash::drop_pixi_envs_link(&e);
+    if rest.is_empty() {
+        rest.push("list".into());
+    }
+    let mut args = vec![
+        "task".to_string(),
+        rest[0].clone(),
+        "--manifest-path".into(),
+        e.manifest.display().to_string(),
+    ];
+    args.extend(rest[1..].iter().cloned());
+    if !host_pixi(&args)? {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+pub(crate) fn cmd_list(argv: &[String]) -> Result<()> {
+    let (name, rest) = split_env_opt(argv, false)?;
+    let e = resolve_env(name.as_deref(), true, true)?;
+    if !e.is_pixi() {
+        // wrapped envs: list the exposed commands
+        let meta = e
+            .meta()
+            .ok_or_else(|| anyhow::anyhow!("env '{}' has no metadata", e.name))?;
+        let pats: Vec<&String> = rest.iter().filter(|a| !a.starts_with('-')).collect();
+        println!("Commands exposed by {} env '{}':", e.kind.label(), e.name);
+        for (n, p) in &meta.exec_paths {
+            if pats.is_empty() || pats.iter().any(|x| n.contains(x.as_str())) {
+                println!("  {:<24} {}", n, p);
+            }
+        }
+        return Ok(());
+    }
+    let p = e.art().join("packages.txt");
+    let text = fs::read_to_string(&p)
+        .map_err(|_| anyhow::anyhow!("env '{}' has not been built yet", e.name))?;
+    let pats: Vec<&String> = rest.iter().filter(|a| !a.starts_with('-')).collect();
+    for (i, line) in text.lines().enumerate() {
+        if i == 0 || pats.is_empty() || pats.iter().any(|p| line.contains(p.as_str())) {
+            println!("{}", line);
+        }
+    }
+    warn_if_stale(&e);
+    Ok(())
+}
+
+pub(crate) fn cmd_run(argv: &[String], exec_mode: bool) -> Result<()> {
+    let (name, mut rest) = split_env_opt(argv, true)?;
+    if rest.first().map(|a| a == "--").unwrap_or(false) {
+        rest.remove(0);
+    }
+    if rest.is_empty() {
+        bail!("usage: cvenv run [--env NAME] COMMAND [ARGS...]   (COMMAND may be a pixi task)");
+    }
+    let e = resolve_env(name.as_deref(), true, true)?;
+    if !e.built() {
+        bail!(
+            "env '{}' has not been built yet - run `{}`",
+            e.name,
+            e.rebuild_hint()
+        );
+    }
+    warn_if_stale(&e);
+    if !exec_mode && e.is_pixi() && env::task_names(&e).contains(&rest[0]) {
+        let mut argv = if e.backend() == Backend::Squashfuse {
+            // host pixi, pointed at the mounted env; --as-is: never install into the read-only image
+            std::env::set_var("PIXI_HOME", squash::task_pixi_home(&e)?);
+            vec![
+                find_pixi()?.display().to_string(),
+                "run".into(),
+                "--as-is".into(),
+            ]
+        } else {
+            // --as-is (= --frozen --no-install): never sync into the read-only image
+            vec![IMG_PIXI.to_string(), "run".into(), "--as-is".into()]
+        };
+        argv.extend([
+            "--manifest-path".into(),
+            e.manifest.display().to_string(),
+            "-e".into(),
+            e.pixi_env.clone(),
+        ]);
+        argv.extend(rest);
+        rest = argv;
+        // pixi re-checks [system-requirements] cuda; CPU-only nodes have no __cuda
+        if std::env::var_os("CONDA_OVERRIDE_CUDA").is_none() {
+            if let Some(c) = env::cuda_requirement(&e) {
+                std::env::set_var("CONDA_OVERRIDE_CUDA", c);
+            }
+        }
+        // pixi may touch its repodata cache: keep it on node-local disk, not $HOME
+        if std::env::var_os("PIXI_CACHE_DIR").is_none() {
+            std::env::set_var(
+                "PIXI_CACHE_DIR",
+                build::build_tmp_root()?.join("pixi-run-cache"),
+            );
+        }
+    }
+    exec_in_container(&e, &rest, "exec")
+}
+
+pub(crate) fn cmd_shell(argv: &[String]) -> Result<()> {
+    let (name, rest) = split_env_opt(argv, true)?;
+    let e = resolve_env(name.as_deref(), true, true)?;
+    if !e.built() {
+        bail!(
+            "env '{}' has not been built yet - run `{}`",
+            e.name,
+            e.rebuild_hint()
+        );
+    }
+    warn_if_stale(&e);
+    exec_in_container(&e, &rest, "shell")
+}
+
+pub(crate) fn require_pixi(e: &Env, verb: &str) -> Result<()> {
+    if !e.is_pixi() {
+        bail!(
+            "`cvenv {}` needs a pixi env, but '{}' is a {} env (it has no pixi manifest). \
+             Settings for wrapped envs live in {}",
+            verb,
+            e.name,
+            e.kind.label(),
+            e.manifest.display()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn env_option_parsing() {
+        let (n, r) = split_env_opt(&s(&["--pypi", "--env", "foo", "requests"]), false).unwrap();
+        assert_eq!(n.as_deref(), Some("foo"));
+        assert_eq!(r, s(&["--pypi", "requests"]));
+        // for `run`, options after the command belong to the command
+        let (n, r) = split_env_opt(&s(&["-n", "foo", "python", "--env", "x"]), true).unwrap();
+        assert_eq!(n.as_deref(), Some("foo"));
+        assert_eq!(r, s(&["python", "--env", "x"]));
+        let (n, r) = split_env_opt(&s(&["--env=bar", "--", "-c", "1"]), true).unwrap();
+        assert_eq!(n.as_deref(), Some("bar"));
+        assert_eq!(r, s(&["-c", "1"]));
+    }
+}
