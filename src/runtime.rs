@@ -769,7 +769,9 @@ cvenv() {{
             ;;
         move|mv)
             command {exe} "$@" || return $?
-            if [ -n "${{CVENV_ACTIVE-}}" ]; then
+            # re-activate only if the active env was the one moved (its directory is gone):
+            # by name, that could switch an active shared env to an own env of that name
+            if [ -n "${{CVENV_ACTIVE-}}" ] && [ -n "${{CVENV_ACTIVE_DIR-}}" ] && [ ! -d "$CVENV_ACTIVE_DIR" ]; then
                 __cvenv_code="$(command {exe} activate "$CVENV_ACTIVE" 2>/dev/null)" && eval "$__cvenv_code"
             fi
             ;;
@@ -856,6 +858,39 @@ mod tests {
         );
         assert_eq!(fs::read_dir(&layer).unwrap().count(), 1);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn shell_init_move_reactivates_only_the_moved_env() {
+        let dir = std::env::temp_dir().join(format!("cvenv-test-mv-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("active-env")).unwrap();
+        let fake = dir.join("cvenv");
+        fs::write(
+            &fake,
+            "#!/bin/sh\n[ \"$1\" = activate ] && echo 'export REACTIVATED=1'\nexit 0\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let code = shell_init().replace(&qp(&exe_path()), &qp(&fake));
+        let run = |active_dir: &Path| {
+            let script = format!(
+                "{}\nexport CVENV_ACTIVE=ml CVENV_ACTIVE_DIR={}\ncvenv move other /x\necho \"r=${{REACTIVATED-}}\"\n",
+                code,
+                qp(active_dir)
+            );
+            let out = Command::new("bash")
+                .args(["--noprofile", "--norc", "-c", &script])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).to_string()
+        };
+        // another env moved: the active one is untouched
+        assert!(!run(&dir.join("active-env")).contains("r=1"));
+        // the active env itself moved (its old directory is gone): re-activated
+        assert!(run(&dir.join("gone")).contains("r=1"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
