@@ -333,7 +333,7 @@ fn incremental_blocker(env: &Env, base_hash: &str) -> Option<String> {
                 .into(),
         );
     }
-    if crate::util::normalize(&meta.manifest) != crate::util::normalize(&env.manifest) {
+    if !crate::util::same_path(&meta.manifest, &env.manifest) {
         return Some("the env was moved since the last build".into());
     }
     if meta.pixi_env != env.pixi_env {
@@ -364,6 +364,26 @@ pub fn run_logged(cmd: &mut Command, log: &mut fs::File) -> Result<ExitStatus> {
     Ok(child.wait()?)
 }
 
+/// Only the owner rebuilds an env: a build points its shims at the builder's cvenv binary
+/// and (squashfuse) mounts it under the builder's mount root.
+fn require_owner(env: &Env) -> Result<()> {
+    if env.unregistered {
+        crate::bail_hint!(
+            "ask its owner to rebuild it, or register it first if it is yours",
+            "env '{}' is not in your registry",
+            env.name
+        );
+    }
+    if !env.is_owner() {
+        crate::bail_hint!(
+            "ask its owner to rebuild it, or make your own copy: `cvenv init NAME --manifest PATH`",
+            "env '{}' belongs to another user; only its owner can rebuild it",
+            env.name
+        );
+    }
+    Ok(())
+}
+
 pub fn build_env(
     env: &Env,
     update: bool,
@@ -372,12 +392,7 @@ pub fn build_env(
     incremental: bool,
     backend: Option<Backend>,
 ) -> Result<()> {
-    if env.unregistered {
-        bail!(
-            "env '{}' belongs to another user (or isn't registered); only its owner can rebuild it",
-            env.name
-        );
-    }
+    require_owner(env)?;
     match env.kind {
         Kind::Wrap => return crate::wrap::refresh_wrap(env),
         Kind::WrapInstall => return crate::wrap::refresh_install(env, backend),
@@ -697,12 +712,7 @@ pub fn submit_slurm(
     if is_building(env) {
         bail!("env '{}' is already being built", env.name);
     }
-    if env.unregistered {
-        bail!(
-            "env '{}' belongs to another user (or isn't registered); only its owner can rebuild it",
-            env.name
-        );
-    }
+    require_owner(env)?;
     env.ensure_art()?;
     let exe = crate::config::exe_path();
     let mut cmd_line = format!("{} rebuild --local --env {}", qp(&exe), q(&env.name));

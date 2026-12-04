@@ -60,7 +60,7 @@ pub(crate) fn cmd_init(
         .map(|p| expand(&p))
         .unwrap_or_else(|| config::store_dir().join(name));
     for (n, r) in &reg.envs {
-        if util::normalize(&r.path) == util::normalize(&path) {
+        if util::same_path(&r.path, &path) {
             bail!("{} is already used by env '{}'", path.display(), n);
         }
     }
