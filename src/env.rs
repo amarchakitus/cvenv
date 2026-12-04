@@ -506,12 +506,19 @@ impl Env {
     /// The manifest path inside the container: what the image's build used (pixi finds its
     /// env by it), or its real path now if the env has moved since.
     pub fn container_manifest(&self) -> PathBuf {
-        match self.meta().and_then(|m| m.container_manifest) {
-            // moved since: the new real path (a symlinked one can't be bound everywhere)
-            Some(p) if p != self.real_manifest() => self.real_manifest(),
-            Some(p) => p,
-            // built by cvenv <= 0.6.1, which used the manifest path as registered
-            None => self.manifest.clone(),
+        match self.meta() {
+            Some(m) => {
+                // cvenv <= 0.6.1 used the manifest path as registered (and an incremental
+                // build of such an image keeps it)
+                let built = m.container_manifest.unwrap_or(m.manifest);
+                if crate::util::same_path(&built, &self.manifest) {
+                    built
+                } else {
+                    // moved since: the new real path (a symlinked one can't be bound everywhere)
+                    self.real_manifest()
+                }
+            }
+            None => self.real_manifest(),
         }
     }
 

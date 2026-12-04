@@ -395,11 +395,15 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
     // host-valid paths / wrapped installation mounts
     let mut prepend: Vec<String> = vec![];
     let mut cmd_path: Option<String> = None;
+    // wrap-install: the tree's path in the container (for the bind, PATH, CONDA_PREFIX,
+    // commands and activate.d scripts alike)
+    let tree = meta
+        .install_path
+        .as_ref()
+        .map(|ip| path_in_binds(ip, &covered));
     let first = args.first().filter(|a| !a.contains('/')).cloned();
     if env.kind == Kind::WrapInstall {
-        if let Some(ip) = &meta.install_path {
-            // the tree's path in the container: also for PATH, CONDA_PREFIX and commands
-            let ip = &path_in_binds(ip, &covered);
+        if let (Some(orig), Some(ip)) = (&meta.install_path, &tree) {
             binds.push(format!(
                 // `ro`: the image is read-only anyway; without it Apptainer tries to open
                 // it writable and warns on every command
@@ -416,7 +420,13 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
                 argv.push("--env".into());
                 argv.push(format!("CONDA_PREFIX={}", ip.display()));
             }
-            cmd_path = first.as_ref().and_then(|f| meta.exec_paths.get(f).cloned());
+            cmd_path = first.as_ref().and_then(|f| {
+                let p = meta.exec_paths.get(f)?;
+                Some(match Path::new(p).strip_prefix(orig) {
+                    Ok(rel) => ip.join(rel).display().to_string(),
+                    Err(_) => p.clone(),
+                })
+            });
         }
     } else {
         let layer = env.art().join(LAYER_DIR);
@@ -470,7 +480,7 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
         args[0] = p.clone(); // run via the host-valid path so sys.executable etc. are valid on the host
     }
     if env.kind == Kind::WrapInstall && meta.conda && !args.is_empty() {
-        if let Some(ip) = &meta.install_path {
+        if let Some(ip) = &tree {
             // conda envs: run the packages' activate.d scripts like `conda activate` would
             let mut wrapped = vec![
                 "/bin/bash".to_string(),
