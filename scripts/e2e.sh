@@ -716,7 +716,9 @@ fi
 
 step "no known-bad warnings"
 wait   # let the stderr tees finish
-for bad in "destination is already in the mount point list" "is not writable, proceeding with read-only"; do
+# (the last one: Apptainer when both APPTAINER_* and SINGULARITY_* variables are set)
+for bad in "destination is already in the mount point list" "is not writable, proceeding with read-only" \
+    "is set, but APPTAINER_"; do
     if grep -qF "$bad" "$T/stderr.log"; then
         fail "cvenv printed a known-bad warning: $(grep -F "$bad" "$T/stderr.log" | head -1)"
     fi
