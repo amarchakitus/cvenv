@@ -1501,19 +1501,21 @@ pub fn build(
             let _ = env.set_legacy_share(ls);
         }
         if let Some(ls) = recorded.or(found) {
-            if let Some(g) = ls.gid {
-                crate::util::keep_group(&mnt, g); // `--group GRP` of the old share
-                crate::util::keep_group(&image, g);
-            }
+            // the old share's group (`--group GRP`); where it can't be set, no group bits: they
+            // would open it to our primary group instead
+            let group_ok = |f: &Path| ls.gid.is_none_or(|g| crate::util::keep_group(f, g));
             let mode = 0o700 | (ls.mode & 0o077);
-            let _ = fs::set_permissions(&mnt, fs::Permissions::from_mode(mode));
+            let without_group = |ok: bool| if ok { mode } else { mode & !0o070 };
+            let mnt_mode = without_group(group_ok(&mnt));
+            let _ = fs::set_permissions(&mnt, fs::Permissions::from_mode(mnt_mode));
             // the image readable for the same users (`share::reapply` doesn't run: no record)
-            let _ = fs::set_permissions(&image, fs::Permissions::from_mode(0o600 | (mode & 0o044)));
+            let img_mode = 0o600 | (without_group(group_ok(&image)) & 0o044);
+            let _ = fs::set_permissions(&image, fs::Permissions::from_mode(img_mode));
             warn_hint(
                 &format!(
                     "env '{}' has no recorded sharing; its mount point keeps the permissions \
                      it had with an older cvenv ({:o})",
-                    env.name, mode
+                    env.name, mnt_mode
                 ),
                 &format!(
                     "record it: `cvenv share {n} [--group GRP] [--world]`, or `cvenv share {n} \
