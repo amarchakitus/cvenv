@@ -36,7 +36,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   same name.
 - `cvenv init .` adopted a plain `pyproject.toml` (without `[tool.pixi]`); requirements
   files with `--hash VALUE` or `-rFILE`, and `--python "~=3.12"`, were misread.
-- `cvenv run NAME` treated tasks of other pixi environments as tasks.
+- `cvenv run NAME` treated tasks of other pixi environments as tasks; `cvenv task add NAME CMD`
+  showed pixi's help when CMD had a `-h` option.
+- The `pip install` guard suggested option values (`--no-binary :all:`) as packages.
 - `cvenv run --help` (and exec, shell, list, task) needed an env; `cvenv help COMMAND` showed
   the general help.
 - `cvenv config set` accepted values cvenv then misread; `self-update --version` accepted
