@@ -339,16 +339,12 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<()> {
         // replacing a file: keep its group, and (without an explicit mode) its mode, so a
         // shared env stays readable for others even under umask 0077
         let old = fs::metadata(path).ok();
-        match (mode, &old) {
-            (Some(m), _) => fs::set_permissions(&tmp, fs::Permissions::from_mode(m))?,
-            (None, Some(o)) => {
-                fs::set_permissions(&tmp, fs::Permissions::from_mode(o.mode() & 0o7777))?
-            }
-            (None, None) => {}
-        }
-        // the old group: else its group bits would apply to our primary group
-        if old.as_ref().is_some_and(|o| !keep_group(&tmp, o.gid())) {
-            drop_group_bits(&tmp);
+        // the old group first, then the mode: else its group bits would apply (briefly, or
+        // for good if the group can't be set) to our primary group
+        let group_ok = old.as_ref().is_none_or(|o| keep_group(&tmp, o.gid()));
+        if let Some(m) = mode.or_else(|| old.as_ref().map(|o| o.mode() & 0o7777)) {
+            let m = if group_ok { m } else { m & !0o070 };
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(m))?;
         }
         fs::rename(&tmp, path)
             .with_context(|| format!("renaming {} -> {}", tmp.display(), path.display()))?;
@@ -395,15 +391,6 @@ pub fn keep_group(p: &Path, gid: u32) -> bool {
     use std::os::unix::ffi::OsStrExt;
     CString::new(p.as_os_str().as_bytes())
         .is_ok_and(|c| unsafe { libc::chown(c.as_ptr(), u32::MAX, gid) } == 0)
-}
-
-/// Remove the group bits of `p` (its group isn't the one they were meant for).
-pub fn drop_group_bits(p: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    if let Ok(m) = fs::metadata(p) {
-        let mode = m.permissions().mode() & 0o7777 & !0o070;
-        let _ = fs::set_permissions(p, fs::Permissions::from_mode(mode));
-    }
 }
 
 /// Split a string into words like a POSIX shell: whitespace separates words, single quotes
