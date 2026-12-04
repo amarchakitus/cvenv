@@ -161,9 +161,37 @@ IN_CHECKOUT=0
 [ -n "$SRC_DIR" ] && [ -f "$SRC_DIR/Cargo.toml" ] && [ -f "$SRC_DIR/src/main.rs" ] && IN_CHECKOUT=1
 
 CFG_DIR="${CVENV_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/cvenv}"
-cfg_get() {  # current value from ~/.config/cvenv/config.json (flat string values)
+cfg_get() {  # current value from ~/.config/cvenv/config.json (flat string values, one per line)
+    # Read the file itself (`cvenv config get` would mix in install.conf and CVENV_* variables)
+    # and decode JSON escapes in one pass, so values written back by `cfg set` stay the same.
     [ -f "$CFG_DIR/config.json" ] || return 0
-    sed -n "s/^[[:space:]]*\"$1\"[[:space:]]*:[[:space:]]*\"\(.*\)\"[[:space:]]*,\{0,1\}[[:space:]]*\$/\1/p" "$CFG_DIR/config.json" | head -n1
+    CFG_KEY="$1" awk '
+        function jstr(s,    out, c, h, n) {  # decode the JSON string starting at s[P], up to its closing quote
+            out = ""; OK = 0
+            while (P <= length(s)) {
+                c = substr(s, P++, 1)
+                if (c == "\"") { OK = 1; return out }
+                if (c == "\\") {
+                    c = substr(s, P++, 1)
+                    if (c == "n") c = "\n"; else if (c == "t") c = "\t"; else if (c == "r") c = "\r"
+                    else if (c == "b") c = "\b"; else if (c == "f") c = "\f"
+                    else if (c == "u") {  # serde_json only writes \u00XX (control characters)
+                        h = tolower(substr(s, P, 4)); P += 4; n = 0
+                        while (h != "") { n = n * 16 + index("0123456789abcdef", substr(h, 1, 1)) - 1; h = substr(h, 2) }
+                        c = n > 0 && n < 128 ? sprintf("%c", n) : "\\u" substr(s, P - 4, 4)
+                    }  # anything else (\" \\ \/) is the character itself
+                }
+                out = out c
+            }
+            return out
+        }
+        {
+            P = index($0, "\""); if (!P || substr($0, 1, P - 1) ~ /[^ \t]/) next
+            P++; k = jstr($0); if (!OK || k != ENVIRON["CFG_KEY"]) next
+            rest = substr($0, P); if (rest !~ /^[ \t]*:[ \t]*"/) next
+            P += index(rest, "\""); v = jstr($0)
+            if (OK) { print v; exit }
+        }' "$CFG_DIR/config.json"
 }
 
 PREFIX="$(expand_path "${F_PREFIX:-$([ "$IN_CHECKOUT" = 1 ] && echo "$SRC_DIR" || echo "${CVENV_PREFIX:-$HOME/.cvenv}")}")"
@@ -351,15 +379,39 @@ if [ "$INSTALL_SQFS" = 1 ]; then
     step "Fetching squashfuse"
     SQ_DIR="$PREFIX/opt/squashfuse"
     sq_tmp="$(mktemp -d "$SCRATCH/squashfuse-XXXXXX")"
-    # all (Pre)Depends, recursively; virtual packages (<name>) and what the host has are skipped
-    sq_pkgs="squashfuse"
-    for p in $(apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts --no-breaks \
-                   --no-replaces --no-enhances squashfuse 2>/dev/null \
-               | awk '$1 ~ /^[|]?(Pre)?Depends:$/ && $2 !~ /^</ {print $2}' | sort -u); do
-        [ "$p" = squashfuse ] && continue
-        case "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)" in *"install ok installed"*) continue ;; esac
-        sq_pkgs="$sq_pkgs $p"
+    # (Pre)Depends, recursively from squashfuse, skipping what the host has: an OR-group
+    # (`|Depends:` lines up to the next plain one) is skipped if any of its packages is
+    # installed, else its first non-virtual (not <name>) package is taken, and only the
+    # packages taken are followed further.
+    sq_deps="$(apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts --no-breaks \
+                   --no-replaces --no-enhances squashfuse 2>/dev/null || true)"
+    sq_have=""
+    for p in $(printf '%s\n' "$sq_deps" | awk '$1 ~ /^[|]?(Pre)?Depends:$/ && $2 !~ /^</ {print $2}' | sort -u); do
+        case "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)" in *"install ok installed"*) sq_have="$sq_have $p" ;; esac
     done
+    sq_pkgs="squashfuse$(printf '%s\n' "$sq_deps" | awk -v have="$sq_have" '
+        /^[^ \t]/ { pkg = $1; grouped = 0; next }  # "pkg" starts the block of its dependencies
+        $1 ~ /^[|]?(Pre)?Depends:$/ {
+            if (!grouped) n = ++ngroups[pkg]
+            alts[pkg, n] = alts[pkg, n] " " $2
+            grouped = ($1 ~ /^[|]/)  # "|Depends: a" is OR-ed with the next dependency line
+        }
+        END {
+            split(have, h, " "); for (i in h) installed[h[i]] = 1
+            queue[1] = "squashfuse"; taken["squashfuse"] = 1; nq = 1
+            for (qi = 1; qi <= nq; qi++) {
+                pkg = queue[qi]
+                for (g = 1; g <= ngroups[pkg]; g++) {
+                    m = split(alts[pkg, g], a, " "); pick = ""
+                    for (i = 1; i <= m; i++) {
+                        if (a[i] in installed) { pick = ""; break }
+                        if (pick == "" && a[i] !~ /^</) pick = a[i]
+                    }
+                    if (pick != "" && !(pick in taken)) { taken[pick] = 1; queue[++nq] = pick; out = out " " pick }
+                }
+            }
+            printf "%s", out
+        }')"
     # shellcheck disable=SC2086  # $sq_pkgs is a space-separated package list
     ( cd "$sq_tmp" && apt-get download $sq_pkgs >/dev/null ) || { rm -rf "$sq_tmp"; fail "apt-get download $sq_pkgs failed"; }
     rm -rf "$SQ_DIR"; mkdir -p "$SQ_DIR"
