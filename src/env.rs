@@ -530,6 +530,10 @@ impl Env {
     /// The manifest path inside the container: what the image's build used (pixi finds its
     /// env by it), or its real path now if the env has moved since.
     pub fn container_manifest(&self) -> PathBuf {
+        // only pixi's env lookup depends on the path a build used
+        if !self.is_pixi() {
+            return self.real_manifest();
+        }
         match self.meta() {
             Some(m) => {
                 // cvenv <= 0.6.1 used the manifest path as registered (and an incremental
