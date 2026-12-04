@@ -24,6 +24,10 @@ passed through. Visible paths are `$HOME`, `/tmp`, the current directory and the
 bind paths (for example `/project` and `/scratch`). Add more with `CVENV_BINDS=/a,/b` or
 `binds = [...]` under `[tool.cvenv]`.
 
+SingularityCE works the same way, but builds as a non-root user only with `--fakeroot`
+(`cvenv config set build-apptainer-args --fakeroot`), which needs a subordinate ID range for
+the user (`/etc/subuid`).
+
 ## squashfuse
 
 ### Building
