@@ -220,9 +220,14 @@ pub(crate) fn cmd_run(argv: &[String], exec_mode: bool) -> Result<()> {
             // --as-is (= --frozen --no-install): never sync into the read-only image
             vec![IMG_PIXI.to_string(), "run".into(), "--as-is".into()]
         };
+        let manifest = if e.backend() == Backend::Squashfuse {
+            e.manifest.clone()
+        } else {
+            e.container_manifest()
+        };
         argv.extend([
             "--manifest-path".into(),
-            e.manifest.display().to_string(),
+            manifest.display().to_string(),
             "-e".into(),
             e.pixi_env.clone(),
         ]);

@@ -339,7 +339,11 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
 
     let covered = site_bind_paths(&app);
     let mut binds = vec![];
-    let mdir = env.manifest_dir();
+    let mdir = env
+        .container_manifest()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
     if !covered.iter().any(|p| is_under(&mdir, p)) {
         binds.push(mdir.to_string_lossy().to_string());
     }

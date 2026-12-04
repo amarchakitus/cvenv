@@ -90,8 +90,10 @@ done
 
 /// `incremental_from`: start from this existing image of the env (only the pixi
 /// install delta is applied; post-commands already ran when it was built).
+/// `manifest`: the manifest's path in the container.
 fn make_deffile(
     env: &Env,
+    manifest: &Path,
     pixi_host: &Path,
     base: &str,
     update: bool,
@@ -106,7 +108,7 @@ fn make_deffile(
     } else {
         env.cfg_str_list("post-commands")
     };
-    let proj = env.manifest_dir();
+    let proj = manifest.parent().unwrap_or(Path::new("/"));
     let cuda = std::env::var("CONDA_OVERRIDE_CUDA")
         .ok()
         .filter(|s| !s.is_empty())
@@ -127,7 +129,7 @@ fn make_deffile(
         // value would make every path below point into the host's /
         "    R=\"${APPTAINER_ROOTFS:-${SINGULARITY_ROOTFS:-}}\"".into(),
         "    [ -n \"$R\" ] || { echo 'cvenv: rootfs variable is not set' >&2; exit 1; }".into(),
-        format!("    mkdir -p \"$R\"{}", qp(&proj)),
+        format!("    mkdir -p \"$R\"{}", qp(proj)),
         format!(
             "    mkdir -p \"$R/cvenv-build/cache\" \"$R/cvenv-build/out\" \"$R{}/bin\"",
             IMG_ROOT
@@ -166,10 +168,10 @@ fn make_deffile(
         ),
         "    unset PIXI_NO_CONFIG".to_string(),
         format!("    PIXI={}", IMG_PIXI),
-        format!("    M={}", qp(&env.manifest)),
+        format!("    M={}", qp(manifest)),
         format!("    E={}", q(&env.pixi_env)),
         "    OUT=/cvenv-build/out".to_string(),
-        format!("    cd {}", qp(&proj)),
+        format!("    cd {}", qp(proj)),
     ]);
     if update {
         l.push("    \"$PIXI\" update --manifest-path \"$M\"".into());
@@ -488,7 +490,21 @@ pub fn build_env(
         }
     }
     let deffile = work.join("cvenv.def");
-    let def = make_deffile(env, &pixi_host, &base, update, from_image.as_deref());
+    // the manifest by its real path (SingularityCE can't bind through symlinks); an
+    // incremental build keeps the path of the image it starts from (pixi finds its env by it)
+    let in_container = if from_image.is_some() {
+        env.container_manifest()
+    } else {
+        env.real_manifest()
+    };
+    let def = make_deffile(
+        env,
+        &in_container,
+        &pixi_host,
+        &base,
+        update,
+        from_image.as_deref(),
+    );
     fs::write(&deffile, &def)?;
 
     // not env.image(): while switching from squashfuse that still names the .sqfs image
@@ -505,7 +521,11 @@ pub fn build_env(
     let (bind_var, bind_path) = build_bind_path(
         &app,
         &[
-            env.manifest_dir().to_string_lossy().to_string(),
+            in_container
+                .parent()
+                .unwrap_or(Path::new("/"))
+                .to_string_lossy()
+                .to_string(),
             format!("{}:/cvenv-build/cache", cache.display()),
             format!("{}:/cvenv-build/out", out.display()),
         ],
@@ -617,6 +637,7 @@ pub fn build_env(
         fingerprint: compute_fingerprint(&fresh)?,
         stat: stat_sig(&fresh),
         bins: bins.clone(),
+        container_manifest: Some(in_container.clone()),
         ..Default::default()
     };
     env.save_meta(&meta)?;
@@ -886,6 +907,7 @@ mod tests {
         );
         let def = make_deffile(
             &env,
+            &env.manifest,
             Path::new("/opt/pixi bin/pixi"),
             DEFAULT_BASE_IMAGE,
             false,
