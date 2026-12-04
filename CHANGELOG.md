@@ -22,7 +22,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `cvenv share --private` skipped mounted squashfuse mount points, and the next rebuild
   reopened them; new mount points are private unless shared.
 - `detached-environments` in `~/.pixi/config.toml` broke pixi tasks in Apptainer envs; a
-  project's own `.pixi/config.toml` setting it is refused at build time.
+  project's own `.pixi/config.toml` setting it (to anything but `false`) is refused at build
+  time.
 - Rebuilds could break commands running at the same time (shims recreated, `image.json`
   overwritten from a stale read).
 - `systemd-run --user` failed in Slurm jobs with a login node's `DBUS_SESSION_BUS_ADDRESS`.
