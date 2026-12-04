@@ -20,6 +20,16 @@ pub const SHIM_LINK: &str = ".cvenv-shim";
 /// Per-env descriptor next to the image, so an env can be used from its directory
 /// alone (shared envs, other users, no registry entry).
 pub const ENV_FILE: &str = "env.json";
+/// `<env>/.cvenv/stat.json`: manifest/lock stat signature known to match the image, so the
+/// staleness check can skip re-hashing (kept out of image.json, which only builds write).
+pub const STAT_CACHE: &str = "stat.json";
+
+#[derive(Serialize, Deserialize)]
+struct StatCache {
+    built_at: String,
+    fingerprint: Fingerprint,
+    stat: StatSig,
+}
 /// Settings file of wrapped envs (they have no pixi manifest).
 pub const WRAP_CFG: &str = "cvenv.toml";
 
@@ -473,6 +483,16 @@ impl Env {
     pub fn meta(&self) -> Option<Meta> {
         read_json(&self.meta_path())
     }
+
+    /// Write the build metadata of a new image. Only builds call this (so `image.json` is never
+    /// rewritten from a stale read); the stat cache of the previous image goes, and old temp
+    /// files are swept.
+    pub fn save_meta(&self, meta: &Meta) -> Result<()> {
+        write_json(&self.meta_path(), meta)?;
+        let _ = fs::remove_file(self.art().join(STAT_CACHE));
+        crate::util::remove_stale_temps(&self.art());
+        Ok(())
+    }
     pub fn is_active(&self) -> bool {
         // the directory identifies the env (another user's shared env may share a name)
         if let Some(dir) = std::env::var_os("CVENV_ACTIVE_DIR").filter(|d| !d.is_empty()) {
@@ -872,7 +892,7 @@ pub fn staleness(env: &Env) -> Staleness {
     if !env.is_pixi() {
         return s;
     }
-    let mut meta = match env.meta() {
+    let meta = match env.meta() {
         Some(m) => m,
         None => {
             s.changed = true;
@@ -900,7 +920,12 @@ pub fn staleness(env: &Env) -> Staleness {
         ));
     }
     let sig = stat_sig(env);
-    if sig == meta.stat {
+    // a cached signature counts only for this very image (built_at has 1 s resolution, so
+    // the fingerprint must match too)
+    let cache_path = env.art().join(STAT_CACHE);
+    let cached = read_json::<StatCache>(&cache_path)
+        .filter(|c| c.built_at == meta.built_at && c.fingerprint == meta.fingerprint);
+    if sig == meta.stat || cached.is_some_and(|c| c.stat == sig) {
         return s;
     }
     if !env.manifest.is_file() {
@@ -935,9 +960,16 @@ pub fn staleness(env: &Env) -> Staleness {
         s.reasons
             .push("pixi.lock changed since the image was built".into());
     } else {
-        // only irrelevant edits (tasks, description, ...): refresh the stat cache
-        meta.stat = sig;
-        let _ = write_json(&env.meta_path(), &meta);
+        // only irrelevant edits (tasks, description, ...): remember the new signature (never in
+        // image.json: a rebuild may have replaced it since we read it)
+        if env.is_owner() && crate::util::is_writable(&env.art()) {
+            let c = StatCache {
+                built_at: meta.built_at.clone(),
+                fingerprint: meta.fingerprint.clone(),
+                stat: sig,
+            };
+            let _ = write_json(&cache_path, &c);
+        }
     }
     s
 }
@@ -1109,6 +1141,66 @@ mod tests {
         assert!(serde_json::to_string(&ef(Some(Some(spec))))
             .unwrap()
             .contains(r#""group":"lab""#));
+    }
+
+    #[test]
+    fn staleness_never_rewrites_image_json() {
+        let d = std::env::temp_dir().join(format!("cvenv-test-stat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join(ART_DIR)).unwrap();
+        fs::write(
+            d.join("pixi.toml"),
+            "[workspace]\nname = \"t\"\nchannels = [\"conda-forge\"]\nplatforms = [\"linux-64\"]\n\n[dependencies]\npython = \"*\"\n",
+        )
+        .unwrap();
+        let env = Env::new("t", &rec(&d));
+        fs::write(env.art().join(IMAGE_NAME), "").unwrap();
+        let meta = Meta {
+            pixi_env: "default".into(),
+            manifest: env.manifest.clone(),
+            built_at: "2026-12-03T12:00:00+0000".into(),
+            fingerprint: compute_fingerprint(&env).unwrap(),
+            stat: StatSig::default(), // differs from the file's: forces the slow path
+            ..Default::default()
+        };
+        write_json(&env.meta_path(), &meta).unwrap();
+        let image_json = fs::read(env.meta_path()).unwrap();
+        // irrelevant edit (tasks): still up to date; the signature goes to stat.json only
+        fs::write(
+            &env.manifest,
+            format!(
+                "{}\n[tasks]\nhi = \"echo hi\"\n",
+                fs::read_to_string(&env.manifest).unwrap()
+            ),
+        )
+        .unwrap();
+        let env = Env::new("t", &rec(&d));
+        assert!(staleness(&env).reasons.is_empty());
+        assert_eq!(fs::read(env.meta_path()).unwrap(), image_json);
+        let cache: StatCache = read_json(&env.art().join(STAT_CACHE)).unwrap();
+        assert_eq!(cache.stat, stat_sig(&env));
+        // a cache of another image (built_at or fingerprint differ) is ignored and replaced
+        for (built_at, deps) in [
+            ("2026-01-01T00:00:00+0000", meta.fingerprint.deps.clone()),
+            (meta.built_at.clone().as_str(), "other".to_string()),
+        ] {
+            let stale = StatCache {
+                built_at: built_at.to_string(),
+                fingerprint: Fingerprint {
+                    deps,
+                    lock: meta.fingerprint.lock.clone(),
+                },
+                stat: stat_sig(&env),
+            };
+            write_json(&env.art().join(STAT_CACHE), &stale).unwrap();
+            assert!(staleness(&env).reasons.is_empty());
+            let c: StatCache = read_json(&env.art().join(STAT_CACHE)).unwrap();
+            assert!(c.built_at == meta.built_at && c.fingerprint == meta.fingerprint);
+        }
+        // a new build drops the cache
+        env.save_meta(&meta).unwrap();
+        assert!(!env.art().join(STAT_CACHE).exists());
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

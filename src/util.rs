@@ -304,9 +304,18 @@ pub fn human_size(n: u64) -> String {
 pub fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    // unique per call: PIDs repeat across the nodes sharing this directory
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let tmp = dir.join(format!(
-        ".tmp-{}-{}",
+        "{}{}-{}-{}-{}",
+        TMP_PREFIX,
         std::process::id(),
+        nanos,
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         path.file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default()
@@ -318,16 +327,18 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<()> {
             f.flush()?;
         }
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        match mode {
-            Some(m) => fs::set_permissions(&tmp, fs::Permissions::from_mode(m))?,
-            // replacing a file: keep its mode and group (a shared env stays readable for
-            // others even under umask 0077)
-            None => {
-                if let Ok(old) = fs::metadata(path) {
-                    fs::set_permissions(&tmp, fs::Permissions::from_mode(old.mode() & 0o7777))?;
-                    keep_group(&tmp, old.gid());
-                }
+        // replacing a file: keep its group, and (without an explicit mode) its mode, so a
+        // shared env stays readable for others even under umask 0077
+        let old = fs::metadata(path).ok();
+        match (mode, &old) {
+            (Some(m), _) => fs::set_permissions(&tmp, fs::Permissions::from_mode(m))?,
+            (None, Some(o)) => {
+                fs::set_permissions(&tmp, fs::Permissions::from_mode(o.mode() & 0o7777))?
             }
+            (None, None) => {}
+        }
+        if let Some(o) = &old {
+            keep_group(&tmp, o.gid());
         }
         fs::rename(&tmp, path)
             .with_context(|| format!("renaming {} -> {}", tmp.display(), path.display()))?;
@@ -337,6 +348,26 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     res
+}
+
+/// Prefix of `write_atomic`'s temp files.
+pub const TMP_PREFIX: &str = ".tmp-";
+
+/// Remove `write_atomic` temp files in `dir` older than a day (left by crashes; with unique
+/// names they are never overwritten).
+pub fn remove_stale_temps(dir: &Path) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.filter_map(|e| e.ok()) {
+        let old = e
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > std::time::Duration::from_secs(86400));
+        if old && e.file_name().to_string_lossy().starts_with(TMP_PREFIX) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Best effort `chgrp gid p` (only works for groups the user belongs to).
@@ -598,6 +629,19 @@ mod tests {
         assert_eq!(fs::read_to_string(&f).unwrap(), "2");
         // no temp files left behind
         assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+        // an old leftover temp file is swept, a fresh one (a concurrent write) is not
+        let old_tmp = d.join(format!("{}1-2-3-x.json", TMP_PREFIX));
+        let new_tmp = d.join(format!("{}4-5-6-x.json", TMP_PREFIX));
+        fs::write(&old_tmp, "").unwrap();
+        fs::write(&new_tmp, "").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&old_tmp)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86400))
+            .unwrap();
+        remove_stale_temps(&d);
+        assert!(!old_tmp.exists() && new_tmp.exists() && f.exists());
         let _ = fs::remove_dir_all(&d);
     }
 

@@ -10,7 +10,7 @@ use crate::runtime::{
 };
 use crate::util::{
     expand, human_size, info, lock_file, now_iso, q, qp, remove_tree, sha256_bytes,
-    split_shell_words, username, warn, write_json,
+    split_shell_words, username, warn,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
@@ -604,7 +604,7 @@ pub fn build_env(
         bins: bins.clone(),
         ..Default::default()
     };
-    write_json(&env.meta_path(), &meta)?;
+    env.save_meta(&meta)?;
     write_layer(env, &exec_paths)?;
     env.write_env_file()?;
     let n = write_shims(env, &bins)?;

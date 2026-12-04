@@ -587,22 +587,51 @@ pub fn write_activate_script(env: &Env) -> Result<()> {
         exe = qp(&exe_path()),
         qname = qp(&env.path)
     );
-    write_atomic(&p, body.as_bytes(), Some(0o644))
+    // no fixed mode: a private env's script stays private, a shared one keeps its mode
+    write_atomic(&p, body.as_bytes(), None)
 }
 
 /// (Re)create the host-valid path layer: `<art>/inner-bin/NAME -> <path inside the image>`.
+/// Point `dir/name` at `target`, atomically (temp link + rename) and only if it differs: a
+/// command started meanwhile always finds a valid link.
+fn ensure_symlink(dir: &Path, name: &str, target: &Path) -> Result<()> {
+    let p = dir.join(name);
+    if fs::read_link(&p).is_ok_and(|t| t == target) {
+        return Ok(());
+    }
+    let tmp = dir.join(format!(".{}.tmp-{}", name, std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(target, &tmp)?;
+    fs::rename(&tmp, &p).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })?;
+    Ok(())
+}
+
+/// A command name usable as a file name in a shim/layer directory.
+fn valid_command(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains('/')
+}
+
+/// (Re)create the host-valid path layer: `<art>/inner-bin/NAME -> <path inside the image>`.
+/// Updated in place (unchanged links stay, changed ones are replaced atomically, obsolete ones
+/// removed last), so running containers that bind it never see it missing.
 pub fn write_layer(env: &Env, exec_paths: &BTreeMap<String, String>) -> Result<()> {
     let d = env.art().join(LAYER_DIR);
-    let tmp = env.art().join(format!(".{}.tmp", LAYER_DIR));
-    crate::util::remove_tree(&tmp);
-    fs::create_dir_all(&tmp)?;
+    // left by older versions, which rebuilt the layer next to it and renamed it over
+    crate::util::remove_tree(&env.art().join(format!(".{}.tmp", LAYER_DIR)));
+    fs::create_dir_all(&d)?;
     for (name, target) in exec_paths {
-        if !name.is_empty() && !name.starts_with('.') && !name.contains('/') {
-            std::os::unix::fs::symlink(target, tmp.join(name))?;
+        if valid_command(name) {
+            ensure_symlink(&d, name, Path::new(target))?;
         }
     }
-    crate::util::remove_tree(&d);
-    fs::rename(&tmp, &d)?;
+    for e in fs::read_dir(&d)?.filter_map(|e| e.ok()) {
+        let n = e.file_name().to_string_lossy().to_string();
+        if !(valid_command(&n) && exec_paths.contains_key(&n)) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
     Ok(())
 }
 
@@ -610,30 +639,27 @@ pub fn write_layer(env: &Env, exec_paths: &BTreeMap<String, String>) -> Result<(
 pub fn write_shims(env: &Env, bins: &[String]) -> Result<usize> {
     write_shim_link(env)?;
     let d = env.shim_dir();
-    for e in fs::read_dir(&d)? {
-        let e = e?;
-        let n = e.file_name().to_string_lossy().to_string();
-        if n != SHIM_LINK && e.file_type()?.is_symlink() {
-            fs::remove_file(e.path())?;
-        }
-    }
     // pip guards: while an env is active `pip` must never fall through to a host
     // pip (which would install into ~/.local - the file explosion cvenv avoids).
-    let mut all: Vec<String> = bins.to_vec();
-    all.push("pip".into());
-    all.push("pip3".into());
-    all.sort();
-    all.dedup();
-    let mut n = 0;
-    for b in all {
-        if b.is_empty() || b.starts_with('.') || b.contains('/') || shim_excluded(&b, env) {
-            continue;
+    let want: std::collections::BTreeSet<String> = bins
+        .iter()
+        .chain(["pip".to_string(), "pip3".to_string()].iter())
+        .filter(|b| valid_command(b) && !shim_excluded(b, env))
+        .cloned()
+        .collect();
+    // in place: shims of running jobs never disappear, even briefly
+    for b in &want {
+        ensure_symlink(&d, b, Path::new(SHIM_LINK))?;
+    }
+    for e in fs::read_dir(&d)?.filter_map(|e| e.ok()) {
+        let n = e.file_name().to_string_lossy().to_string();
+        let is_link = e.file_type().map(|t| t.is_symlink()).unwrap_or(false);
+        if n != SHIM_LINK && is_link && !want.contains(&n) {
+            let _ = fs::remove_file(e.path());
         }
-        std::os::unix::fs::symlink(SHIM_LINK, d.join(&b))?;
-        n += 1;
     }
     write_activate_script(env)?;
-    Ok(n)
+    Ok(want.len())
 }
 
 /// If `argv0` is a shim (a symlink in a shim directory), return (env, command name).
@@ -763,6 +789,74 @@ cvenv() {{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_env(tag: &str) -> (PathBuf, Env) {
+        let d = std::env::temp_dir().join(format!("cvenv-test-{}-{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join(".cvenv")).unwrap();
+        let env = Env::new(
+            "t",
+            &crate::env::Record {
+                path: d.clone(),
+                manifest: d.join("pixi.toml"),
+                kind: Kind::Pixi,
+                pixi_env: "default".into(),
+                created: None,
+            },
+        );
+        (d, env)
+    }
+
+    fn inode(p: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(p).unwrap().ino()
+    }
+
+    #[test]
+    fn shims_and_layer_update_in_place() {
+        let (d, env) = test_env("inplace");
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(write_shims(&env, &s(&["python", "ipython"])).unwrap(), 4); // + pip, pip3
+        let py = env.shim_dir().join("python");
+        let before = inode(&py);
+        assert_eq!(write_shims(&env, &s(&["python", "jupyter"])).unwrap(), 4);
+        assert_eq!(inode(&py), before, "an unchanged shim was recreated");
+        assert!(env.shim_dir().join("jupyter").is_symlink());
+        assert!(!env.shim_dir().join("ipython").exists());
+        assert!(env.shim_dir().join(SHIM_LINK).is_symlink());
+
+        let m = |v: &[(&str, &str)]| {
+            v.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        write_layer(
+            &env,
+            &m(&[("python", "/img/bin/python"), ("old", "/img/bin/old")]),
+        )
+        .unwrap();
+        let layer = env.art().join(LAYER_DIR);
+        let before = inode(&layer.join("python"));
+        write_layer(
+            &env,
+            &m(&[("python", "/img/bin/python"), ("new", "/img/bin/new2")]),
+        )
+        .unwrap();
+        assert_eq!(inode(&layer.join("python")), before);
+        assert_eq!(
+            fs::read_link(layer.join("new")).unwrap(),
+            Path::new("/img/bin/new2")
+        );
+        assert!(fs::symlink_metadata(layer.join("old")).is_err());
+        // a changed target is replaced
+        write_layer(&env, &m(&[("python", "/img/bin/python3")])).unwrap();
+        assert_eq!(
+            fs::read_link(layer.join("python")).unwrap(),
+            Path::new("/img/bin/python3")
+        );
+        assert_eq!(fs::read_dir(&layer).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn path_filtering() {
