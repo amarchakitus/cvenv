@@ -367,20 +367,24 @@ pub const TMP_PREFIX: &str = ".tmp-";
 pub fn remove_stale_temps(dir: &Path) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.filter_map(|e| e.ok()) {
+        // by name first: no stat of every entry (shims) on a parallel filesystem
+        if !e.file_name().to_string_lossy().starts_with(TMP_PREFIX) {
+            continue;
+        }
         let old = e
             .metadata()
             .ok()
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|age| age > std::time::Duration::from_secs(86400));
-        if old && e.file_name().to_string_lossy().starts_with(TMP_PREFIX) {
+        if old {
             let _ = fs::remove_file(e.path());
         }
     }
 }
 
 /// Best effort `chgrp gid p` (only works for groups the user belongs to).
-fn keep_group(p: &Path, gid: u32) {
+pub fn keep_group(p: &Path, gid: u32) {
     use std::os::unix::fs::MetadataExt;
     if fs::metadata(p).map(|m| m.gid() == gid).unwrap_or(true) {
         return;

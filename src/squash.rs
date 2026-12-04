@@ -1434,9 +1434,9 @@ pub fn build(
     // Shared envs: open the new mount point before the switch below, so others never meet a
     // 0700 one (`share::reapply` then does the rest). Envs without a sharing record may have
     // been shared by cvenv <= 0.5.x, which recorded nothing; 0.6.0 and 0.6.1 kept their mount
-    // point's group/other bits on rebuilds. Keep them (and mark the env, for later rebuilds)
-    // when the previous image is from <= 0.5.x, or from 0.6.0/0.6.1 and others can write the
-    // mount point (as sharing sets it; a umask leaves write off). Everything else stays 0700.
+    // point's group/other bits on rebuilds. Keep them, and the group (and mark the env, for
+    // later rebuilds), when the previous image is from <= 0.6.1 and others can write the
+    // mount point (as sharing sets it). Everything else stays 0700.
     if let Some(spec) = env.share() {
         if !crate::share::open_mount_point(&mnt, &spec, false) {
             warn(&format!(
@@ -1445,13 +1445,13 @@ pub fn build(
             ));
         }
     } else if env.share_record().is_none() {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let version = previous.as_ref().map(|m| m.cvenv_version.as_str());
         let candidate = env.legacy_share()
             || version.is_some_and(built_before_0_6)
             || version.is_some_and(built_by_0_6_0_or_1);
         // a mounted directory shows the image's root, not its own mode: release it first
-        let old_bits = match previous.as_ref().and_then(|m| m.mount_dir.as_ref()) {
+        let old = match previous.as_ref().and_then(|m| m.mount_dir.as_ref()) {
             Some(d) if candidate => {
                 if state(d) != MountState::NotMounted {
                     unmount(d, false);
@@ -1459,7 +1459,7 @@ pub fn build(
                 if state(d) == MountState::NotMounted {
                     fs::metadata(d)
                         .ok()
-                        .map(|md| md.permissions().mode() & 0o077)
+                        .map(|md| (md.permissions().mode() & 0o077, md.gid()))
                 } else {
                     warn_hint(
                         &format!(
@@ -1477,12 +1477,12 @@ pub fn build(
                 }
             }
             _ => None,
-        }
-        .unwrap_or(0);
-        let legacy = env.legacy_share()
-            || version.is_some_and(built_before_0_6)
-            || (version.is_some_and(built_by_0_6_0_or_1) && old_bits & 0o022 != 0);
-        if legacy && old_bits != 0 {
+        };
+        // sharing always made the mount point writable for others (fusermount needs it); the
+        // default umask doesn't, so read-only bits (0755) are not a share. (Under umask 0002
+        // an unshared one is group-writable too: it stays so, as with 0.6.1, with the warning.)
+        if let Some((old_bits, old_gid)) = old.filter(|(b, _)| b & 0o022 != 0) {
+            crate::util::keep_group(&mnt, old_gid); // `--group GRP` of the old share
             let _ = fs::set_permissions(&mnt, fs::Permissions::from_mode(0o700 | old_bits));
             let _ = env.set_legacy_share();
             warn_hint(
