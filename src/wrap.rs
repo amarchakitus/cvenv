@@ -78,15 +78,7 @@ fn apptainer_cmd(app: &Path) -> Result<Command> {
     let work = tmp.join(format!("pull-{}", std::process::id()));
     fs::create_dir_all(&work)?;
     let mut c = Command::new(app);
-    c.env("APPTAINER_TMPDIR", &work)
-        .env("SINGULARITY_TMPDIR", &work)
-        .env("TMPDIR", &work)
-        .env(
-            "APPTAINER_CACHEDIR",
-            std::env::var("APPTAINER_CACHEDIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| tmp.join("apptainer-cache")),
-        );
+    crate::build::apply_apptainer_scratch_env(&mut c, app, &work, &tmp)?;
     for k in HOST_ENV_DROP {
         c.env_remove(k);
     }
