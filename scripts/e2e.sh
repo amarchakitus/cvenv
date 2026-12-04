@@ -595,6 +595,15 @@ PY
     as_built_by 0.6.1
     (umask 002 && cv rebuild --env My-Project)
     assert_eq "$(mode_of "$(mount_point_of My-Project)")" 700 "mount point of an env made private by 0.6.1"
+    # never shared by cvenv 0.5.x under umask 0022 (mount point 0755): not a share
+    unmount_below "$(dirname "$(mount_point_of My-Project)")"
+    chmod 755 "$(mount_point_of My-Project)"
+    as_built_by 0.5.4
+    cv rebuild --env My-Project
+    assert_eq "$(mode_of "$(mount_point_of My-Project)")" 700 "mount point of a private 0.5.x env"
+    if grep -q '"legacy_share"' "$SP_ENV/.cvenv/env.json"; then
+        fail "a private 0.5.x env was marked as shared"
+    fi
 fi
 cd "$T/work"
 cv unregister My-Project --delete --yes
