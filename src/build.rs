@@ -812,6 +812,10 @@ pub fn submit_slurm(
         bail!("env '{}' is already being built", env.name);
     }
     require_owner(env)?;
+    // fail now, not in the job
+    if env.is_pixi() {
+        check_workspace_pixi_config(env)?;
+    }
     env.ensure_art()?;
     let exe = crate::config::exe_path();
     let mut cmd_line = format!("{} rebuild --local --env {}", qp(&exe), q(&env.name));
