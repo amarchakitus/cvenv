@@ -8,17 +8,24 @@ use anyhow::{bail, Result};
 /// empty path becomes the current directory).
 fn validate(key: &str, v: &str) -> Result<()> {
     let t = v.trim().to_lowercase();
+    const CHOICE_KEYS: [&str; 5] = [
+        "backend",
+        "rebuild-mode",
+        "mount-mode",
+        "mount-timeout",
+        "mount-retention",
+    ];
+    if t.is_empty() && (config::PATH_KEYS.contains(&key) || CHOICE_KEYS.contains(&key)) {
+        crate::bail_hint!(
+            format!("`cvenv config unset {}` clears it", key),
+            "{} can't be empty",
+            key
+        )
+    }
     let ok = match key {
-        k if config::PATH_KEYS.contains(&k) && t.is_empty() => {
-            crate::bail_hint!(
-                format!("`cvenv config unset {}` clears it", key),
-                "{} can't be empty",
-                key
-            )
-        }
-        "backend" => t.is_empty() || t == "auto" || crate::env::Backend::parse(&t).is_some(),
+        "backend" => t == "auto" || crate::env::Backend::parse(&t).is_some(),
         "rebuild-mode" => matches!(t.as_str(), "local" | "slurm"),
-        "mount-mode" => matches!(t.as_str(), "" | "auto" | "systemd" | "direct"),
+        "mount-mode" => matches!(t.as_str(), "auto" | "systemd" | "direct"),
         "mount-timeout" | "mount-retention" => t.parse::<u64>().is_ok(),
         _ => true,
     };
@@ -128,7 +135,15 @@ mod tests {
         assert!(validate("mount-mode", "direct").is_ok());
         assert!(validate("mount-timeout", "-1").is_err());
         assert!(validate("mount-retention", "14").is_ok());
-        assert!(validate("store", "").is_err());
+        for k in [
+            "store",
+            "backend",
+            "rebuild-mode",
+            "mount-mode",
+            "mount-timeout",
+        ] {
+            assert!(validate(k, " ").is_err(), "{k}");
+        }
         assert!(validate("slurm-args", "").is_ok());
     }
 }

@@ -608,7 +608,8 @@ fn check_replace_flags(
         && opts
             .base_image
             .as_deref()
-            .is_some_and(|b| stored_base_image(b) != meta.base_image)
+            // as typed too: cvenv <= 0.6.1 recorded relative paths as given
+            .is_some_and(|b| b != meta.base_image && stored_base_image(b) != meta.base_image)
     {
         differ.push("--base-image");
     }
