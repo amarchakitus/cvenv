@@ -995,12 +995,28 @@ mod tests {
 
     #[test]
     fn singularity_detection() {
-        assert!(crate::build::is_singularity(Path::new(
-            "/opt/bin/singularity"
-        )));
-        assert!(!crate::build::is_singularity(Path::new(
-            "/usr/bin/apptainer"
-        )));
+        use crate::build::is_singularity_with;
+        let ce = |_: &Path| Some("singularity-ce version 4.1.0".to_string());
+        let app = |_: &Path| Some("apptainer version 1.3.4".to_string());
+        // by its name if it can't say
+        assert!(is_singularity_with(
+            Path::new("/opt/bin/singularity"),
+            |_| None
+        ));
+        assert!(!is_singularity_with(Path::new("/usr/bin/apptainer"), ce));
+        // a wrapper (or hard link) named singularity: by what it says it is
+        assert!(is_singularity_with(Path::new("/opt/bin/singularity"), ce));
+        assert!(!is_singularity_with(Path::new("/opt/bin/singularity"), app));
+        // Apptainer's `singularity` link is Apptainer, without asking
+        let d = std::env::temp_dir().join(format!("cvenv-test-sing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("apptainer"), "").unwrap();
+        std::os::unix::fs::symlink("apptainer", d.join("singularity")).unwrap();
+        assert!(!is_singularity_with(&d.join("singularity"), |_| {
+            panic!("asked a link to apptainer for its version")
+        }));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

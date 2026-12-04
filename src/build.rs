@@ -15,7 +15,7 @@ use crate::util::{
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Instant;
@@ -336,10 +336,83 @@ fn scratch_env_with(
     Ok(())
 }
 
-/// `SINGULARITY_*` instead of `APPTAINER_*` variables for `app`?
+/// `SINGULARITY_*` instead of `APPTAINER_*` variables for `app`? A `singularity` may be
+/// Apptainer's (a link to `apptainer`, a hard link or a wrapper) or SingularityCE (maybe
+/// behind a site's wrapper): a link to `apptainer` is Apptainer; anything else named
+/// `singularity` says what it is in `--version` (asked once per binary: see
+/// `runtime_version`).
 pub fn is_singularity(app: &Path) -> bool {
-    app.file_name()
-        .is_some_and(|n| n.to_string_lossy().starts_with("singularity"))
+    is_singularity_with(app, runtime_version)
+}
+
+/// `is_singularity` with the caller's version lookup (tests).
+pub(crate) fn is_singularity_with(app: &Path, version: impl Fn(&Path) -> Option<String>) -> bool {
+    let name = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    };
+    let real = crate::util::realpath(app);
+    if name(&real).starts_with("apptainer") {
+        return false;
+    }
+    if !name(app).starts_with("singularity") && !name(&real).starts_with("singularity") {
+        return false;
+    }
+    // "apptainer version 1.3.4" vs "singularity-ce version 4.1.0"; unknown: by its name
+    version(app).is_none_or(|v| !v.contains("apptainer"))
+}
+
+/// `APP --version`, remembered in `<config dir>/runtimes.json` by the binary's path, size and
+/// modification time (shims run often: no probe each time), and asked with a time limit.
+fn runtime_version(app: &Path) -> Option<String> {
+    #[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+    struct Seen {
+        stamp: (u64, i64),
+        version: String,
+    }
+    use std::os::unix::fs::MetadataExt;
+    let real = crate::util::realpath(app);
+    let stamp = fs::metadata(&real).ok().map(|m| (m.size(), m.mtime()))?;
+    let key = app.display().to_string();
+    let file = config::config_dir().join("runtimes.json");
+    let mut seen: BTreeMap<String, Seen> = crate::util::read_json(&file).unwrap_or_default();
+    if let Some(s) = seen.get(&key).filter(|s| s.stamp == stamp) {
+        return Some(s.version.clone());
+    }
+    let mut child = Command::new(app)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let t0 = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if t0.elapsed() < std::time::Duration::from_secs(5) => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    let version = out.trim().to_string();
+    seen.insert(
+        key,
+        Seen {
+            stamp,
+            version: version.clone(),
+        },
+    );
+    let _ = crate::util::write_json(&file, &seen); // best effort
+    Some(version)
 }
 
 /// Hash of what the image's base layer depends on (base image + build-relevant settings).
