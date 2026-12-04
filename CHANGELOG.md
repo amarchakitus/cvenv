@@ -7,6 +7,43 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- SingularityCE builds failed (`%setup` used a variable SingularityCE doesn't set); CI now
+  tests SingularityCE too.
+- Apptainer builds cached base images in `$HOME/.apptainer/cache`; the cache is on node-local
+  scratch now, and only the runtime's own variable prefix is set.
+- `cvenv move PATH` and `cvenv unregister PATH --delete` left the registry inconsistent when
+  given a path instead of a name.
+- A symlinked `$HOME` or store made envs look "moved" and blocked `--incremental`.
+- Users who registered a shared env could rebuild, move or delete it, or rewrite its shims on
+  `activate`; only the owner can now. Files shown as owned by `nobody` (NFSv4) count as owned
+  if writable.
+- `cvenv share --private` skipped mounted squashfuse mount points, and the next rebuild
+  reopened them; new mount points are private unless shared.
+- `detached-environments` in `~/.pixi/config.toml` broke pixi tasks in Apptainer envs; a
+  project's own `.pixi/config.toml` setting it is refused at build time.
+- Rebuilds could break commands running at the same time (shims recreated, `image.json`
+  overwritten from a stale read).
+- `systemd-run --user` failed in Slurm jobs with a login node's `DBUS_SESSION_BUS_ADDRESS`.
+- `cvenv wrap` and `--base-image` with relative paths broke `cvenv rebuild` from elsewhere;
+  `wrap-install --replace` ignored conflicting flags; nested `--bin-dir` broke the stub.
+- After `cvenv move`, the shell hook could switch an active shared env to an own env of the
+  same name.
+- `cvenv init .` adopted a plain `pyproject.toml` (without `[tool.pixi]`); requirements
+  files with `--hash VALUE` or `-rFILE`, and `--python "~=3.12"`, were misread.
+- `cvenv run NAME` treated tasks of other pixi environments as tasks.
+- `cvenv run --help` (and exec, shell, list, task) needed an env; `cvenv help COMMAND` showed
+  the general help.
+- `cvenv config set` accepted values cvenv then misread; `self-update --version` accepted
+  non-versions.
+- `installation.sh` added backslashes to `slurm-args` on each run, and downloaded every
+  alternative of an OR-dependency of squashfuse.
+
+### Added
+
+- `cvenv info --json` has `building` and `job`; `cvenv info` shows a running or queued build.
+
 ## [0.6.1] - 2026-12-03
 
 ### Added

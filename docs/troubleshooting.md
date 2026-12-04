@@ -131,10 +131,12 @@ authors' tested range; test before long runs.
 
 ## `cvenv init` picked up the wrong manifest
 
-**Symptom:** after `cvenv init .`, the env uses an existing `pyproject.toml`, with its
-dependencies, instead of a new `pixi.toml`.
+**Symptom:** after `cvenv init .`, the env uses an existing manifest instead of a new
+`pixi.toml`.
 
-**Cause:** an existing `pyproject.toml` or `pixi.toml` in the directory is adopted as the manifest.
+**Cause:** an existing `pixi.toml`, or a `pyproject.toml` with a `[tool.pixi]` table, is adopted
+as the manifest. (A plain `pyproject.toml` without `[tool.pixi]` is not: cvenv creates
+`pixi.toml` next to it.)
 
 **Fix:** write a separate `pixi.toml` and register it explicitly:
 
@@ -142,6 +144,24 @@ dependencies, instead of a new `pixi.toml`.
 cvenv unregister NAME                     # forget the env; deletes nothing without --delete
 cvenv init NAME --manifest /path/to/project/pixi.toml
 ```
+
+## "is not in your registry" for an env you registered
+
+**Cause:** you registered it under another name through a link whose last component differs
+from the directory's (e.g. `cvenv register ~/envs/latest --name ml`, with `latest` a link to
+`v3`). Selected by path, cvenv can't match it to that entry, so `move` and `unregister
+--delete` by path refuse.
+
+**Fix:** select it by its registered name (`cvenv move ml DEST`, `--env ml`).
+
+## "belongs to another user; only its owner can rebuild it"
+
+**Cause:** only the owner of an env (of its `.cvenv/` directory) can rebuild, move, delete or
+share it, even if others can write to it: a build points the env's commands at the builder's
+own cvenv and, on squashfuse, mounts it under the builder's mount root, which would break it for
+everyone else.
+
+**Fix:** ask the owner, or make your own copy: `cvenv init NAME --manifest /path/to/pixi.toml`.
 
 ## Build fails or is killed
 

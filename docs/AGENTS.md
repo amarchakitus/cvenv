@@ -102,7 +102,8 @@ cvenv exec --env NAME CMD...                        # like run, never treats CMD
 #   srun python train.py
 ```
 
-For scripts, use `--json` instead of parsing tables: `cvenv info --env NAME --json` (field `path`
+For scripts, use `--json` instead of parsing tables: `cvenv info --env NAME --json` (`building` and
+`job` while a build runs; field `path`
 for shim use, `up_to_date`, `issues`), `cvenv envs --json` (one object per env; `status` is
 `ok`, `stale`, `moved`, `not-built`, `manifest-missing`, `building` or `queued`).
 
@@ -183,7 +184,8 @@ partition), `build-tmpdir` (node-local scratch for builds), `backend` (`auto`|`a
 | `no env selected` | pass `--env NAME` |
 | `unknown env 'X'` | `cvenv envs` for names; `cvenv init` to create; a shared env works by path: `--env /path` |
 | `needs a pixi env; 'X' is a wrap env` | wrapped envs have no manifest; change the source image (`cvenv wrap`) instead |
-| `only its owner can rebuild it` | shared env: ask its owner, or make your own copy (`cvenv init NAME --manifest /path/to/env/pixi.toml`) |
+| `only its owner can rebuild it` | only the env's owner can rebuild, move, delete or share it (even with write access); ask the owner, or make your own copy (`cvenv init NAME --manifest /path/to/env/pixi.toml`) |
+| `sets \`detached-environments\`` | the project's `.pixi/config.toml` would install outside the image; move the setting to `~/.pixi/config.toml` |
 | `incremental build not possible (...)` | informational; a full build runs instead |
 | `has not been built yet` | `cvenv rebuild --env NAME` |
 | build fails | read `<env>/.cvenv/build.log` (or `build-<jobid>.log`); usual causes: bad package name/version spec, solver conflict, no network on the build node |

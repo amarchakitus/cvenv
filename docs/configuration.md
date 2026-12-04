@@ -67,6 +67,11 @@ by your group or by everyone; with `--group`, new files inherit the group. The s
 `<env>/.cvenv/env.json` and re-applied after every rebuild. `cvenv share NAME --private` undoes
 it. A project directory outside the env stays readable; cvenv prints the command to close it.
 
+Only the env's owner can rebuild, move, delete or share it, even if others can write to it: a
+build points the env's commands at the builder's own cvenv and, on squashfuse, mounts it under
+the builder's mount root. Others can use it (`cvenv register PATH`, `--env PATH`, the shims) and
+plain `cvenv unregister` it.
+
 ## Updating cvenv
 
 `cvenv self-update` checks the downloaded binary against the release's SHA256 checksum. With
