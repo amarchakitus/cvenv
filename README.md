@@ -73,8 +73,8 @@ away from the project.
 | `cvenv rebuild` | Builds the image (`--slurm`, `--incremental`, `--update`, `--backend`) |
 | `cvenv run CMD…` | Runs a command or pixi task in the env |
 | `cvenv shell` | Starts an interactive shell in the env |
-| `cvenv envs` | Lists envs and their status |
-| `cvenv info`, `cvenv list [PATTERN]` | Shows env details, or installed packages |
+| `cvenv envs` | Lists envs and their status (`--json` for scripts) |
+| `cvenv info`, `cvenv list [PATTERN]` | Shows env details (`--json` for scripts), or installed packages |
 | `cvenv task …` | Manages pixi tasks |
 | `cvenv move NAME DEST` | Moves an env to another directory |
 | `cvenv share NAME`, `cvenv register PATH` | Shares an env with your group (kept across rebuilds; `--private` undoes it), or adds a shared one |
