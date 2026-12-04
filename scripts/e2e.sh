@@ -389,9 +389,12 @@ assert_missing "$T/work/bypath-moved"
 # built through a symlinked store, then selected by its real path: not "moved"
 ln -s "$STORE" "$T/store-link"
 CVENV_STORE="$T/store-link" cv init symenv python=3.12
+cv task add --env symenv answer "python -c 'print(6 * 7)'"
 cv rebuild --env symenv
 cv_out info --env "$STORE/symenv"
 assert_contains "$OUT" "up to date" "an env built through a symlinked store, selected by its real path"
+cv_out run --env symenv answer
+assert_eq "$OUT" 42 "pixi task of an env built through a symlinked store"
 if [ "$BACKEND" = apptainer ]; then
     cv_all rebuild --env symenv --incremental
     case "$OUT" in *"moved since"*) fail "--incremental refused a symlinked path as moved" ;; esac

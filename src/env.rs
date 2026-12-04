@@ -206,6 +206,10 @@ pub struct Meta {
     pub path_prepend: Vec<String>,
     /// wrap-install: the original tree was replaced by a stub (`--replace`)
     pub replaced: bool,
+    /// apptainer pixi envs: the manifest path the build used in the container (symlinks
+    /// resolved). Absent for images built by cvenv <= 0.6.1, which used `manifest` as is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container_manifest: Option<PathBuf>,
 }
 
 /// How `cvenv share` opened an env to others (re-applied after every build).
@@ -464,6 +468,28 @@ impl Env {
     pub fn shim_dir(&self) -> PathBuf {
         self.art().join("bin")
     }
+    /// The manifest's directory with symlinks resolved, as pixi records it (`PIXI_PROJECT_ROOT`,
+    /// the hash in detached env names). Builds bind and use this path: SingularityCE refuses
+    /// bind destinations that lead through a symlink.
+    pub fn real_manifest_dir(&self) -> PathBuf {
+        crate::util::canonical(&self.manifest_dir())
+    }
+
+    /// The manifest in `real_manifest_dir()`.
+    pub fn real_manifest(&self) -> PathBuf {
+        self.real_manifest_dir()
+            .join(self.manifest.file_name().unwrap_or_default())
+    }
+
+    /// The manifest path inside the container: what the image's build used (pixi finds its
+    /// env by it), unless the env has moved since; else the manifest as registered.
+    pub fn container_manifest(&self) -> PathBuf {
+        self.meta()
+            .and_then(|m| m.container_manifest)
+            .filter(|p| *p == self.real_manifest())
+            .unwrap_or_else(|| self.manifest.clone())
+    }
+
     pub fn manifest_dir(&self) -> PathBuf {
         self.manifest
             .parent()
