@@ -346,8 +346,9 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<()> {
             }
             (None, None) => {}
         }
-        if let Some(o) = &old {
-            keep_group(&tmp, o.gid());
+        // the old group: else its group bits would apply to our primary group
+        if old.as_ref().is_some_and(|o| !keep_group(&tmp, o.gid())) {
+            drop_group_bits(&tmp);
         }
         fs::rename(&tmp, path)
             .with_context(|| format!("renaming {} -> {}", tmp.display(), path.display()))?;
@@ -384,17 +385,24 @@ pub fn remove_stale_temps(dir: &Path) {
 }
 
 /// Best effort `chgrp gid p` (only works for groups the user belongs to).
-pub fn keep_group(p: &Path, gid: u32) {
+/// Whether `p` now has group `gid`.
+pub fn keep_group(p: &Path, gid: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
-    if fs::metadata(p).map(|m| m.gid() == gid).unwrap_or(true) {
-        return;
+    if fs::metadata(p).is_ok_and(|m| m.gid() == gid) {
+        return true;
     }
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
-    if let Ok(c) = CString::new(p.as_os_str().as_bytes()) {
-        unsafe {
-            libc::chown(c.as_ptr(), u32::MAX, gid);
-        }
+    CString::new(p.as_os_str().as_bytes())
+        .is_ok_and(|c| unsafe { libc::chown(c.as_ptr(), u32::MAX, gid) } == 0)
+}
+
+/// Remove the group bits of `p` (its group isn't the one they were meant for).
+pub fn drop_group_bits(p: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(m) = fs::metadata(p) {
+        let mode = m.permissions().mode() & 0o7777 & !0o070;
+        let _ = fs::set_permissions(p, fs::Permissions::from_mode(mode));
     }
 }
 
