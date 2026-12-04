@@ -179,8 +179,7 @@ change.
 | `conda run -n NAME CMD` | `cvenv run --env NAME CMD` |
 | `conda env remove -n NAME` | `cvenv unregister NAME --delete` |
 
-
-# Moving to another cluster
+## Moving to another cluster
 
 Move the manifest, not the image. The files `pixi.toml` and `pixi.lock` describe the env exactly, so a
 rebuild on the new cluster installs the same package versions. Images are cheap to rebuild and
@@ -192,7 +191,7 @@ specific to a cluster's setup.
 curl -fsSL https://raw.githubusercontent.com/amarchakitus/cvenv/main/installation.sh | bash
 ```
 
-The installer detects Apptainer or squashfuse and asks for the settings below. 
+The installer detects Apptainer or squashfuse and asks for the settings below.
 
 **For each project:**
 
@@ -206,7 +205,7 @@ cvenv rebuild                # or: cvenv rebuild --slurm --wait
 
 | Setting | Why it matters | How |
 |---|---|---|
-| Store location | Images take 100s of MB to GBs; use a filesystem with space that isn't purged. However, a purged image only requires a rebuild, so nothing is lost if an image happens to be purged. | `cvenv config set store /project/me/envs` |
+| Store location | Images take hundreds of MB to GBs; use a filesystem with space that isn't purged (a purged image only needs a rebuild) | `cvenv config set store /project/me/envs` |
 | Slurm account and partition | Differ between clusters | `cvenv config set slurm-args "-A acct -p part"` |
 | Build location | Build large envs on compute nodes rather than the login node | `cvenv config set rebuild-mode slurm` |
 | Build scratch | Builds need fast node-local disk; change it if `/tmp` is small or mounted `noexec` | `cvenv config set build-tmpdir /local/scratch` |
@@ -217,7 +216,7 @@ cvenv rebuild                # or: cvenv rebuild --slurm --wait
 `cvenv config` shows every setting and where its value comes from; see
 [configuration](configuration.md) for the full list.
 
-# Next steps
+## Next steps
 
 - [README](../README.md): all commands, sharing envs with your group, prebuilt containers
   (`cvenv wrap docker://…`).

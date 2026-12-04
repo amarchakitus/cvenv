@@ -53,7 +53,7 @@ isolate-user-site = true      # PYTHONNOUSERSITE=1
 | `CVENV_BINDS` | Extra bind mounts, comma-separated (apptainer) |
 | `CVENV_APPTAINER_ARGS` | Extra arguments for `apptainer` (shell words) |
 | `CVENV_BUILD_APPTAINER_ARGS` | Extra arguments for `apptainer build` (the `build-apptainer-args` setting) |
-| `CVENV_ALLOW_PIP` | Let `pip install` run in an env (normally refused; also stops cvenv from setting `PIP_USER=0`) |
+| `CVENV_ALLOW_PIP` | Let `pip install` run in an env (normally refused) |
 | `CVENV_NO_STALE_WARNING` | Don't warn about envs whose manifest changed since the build |
 | `CVENV_NO_PROMPT` | Don't prefix the shell prompt on `cvenv activate` |
 | `CVENV_DEBUG` | Print the container command or the squashfuse mount and exec |
@@ -63,16 +63,12 @@ isolate-user-site = true      # PYTHONNOUSERSITE=1
 ## Sharing
 
 `cvenv share NAME [--group GRP] [--world]` makes an env readable (and, for squashfuse, mountable)
-by your group or by everyone. With `--group`, the files get that group and directories get the
-setgid bit, so new files inherit it. The setting is recorded in `<env>/.cvenv/env.json` and
-re-applied after every rebuild, also under a strict `umask`. `cvenv share NAME --private` closes
-the env again (`chmod go-rwx` on its directory and mount points) and stops re-applying it. A
-project directory outside the env that an earlier `share` opened stays readable; cvenv prints the
-command to close it.
+by your group or by everyone; with `--group`, new files inherit the group. The setting is kept in
+`<env>/.cvenv/env.json` and re-applied after every rebuild. `cvenv share NAME --private` undoes
+it. A project directory outside the env stays readable; cvenv prints the command to close it.
 
 ## Updating cvenv
 
-`cvenv self-update` downloads the release binary and checks it against the release's SHA256
-checksum. `cvenv self-update --verify-attestation` also checks the release's signed build
-provenance with `gh attestation verify` before the new binary is run or installed. It needs the
-GitHub CLI, logged in (`gh auth login`), and a GitHub releases URL.
+`cvenv self-update` checks the downloaded binary against the release's SHA256 checksum. With
+`--verify-attestation` it also verifies the signed build provenance (`gh attestation verify`)
+before running or installing it; this needs the GitHub CLI, logged in (`gh auth login`).

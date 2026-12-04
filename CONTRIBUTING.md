@@ -39,6 +39,15 @@ shellcheck on `installation.sh` and `scripts/*.sh`. All checks must pass before 
 - Document user-facing changes in the README or `docs/`, and add an entry under
   `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md). Call out behavior changes explicitly.
 
+## Style
+
+- **Messages:** one line, lowercase, no trailing period, saying what went wrong. Put the fix in
+  a hint (`bail_hint!`, `util::hinted`, `warn_hint`), printed as a separate `cvenv: hint:` line.
+  Leave background explanations to `docs/`.
+- **Output for scripts:** listings go to stdout, status and warnings to stderr. Keep the field
+  names of `--json` output stable; add fields rather than renaming them.
+- **Changelog:** one line per change, describing the effect for users, not the implementation.
+
 ## Releases
 
 1. Open a pull request that bumps `version` in `Cargo.toml` and `Cargo.lock`, and moves the
