@@ -775,7 +775,8 @@ pub fn build_lock_held(env: &Env) -> bool {
     match fs::OpenOptions::new().append(true).open(&p) {
         Ok(f) => {
             use std::os::unix::io::AsRawFd;
-            let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            // shared: two probes don't conflict (a build's lock_file retries briefly)
+            let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
             if rc == 0 {
                 unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) };
                 false
