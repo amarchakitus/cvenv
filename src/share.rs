@@ -19,7 +19,9 @@ pub const STUB_MARKER: &str = ".cvenv-wrapped";
 /// the host; the shims lead to the cvenv binary), and their own permissions don't matter.
 pub fn tree_cmd(root: &Path, select: &[&str], cmd: &[&str]) -> Result<bool> {
     let mut c = Command::new("find");
-    c.arg(root)
+    // the real directory: a root that is a link (an env registered through one) would be
+    // skipped by `! -type l`, and its tree not entered
+    c.arg(crate::util::canonical(root))
         .args(["-xdev", "(", "-path", "*/.cvenv/mnt/*", "-prune", ")", "-o"])
         .args(["!", "-type", "l"])
         .args(select)
@@ -286,6 +288,14 @@ mod tests {
         assert_eq!(mode(&target), 0o700, "the link's target was changed");
         assert!(tree_cmd(&d, &[], &["chmod", "g+rX"]).unwrap());
         assert_eq!(mode(&d.join("file")), 0o640);
+        // a root that is a link (an env registered through one): its tree is changed
+        let real = d.join("real");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("f"), "z").unwrap();
+        fs::set_permissions(real.join("f"), fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&real, d.join("env-link")).unwrap();
+        assert!(tree_cmd(&d.join("env-link"), &[], &["chmod", "g+rX"]).unwrap());
+        assert_eq!(mode(&real.join("f")), 0o640, "a linked root was skipped");
         let _ = fs::remove_dir_all(&d);
     }
 }

@@ -344,6 +344,11 @@ pub(crate) fn cmd_share(sel: &str, world: bool, group: Option<&str>, private: bo
     };
     for t in targets.iter().chain(mount_points.iter()) {
         check(t);
+        // and along its real path (an env registered through a link)
+        let real = util::canonical(t);
+        if real != *t {
+            check(&real);
+        }
     }
     // the shims run this cvenv binary, so it must be reachable too
     let exe = config::exe_path();
