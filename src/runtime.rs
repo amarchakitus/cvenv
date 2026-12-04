@@ -223,23 +223,24 @@ fn apptainer_conf(app: &Path) -> Option<PathBuf> {
     .find(|c| c.is_file())
 }
 
-/// Where the host path `p` is inside the container if a bound directory (`binds`, in
-/// order) holds it: a symlink in a bound directory is visible in the container, and
-/// SingularityCE refuses a bind destination that leads through one, so the path is resolved
-/// below that directory. Otherwise `p` as is (the runtime creates it).
+/// Where the host path `p` is inside the container. If a bound directory (`binds`, each
+/// bound at its own path) holds it, the symlinks along it are visible in the container, and
+/// SingularityCE refuses a bind destination that leads through one: then the resolved path,
+/// below the bound directory holding it (else as is: the runtime creates it). Otherwise `p`
+/// as is: no symlink along it exists in the container.
 fn path_in_binds(p: &Path, binds: &[PathBuf]) -> PathBuf {
     let p = crate::util::absolute(p);
+    if !binds.iter().any(|b| is_under(&p, b)) {
+        return p;
+    }
     let real = crate::util::canonical(&p);
     binds
         .iter()
-        // only a bound directory `p` itself leads through: anything else (e.g. a link
-        // elsewhere that points into $HOME) doesn't exist in the container
-        .filter(|b| is_under(&p, b))
         .find_map(|b| {
             let rel = real.strip_prefix(crate::util::canonical(b)).ok()?;
             Some(b.join(rel))
         })
-        .unwrap_or(p)
+        .unwrap_or(real)
 }
 
 /// Directories apptainer already binds on this machine.
@@ -392,6 +393,15 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
             None => src.to_string_lossy().to_string(),
         });
     }
+    // directories bound at their own path, for path_in_binds
+    let mut bound = covered.clone();
+    for b in &binds {
+        let mut it = b.splitn(3, ':');
+        let (src, dst) = (it.next().unwrap_or_default(), it.next());
+        if dst.is_none_or(|d| d == src) {
+            bound.push(PathBuf::from(src));
+        }
+    }
     // host-valid paths / wrapped installation mounts
     let mut prepend: Vec<String> = vec![];
     let mut cmd_path: Option<String> = None;
@@ -400,7 +410,7 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
     let tree = meta
         .install_path
         .as_ref()
-        .map(|ip| path_in_binds(ip, &covered));
+        .map(|ip| path_in_binds(ip, &bound));
     let first = args.first().filter(|a| !a.contains('/')).cloned();
     if env.kind == Kind::WrapInstall {
         if let (Some(orig), Some(ip)) = (&meta.install_path, &tree) {
@@ -435,7 +445,7 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
         if enabled && layer.is_dir() && !meta.exec_paths.is_empty() {
-            let shims = path_in_binds(&env.shim_dir(), &covered);
+            let shims = path_in_binds(&env.shim_dir(), &bound);
             binds.push(format!("{}:{}", layer.display(), shims.display()));
             prepend.push(shims.display().to_string());
             cmd_path = first
@@ -1009,6 +1019,13 @@ mod tests {
         // leads into a bound directory only through a link outside it: unchanged (the link
         // isn't in the container)
         assert_eq!(path_in_binds(&via_link, &[t.join("store")]), via_link);
+        // a link in a bound directory to a target outside it: the target, below another
+        // bound directory holding it, else as is
+        fs::create_dir_all(t.join("a")).unwrap();
+        std::os::unix::fs::symlink(t.join("store"), t.join("a/l")).unwrap();
+        let out = t.join("a/l/env/.cvenv/bin");
+        assert_eq!(path_in_binds(&out, &[t.join("a"), t.join("store")]), real);
+        assert_eq!(path_in_binds(&out, &[t.join("a")]), real);
         let _ = fs::remove_dir_all(&t);
     }
 }
