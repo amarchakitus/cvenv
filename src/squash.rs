@@ -1439,9 +1439,9 @@ pub fn build(
     // mount point (as sharing sets it). Everything else stays 0700.
     if let Some(spec) = env.share() {
         // and the image: mksquashfs wrote it under the umask
-        if !crate::share::open_mount_point(&mnt, &spec, false)
-            || !crate::share::open_file(&image, &spec)
-        {
+        let mount_point_ok = crate::share::open_mount_point(&mnt, &spec, false);
+        let image_ok = crate::share::open_file(&image, &spec);
+        if !mount_point_ok || !image_ok {
             warn(&format!(
                 "could not open the new image or its mount point {} to the users the env is \
                  shared with",
