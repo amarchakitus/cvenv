@@ -1522,7 +1522,13 @@ pub fn build(
             // would open it to our primary group instead
             let group_ok = |f: &Path| ls.gid.is_none_or(|g| crate::util::keep_group(f, g));
             let mode = 0o700 | (ls.mode & 0o077);
-            let without_group = |ok: bool| if ok { mode } else { mode & !0o070 };
+            let without_group = |ok: bool| {
+                if ok {
+                    mode
+                } else {
+                    crate::util::group_as_other(mode)
+                }
+            };
             let mnt_mode = without_group(group_ok(&mnt));
             let _ = fs::set_permissions(&mnt, fs::Permissions::from_mode(mnt_mode));
             // the image readable for the same users (`share::reapply` doesn't run: no record)
