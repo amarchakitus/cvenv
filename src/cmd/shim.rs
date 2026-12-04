@@ -139,6 +139,9 @@ const PIP_VALUE_OPTS: &[&str] = &[
     "--use-deprecated",
     "--python",
     "--group",
+    "--log-file",
+    "--local-log",
+    "--resume-retries",
 ];
 
 /// The package arguments of `pip install ARGS` (not option values: -r FILE, -i URL,
@@ -177,6 +180,8 @@ mod tests {
         let v = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
         let a = v("--no-binary :all: -i https://x/simple numpy --only-binary=:none: scipy>=1");
         assert_eq!(pip_install_packages(&a), (vec!["numpy", "scipy>=1"], false));
+        let a = v("--log-file /l --resume-retries 3 rich");
+        assert_eq!(pip_install_packages(&a), (vec!["rich"], false));
         let a = v("-r req.txt --target /t six");
         assert_eq!(pip_install_packages(&a), (vec!["six"], true));
     }
