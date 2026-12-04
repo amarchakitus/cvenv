@@ -748,6 +748,9 @@ pub fn registered_at<'a>(reg: &'a Registry, dir: &Path) -> Option<(&'a String, &
         })
 }
 
+/// The pixi manifest `p` (a file, used as given) or in directory `p`. In a directory, a
+/// `pyproject.toml` only counts if it configures pixi (`[tool.pixi]`): a plain PEP 621 /
+/// Poetry / uv project gets its own pixi.toml next to it.
 pub fn find_manifest(p: &Path) -> Option<PathBuf> {
     let p = absolute(p);
     if p.is_file() {
@@ -756,7 +759,19 @@ pub fn find_manifest(p: &Path) -> Option<PathBuf> {
     MANIFEST_NAMES
         .iter()
         .map(|n| p.join(n))
-        .find(|c| c.is_file())
+        .find(|c| c.is_file() && (!is_pyproject_path(c) || pyproject_has_pixi(c)))
+}
+
+fn is_pyproject_path(p: &Path) -> bool {
+    p.file_name().is_some_and(|n| n == "pyproject.toml")
+}
+
+/// Whether the pyproject.toml at `p` has a `[tool.pixi]` table.
+pub fn pyproject_has_pixi(p: &Path) -> bool {
+    fs::read_to_string(p)
+        .ok()
+        .and_then(|s| toml::from_str::<toml::Table>(&s).ok())
+        .is_some_and(|t| t.get("tool").and_then(|t| t.get("pixi")).is_some())
 }
 
 // ---------------------------------------------------------------------------
@@ -1200,6 +1215,26 @@ mod tests {
         // a new build drops the cache
         env.save_meta(&meta).unwrap();
         assert!(!env.art().join(STAT_CACHE).exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn plain_pyproject_is_not_a_manifest() {
+        let d = std::env::temp_dir().join(format!("cvenv-test-pyproj-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let py = d.join("pyproject.toml");
+        fs::write(&py, "[project]\nname = \"demo\"\n").unwrap();
+        assert_eq!(find_manifest(&d), None); // a plain PEP 621 project
+        assert_eq!(find_manifest(&py), Some(py.clone())); // explicit: used as given
+        fs::write(
+            &py,
+            "[project]\nname = \"demo\"\n[tool.pixi.workspace]\nchannels = []\n",
+        )
+        .unwrap();
+        assert_eq!(find_manifest(&d), Some(py.clone()));
+        fs::write(d.join("pixi.toml"), "").unwrap();
+        assert_eq!(find_manifest(&d), Some(d.join("pixi.toml"))); // pixi.toml first
         let _ = fs::remove_dir_all(&d);
     }
 
