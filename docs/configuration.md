@@ -3,7 +3,9 @@
 ## Settings
 
 Show all settings and where each value comes from with `cvenv config`. Change them with
-`cvenv config set KEY VALUE` (stored in `~/.config/cvenv/config.json`).
+`cvenv config set KEY VALUE` (stored in `~/.config/cvenv/config.json`). The same directory
+holds `registry.json` (your envs) and `runtimes.json`, where cvenv remembers whether a
+`singularity` binary is Apptainer or SingularityCE; it is safe to delete.
 
 | Key | Meaning |
 |---|---|
