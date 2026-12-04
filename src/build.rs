@@ -122,13 +122,17 @@ fn make_deffile(
         String::new(),
         "%setup".into(),
         "    set -e".into(),
-        format!("    mkdir -p \"${{APPTAINER_ROOTFS}}\"{}", qp(&proj)),
+        // Apptainer sets APPTAINER_ROOTFS, SingularityCE only SINGULARITY_ROOTFS; an empty
+        // value would make every path below point into the host's /
+        "    R=\"${APPTAINER_ROOTFS:-${SINGULARITY_ROOTFS:-}}\"".into(),
+        "    [ -n \"$R\" ] || { echo 'cvenv: rootfs variable is not set' >&2; exit 1; }".into(),
+        format!("    mkdir -p \"$R\"{}", qp(&proj)),
         format!(
-            "    mkdir -p \"${{APPTAINER_ROOTFS}}/cvenv-build/cache\" \"${{APPTAINER_ROOTFS}}/cvenv-build/out\" \"${{APPTAINER_ROOTFS}}{}/bin\"",
+            "    mkdir -p \"$R/cvenv-build/cache\" \"$R/cvenv-build/out\" \"$R{}/bin\"",
             IMG_ROOT
         ),
-        format!("    cp {} \"${{APPTAINER_ROOTFS}}{}\"", qp(pixi_host), IMG_PIXI),
-        format!("    chmod 755 \"${{APPTAINER_ROOTFS}}{}\"", IMG_PIXI),
+        format!("    cp {} \"$R{}\"", qp(pixi_host), IMG_PIXI),
+        format!("    chmod 755 \"$R{}\"", IMG_PIXI),
         String::new(),
         "%post".into(),
         "    set -eu".into(),
@@ -248,6 +252,43 @@ pub fn build_apptainer_args(env: &Env) -> Vec<String> {
         .unwrap_or_default();
     v.extend(env.cfg_str_list("build-apptainer-args"));
     v
+}
+
+/// Scratch and cache locations for `app` (apptainer or singularity): its TMPDIR and the
+/// image cache go to node-local scratch, never to `$HOME/.apptainer/cache` on the quota'd
+/// filesystem. Only the variables of `app`'s own prefix are set (the other prefix is removed:
+/// Apptainer warns when both are set); an existing CACHEDIR of either prefix is kept.
+pub fn apply_apptainer_scratch_env(
+    cmd: &mut Command,
+    app: &Path,
+    work: &Path,
+    tmp_root: &Path,
+) -> Result<()> {
+    let (on, off) = if is_singularity(app) {
+        ("SINGULARITY_", "APPTAINER_")
+    } else {
+        ("APPTAINER_", "SINGULARITY_")
+    };
+    let set = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+    };
+    let cache = match set(&format!("{}CACHEDIR", on)).or_else(|| set(&format!("{}CACHEDIR", off))) {
+        Some(c) => c,
+        None => {
+            let c = tmp_root.join("apptainer-cache");
+            fs::create_dir_all(&c).with_context(|| format!("creating {}", c.display()))?;
+            c
+        }
+    };
+    cmd.env_remove(format!("{}TMPDIR", off))
+        .env_remove(format!("{}CACHEDIR", off))
+        .env(format!("{}TMPDIR", on), work)
+        .env(format!("{}CACHEDIR", on), cache)
+        .env("TMPDIR", work);
+    Ok(())
 }
 
 /// `SINGULARITY_*` instead of `APPTAINER_*` variables for `app`?
@@ -443,14 +484,10 @@ pub fn build_env(
     )?;
 
     let mut cmd = Command::new(&app);
-    cmd.args(&args)
-        .current_dir(&work)
-        // Apptainer unpacks the base image and runs the build in APPTAINER_TMPDIR:
-        // keep those (many) files on node-local disk, never on the quota'd filesystem.
-        .env("APPTAINER_TMPDIR", &work)
-        .env("SINGULARITY_TMPDIR", &work)
-        .env("TMPDIR", &work)
-        .env(bind_var, &bind_path);
+    cmd.args(&args).current_dir(&work).env(bind_var, &bind_path);
+    // Apptainer unpacks the base image and runs the build in its TMPDIR: keep those (many)
+    // files, and the image cache, on node-local disk, never on the quota'd filesystem
+    apply_apptainer_scratch_env(&mut cmd, &app, &work, &tmp_root)?;
     for k in HOST_ENV_DROP {
         cmd.env_remove(k);
     }
@@ -805,9 +842,44 @@ mod tests {
         assert!(def.contains("printf '%s\\n' \"$CONDA_PREFIX\""));
         // PATH is extended at runtime, never replaced by the build-time value
         assert!(def.contains("export PATH=%s:\"$PATH:/opt/cvenv/bin\""));
+        // SingularityCE only sets SINGULARITY_ROOTFS
+        assert!(def.contains("${APPTAINER_ROOTFS:-${SINGULARITY_ROOTFS:-}}"));
+        assert!(!def.contains("\"${APPTAINER_ROOTFS}"));
         // the heredoc terminator is at column 0
         assert!(def.lines().any(|l| l == "CVENV_CAPTURE_EOF"));
         let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn scratch_env_uses_one_prefix() {
+        let tmp = std::env::temp_dir().join(format!("cvenv-test-scratch-{}", std::process::id()));
+        let work = tmp.join("work");
+        std::env::remove_var("APPTAINER_CACHEDIR");
+        std::env::remove_var("SINGULARITY_CACHEDIR");
+        let envs = |app: &str| -> BTreeMap<String, Option<String>> {
+            let mut c = Command::new("true");
+            apply_apptainer_scratch_env(&mut c, Path::new(app), &work, &tmp).unwrap();
+            c.get_envs()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().to_string(),
+                        v.map(|v| v.to_string_lossy().to_string()),
+                    )
+                })
+                .collect()
+        };
+        let cache = tmp.join("apptainer-cache").display().to_string();
+        let a = envs("/usr/bin/apptainer");
+        assert_eq!(a["APPTAINER_CACHEDIR"].as_deref(), Some(cache.as_str()));
+        assert_eq!(
+            a["APPTAINER_TMPDIR"].as_deref(),
+            Some(work.to_str().unwrap())
+        );
+        assert_eq!(a["SINGULARITY_TMPDIR"], None); // removed
+        let s = envs("/opt/bin/singularity");
+        assert_eq!(s["SINGULARITY_CACHEDIR"].as_deref(), Some(cache.as_str()));
+        assert_eq!(s["APPTAINER_CACHEDIR"], None);
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
