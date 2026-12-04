@@ -396,6 +396,10 @@ if [ "$BACKEND" = apptainer ]; then
     cv_all rebuild --env symenv --incremental
     case "$OUT" in *"moved since"*) fail "--incremental refused a symlinked path as moved" ;; esac
 fi
+# moved by its real path: the registered manifest (under the symlinked path) moves along
+cv move "$STORE/symenv" "$T/work/symenv-moved"
+cv_out info --env symenv
+assert_contains "$OUT" "$T/work/symenv-moved/pixi.toml" "manifest of an env moved by its real path"
 cv unregister symenv --delete --yes
 rm "$T/store-link"
 

@@ -308,8 +308,13 @@ impl Env {
         } else {
             registered_at(&reg, &rec.path).map(|(n, _)| n.clone())
         };
-        let mut e = Env::new(name.as_deref().unwrap_or(&ef.name), &rec);
-        e.unregistered = name.is_none();
+        // registered: the registry's record, as for a lookup by name (its paths as stored,
+        // which may go through symlinks)
+        if let Some(r) = name.as_ref().and_then(|n| reg.envs.get(n)) {
+            return Ok(Env::new(name.as_deref().unwrap(), r));
+        }
+        let mut e = Env::new(&ef.name, &rec);
+        e.unregistered = true;
         Ok(e)
     }
 
