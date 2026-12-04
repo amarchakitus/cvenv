@@ -607,8 +607,13 @@ pub fn write_activate_script(env: &Env) -> Result<()> {
         exe = qp(&exe_path()),
         qname = qp(&env.path)
     );
-    // no fixed mode: a private env's script stays private, a shared one keeps its mode
-    write_atomic(&p, body.as_bytes(), None)
+    // keep the mode (a private env's script stays private, a shared one readable), but never
+    // writable by others: it runs in the owner's shell
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::metadata(&p)
+        .map(|m| m.permissions().mode() & 0o755)
+        .unwrap_or(0o644);
+    write_atomic(&p, body.as_bytes(), Some(mode))
 }
 
 /// Point `dir/name` at `target`, atomically (temp link + rename) and only if it differs: a
