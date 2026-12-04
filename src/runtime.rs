@@ -223,11 +223,12 @@ fn apptainer_conf(app: &Path) -> Option<PathBuf> {
     .find(|c| c.is_file())
 }
 
-/// Where the host path `p` is inside the container. If a bound directory (`binds`, each
-/// bound at its own path) holds it, the symlinks along it are visible in the container, and
-/// SingularityCE refuses a bind destination that leads through one: then the resolved path,
-/// below the bound directory holding it (else as is: the runtime creates it). Otherwise `p`
-/// as is: no symlink along it exists in the container.
+/// Where the host path `p` is inside the container. A symlink is visible there only below a
+/// bound directory (`binds`, each bound at its own path; a bound directory that is itself a
+/// link, like `$HOME` -> `/gpfs/home/u`, is mounted as a directory), and SingularityCE
+/// refuses a bind destination that leads through one. So `p` stays as is unless it leads
+/// through such a link: then its resolved path, as is if that is bound, else below the bound
+/// directory holding it (or as is: the runtime creates it).
 fn path_in_binds(p: &Path, binds: &[PathBuf]) -> PathBuf {
     let p = crate::util::absolute(p);
     // host `/` is never bound over the container's `/`
@@ -236,26 +237,30 @@ fn path_in_binds(p: &Path, binds: &[PathBuf]) -> PathBuf {
         .map(|b| crate::util::absolute(b))
         .filter(|b| b != Path::new("/"))
         .collect();
-    if !binds.iter().any(|b| is_under(&p, b)) {
+    // the outermost bound directory holding `p` (the shortest: they are all prefixes of it)
+    let Some(outer) = binds
+        .iter()
+        .filter(|b| is_under(&p, b))
+        .min_by_key(|b| b.components().count())
+    else {
+        return p;
+    };
+    // a link strictly below it?
+    let mut cur = outer.clone();
+    let linked = p.strip_prefix(outer).is_ok_and(|rel| {
+        rel.components().any(|c| {
+            cur.push(c);
+            fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink())
+        })
+    });
+    if !linked {
         return p;
     }
     let real = crate::util::canonical(&p);
-    // no link along it: nothing to resolve (and nothing to map onto a linked bind like $HOME)
-    if p == real {
-        return p;
-    }
-    // the outermost bound directories: a nested one (e.g. $HOME in a bound /home) may itself
-    // be a link the outer bind exposes
-    let outer: Vec<&PathBuf> = binds
-        .iter()
-        .filter(|b| !binds.iter().any(|o| o != *b && is_under(b, o)))
-        .collect();
-    // the real path itself is bound: use it as is
-    if outer.iter().any(|b| is_under(&real, b)) {
+    if binds.iter().any(|b| is_under(&real, b)) {
         return real;
     }
-    // else through a bound directory that is itself a link (e.g. $HOME -> /gpfs/home/u)
-    outer
+    binds
         .iter()
         .find_map(|b| {
             let rel = real.strip_prefix(crate::util::canonical(b)).ok()?;
@@ -469,6 +474,16 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
         if enabled && layer.is_dir() && !meta.exec_paths.is_empty() {
             let shims = path_in_binds(&env.shim_dir(), &bound);
             binds.push(format!("{}:{}", layer.display(), shims.display()));
+            // the shims' real path, if visible in the container too (e.g. /gpfs/home/u/...
+            // under a bound /gpfs, for $HOME -> /gpfs/home/u): never the host shims there
+            let real = crate::util::canonical(&env.shim_dir());
+            if real != shims
+                && bound
+                    .iter()
+                    .any(|b| b != Path::new("/") && is_under(&real, b))
+            {
+                binds.push(format!("{}:{}", layer.display(), real.display()));
+            }
             prepend.push(shims.display().to_string());
             cmd_path = first
                 .as_ref()
@@ -1056,6 +1071,12 @@ mod tests {
             real
         );
         assert_eq!(path_in_binds(&real, &[t.join("link")]), real);
+        // a bound directory that is itself a link ($HOME -> /gpfs/home/u), its target bound
+        // too: the path as given (the user's), not the target
+        assert_eq!(
+            path_in_binds(&via_link, &[t.join("link"), t.join("store")]),
+            via_link
+        );
         // `/` (a working directory of `/`) binds nothing
         assert_eq!(path_in_binds(&via_link, &[PathBuf::from("/")]), via_link);
         assert_eq!(
