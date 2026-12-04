@@ -551,19 +551,33 @@ if [ "$BACKEND" = squashfuse ]; then
     assert_eq "$(mode_of "$(mount_point_of My-Project)")" 700 "mode of a private env's new mount point"
 
     step "legacy sharing (shared by cvenv <= 0.5.x: no record in env.json)"
-    cv share My-Project --group "$(id -gn)"
-    python3 - "$SP_ENV/.cvenv/env.json" <<'PY'
+    # what an older cvenv left: no "share" key, and the cvenv version in image.json
+    as_built_by() {
+        python3 - "$SP_ENV/.cvenv" "$1" <<'PY'
 import json, sys
-p = sys.argv[1]
-d = json.load(open(p))
-d.pop("share", None)
-json.dump(d, open(p, "w"), indent=2)
+d, version = sys.argv[1], sys.argv[2]
+for name, edit in (("env.json", lambda j: j.pop("share", None)),
+                   ("image.json", lambda j: j.update(cvenv_version=version))):
+    p = f"{d}/{name}"
+    j = json.load(open(p))
+    edit(j)
+    json.dump(j, open(p, "w"), indent=2)
 PY
+    }
+    cv share My-Project --group "$(id -gn)"
+    as_built_by 0.5.4
     (umask 077 && cv rebuild --env My-Project)
     assert_group_bits "$(mount_point_of My-Project)" r w x
     if grep -q '"share"' "$SP_ENV/.cvenv/env.json"; then
         fail "a rebuild recorded sharing that cvenv share never recorded"
     fi
+    grep -q '"legacy_share": true' "$SP_ENV/.cvenv/env.json" ||
+        fail "a rebuild of a legacy shared env did not mark it, so the next one would close it"
+    # made private by cvenv 0.6.1 (no record either): stays private
+    cv share My-Project --private
+    as_built_by 0.6.1
+    (umask 002 && cv rebuild --env My-Project)
+    assert_eq "$(mode_of "$(mount_point_of My-Project)")" 700 "mount point of an env made private by 0.6.1"
 fi
 cd "$T/work"
 cv unregister My-Project --delete --yes

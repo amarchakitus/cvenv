@@ -1065,6 +1065,16 @@ fn mksquashfs_has_quiet(mk: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether `version` (image.json `cvenv_version`) is older than 0.6.0, which started recording
+/// sharing. Unknown or missing counts as older.
+fn built_before_0_6(version: &str) -> bool {
+    let mut it = version.split('.').map(|p| p.parse::<u64>().ok());
+    match (it.next().flatten(), it.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) < (0, 6),
+        _ => true,
+    }
+}
+
 /// pixi must record the mount point, not the scratch directory behind the build symlink.
 fn check_no_stage_leak(prefix: &Path, stage: &Path) -> Result<()> {
     let needle = stage.display().to_string();
@@ -1413,11 +1423,11 @@ pub fn build(
     let previous = env
         .meta()
         .filter(|m| m.backend == Backend::Squashfuse && m.kind == Kind::Pixi);
-    // Envs shared by cvenv <= 0.5.x have no sharing record: keep their old mount point's
-    // group/other bits (as before) and record nothing - mode bits can't tell a shared env from
-    // one created under umask 0002. Shared envs: open the new mount point before the switch
-    // below, so others never meet a 0700 one (`share::reapply` then does the rest); private
-    // envs keep it 0700.
+    // Shared envs: open the new mount point before the switch below, so others never meet a
+    // 0700 one (`share::reapply` then does the rest). Envs shared by cvenv <= 0.5.x have no
+    // record: keep their old mount point's group/other bits, as before (mode bits alone can't
+    // tell a shared env from one created under umask 0002, so only for images built by
+    // <= 0.5.x, or marked as such by an earlier rebuild). Everything else stays 0700.
     if let Some(spec) = env.share() {
         if !crate::share::open_mount_point(&mnt, &spec, false) {
             warn(&format!(
@@ -1425,12 +1435,20 @@ pub fn build(
                 mnt.display()
             ));
         }
-    } else if env.share_record().is_none() {
+    } else if env.share_record().is_none()
+        && (env.legacy_share()
+            || previous
+                .as_ref()
+                .is_some_and(|m| built_before_0_6(&m.cvenv_version)))
+    {
         if let Some(old) = previous.as_ref().and_then(|m| m.mount_dir.clone()) {
             use std::os::unix::fs::PermissionsExt;
             if let Ok(md) = fs::metadata(&old) {
                 let extra = md.permissions().mode() & 0o077;
                 let _ = fs::set_permissions(&mnt, fs::Permissions::from_mode(0o700 | extra));
+                if extra != 0 {
+                    let _ = env.set_legacy_share();
+                }
             }
         }
     }
@@ -1585,6 +1603,15 @@ pub fn remove_artifacts(env: &Env, current: Option<&Meta>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sharing_was_recorded_from_0_6() {
+        assert!(built_before_0_6("0.5.4"));
+        assert!(built_before_0_6(""));
+        assert!(!built_before_0_6("0.6.0"));
+        assert!(!built_before_0_6("0.6.2"));
+        assert!(!built_before_0_6("1.0.0"));
+    }
 
     #[test]
     fn mount_table_parsing() {

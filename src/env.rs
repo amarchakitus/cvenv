@@ -234,14 +234,19 @@ pub struct EnvFile {
     /// permanent id (survives `cvenv move`); names the env's squashfuse mount directory
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// Sharing, in three states: absent (never recorded: envs shared by cvenv <= 0.5.x),
-    /// `null` (`cvenv share --private`), or the spec `cvenv share` applied.
+    /// Sharing, in three states: absent (not recorded: never shared, or made private or
+    /// shared by cvenv <= 0.6.1), `null` (`cvenv share --private`), or the spec `cvenv share`
+    /// applied.
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
     pub share: Option<Option<ShareSpec>>,
+    /// Shared by cvenv <= 0.5.x (which recorded nothing): rebuilds keep the old mount point's
+    /// group/other bits. Set by the first rebuild that finds them; cleared by `cvenv share`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_share: bool,
 }
 
 /// For `Option<Option<T>>` fields: a present `null` is `Some(None)`, an absent key `None`.
@@ -356,11 +361,12 @@ impl Env {
             pixi_env: self.pixi_env.clone(),
             id: self.env_id(),
             share: self.share_record(),
+            legacy_share: self.legacy_share(),
         };
         write_json(&self.art().join(ENV_FILE), &ef)
     }
 
-    /// The sharing recorded in env.json: None if never recorded (cvenv <= 0.5.x),
+    /// The sharing recorded in env.json: None if not recorded (see `EnvFile::share`),
     /// Some(None) if made private, Some(Some(spec)) if shared.
     pub fn share_record(&self) -> Option<Option<ShareSpec>> {
         read_json::<EnvFile>(&self.art().join(ENV_FILE)).and_then(|f| f.share)
@@ -383,7 +389,22 @@ impl Env {
             }
         };
         ef.share = Some(share);
+        ef.legacy_share = false;
         write_json(&path, &ef)
+    }
+
+    /// See `EnvFile::legacy_share`.
+    pub fn legacy_share(&self) -> bool {
+        read_json::<EnvFile>(&self.art().join(ENV_FILE)).is_some_and(|f| f.legacy_share)
+    }
+
+    pub fn set_legacy_share(&self) -> Result<()> {
+        let path = self.art().join(ENV_FILE);
+        if let Some(mut ef) = read_json::<EnvFile>(&path) {
+            ef.legacy_share = true;
+            write_json(&path, &ef)?;
+        }
+        Ok(())
     }
 
     /// The env's permanent id, if it has one (see `ensure_env_id`).
@@ -418,6 +439,7 @@ impl Env {
             pixi_env: self.pixi_env.clone(),
             id: Some(id.clone()),
             share: self.share_record(),
+            legacy_share: self.legacy_share(),
         };
         write_json(&self.art().join(ENV_FILE), &ef)?;
         Ok(id)
@@ -1210,6 +1232,7 @@ mod tests {
             pixi_env: "default".into(),
             id: None,
             share,
+            legacy_share: false,
         };
         assert!(!serde_json::to_string(&ef(None)).unwrap().contains("share"));
         assert!(serde_json::to_string(&ef(Some(None)))
