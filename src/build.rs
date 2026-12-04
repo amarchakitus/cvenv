@@ -6,7 +6,7 @@ use crate::env::{
 };
 use crate::runtime::{
     find_apptainer, find_pixi, pixi_version, select_backend, write_layer, write_shims,
-    HOST_ENV_DROP, IMG_ENVS, IMG_PIXI, IMG_ROOT,
+    HOST_ENV_DROP, IMG_ENVS, IMG_PIXI, IMG_PIXI_HOME, IMG_ROOT,
 };
 use crate::util::{
     expand, human_size, info, lock_file, now_iso, q, qp, remove_tree, sha256_bytes,
@@ -76,6 +76,7 @@ done
     for v in $(compgen -e | LC_ALL=C sort); do
         case "$v" in
             PATH|PWD|OLDPWD|SHLVL|_|HOME|PS1|CONDA_OVERRIDE_CUDA|_CVENV_*) continue ;;
+            PIXI_HOME|PIXI_CONFIG_FILE|PIXI_NO_CONFIG) continue ;;
         esac
         printf 'export %s=%s\n' "$v" "$(_cvenv_sq "${!v}")"
     done
@@ -155,6 +156,15 @@ fn make_deffile(
             "    printf 'detached-environments = \"{}\"\\n' > /etc/pixi/config.toml",
             IMG_ENVS
         ),
+        // the image's own pixi home and config: a user's ~/.pixi or ~/.config/pixi config
+        // (bound in at run time) must not move pixi's envs out of /opt/cvenv/envs
+        format!("    mkdir -p {}", IMG_PIXI_HOME),
+        format!("    cp /etc/pixi/config.toml {}/config.toml", IMG_PIXI_HOME),
+        format!(
+            "    export PIXI_HOME={} PIXI_CONFIG_FILE=/etc/pixi/config.toml",
+            IMG_PIXI_HOME
+        ),
+        "    unset PIXI_NO_CONFIG".to_string(),
         format!("    PIXI={}", IMG_PIXI),
         format!("    M={}", qp(&env.manifest)),
         format!("    E={}", q(&env.pixi_env)),
@@ -364,6 +374,27 @@ pub fn run_logged(cmd: &mut Command, log: &mut fs::File) -> Result<ExitStatus> {
     Ok(child.wait()?)
 }
 
+/// A workspace's own `.pixi/config.toml` outranks every config cvenv can set: if it sets
+/// `detached-environments`, pixi would install the env outside the image (or mount point).
+pub fn check_workspace_pixi_config(env: &Env) -> Result<()> {
+    let p = env.manifest_dir().join(".pixi").join("config.toml");
+    let Ok(text) = fs::read_to_string(&p) else {
+        return Ok(());
+    };
+    let sets_it = toml::from_str::<toml::Table>(&text)
+        .map(|t| t.contains_key("detached-environments"))
+        .unwrap_or(false);
+    if sets_it {
+        crate::bail_hint!(
+            "remove `detached-environments` from it, or move the setting to ~/.pixi/config.toml \
+             (which keeps your own pixi envs where you want them; cvenv ignores it inside builds)",
+            "{} sets `detached-environments`, which would make pixi install the env outside cvenv's image",
+            p.display()
+        );
+    }
+    Ok(())
+}
+
 /// Only the owner rebuilds an env: a build points its shims at the builder's cvenv binary
 /// and (squashfuse) mounts it under the builder's mount root.
 fn require_owner(env: &Env) -> Result<()> {
@@ -407,6 +438,7 @@ pub fn build_env(
     if !env.manifest.is_file() {
         bail!("manifest not found: {}", env.manifest.display());
     }
+    check_workspace_pixi_config(env)?;
     env.ensure_art()?;
     let _lock = lock_file(
         &env.art().join(".build.lock"),
@@ -890,6 +922,35 @@ mod tests {
         assert_eq!(s["SINGULARITY_CACHEDIR"].as_deref(), Some(cache.as_str()));
         assert_eq!(s["APPTAINER_CACHEDIR"], None);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn workspace_detached_environments_is_refused() {
+        let d = std::env::temp_dir().join(format!("cvenv-test-wscfg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join(".pixi")).unwrap();
+        fs::write(d.join("pixi.toml"), "[workspace]\nname = \"p\"\n").unwrap();
+        let env = Env::new(
+            "p",
+            &crate::env::Record {
+                path: d.clone(),
+                manifest: d.join("pixi.toml"),
+                kind: Kind::Pixi,
+                pixi_env: "default".into(),
+                created: None,
+            },
+        );
+        assert!(check_workspace_pixi_config(&env).is_ok()); // no config
+        fs::write(d.join(".pixi/config.toml"), "[mirrors]\n").unwrap();
+        assert!(check_workspace_pixi_config(&env).is_ok()); // unrelated settings
+        fs::write(
+            d.join(".pixi/config.toml"),
+            "detached-environments = \"/x\"\n",
+        )
+        .unwrap();
+        let e = check_workspace_pixi_config(&env).unwrap_err();
+        assert!(e.downcast_ref::<crate::util::Hinted>().is_some());
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

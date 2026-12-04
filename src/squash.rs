@@ -1092,6 +1092,7 @@ pub fn build(
     if !env.manifest.is_file() {
         bail!("manifest not found: {}", env.manifest.display());
     }
+    crate::build::check_workspace_pixi_config(env)?;
     env.ensure_art()?;
     let _lock = lock_file(
         &env.art().join(".build.lock"),
@@ -1179,6 +1180,9 @@ pub fn build(
             for k in HOST_ENV_DROP {
                 c.env_remove(k);
             }
+            // host settings that would override PIXI_HOME's config (install location)
+            c.env_remove("PIXI_CONFIG_FILE")
+                .env_remove("PIXI_NO_CONFIG");
             if let Some(cu) = &cuda {
                 // pixi checks [system-requirements] against the build machine, which usually has no GPU
                 c.env("CONDA_OVERRIDE_CUDA", cu);

@@ -161,6 +161,9 @@ pub(crate) fn cmd_run(argv: &[String], exec_mode: bool) -> Result<()> {
         let mut argv = if e.backend() == Backend::Squashfuse {
             // host pixi, pointed at the mounted env; --as-is: never install into the read-only image
             std::env::set_var("PIXI_HOME", squash::task_pixi_home(&e)?);
+            // host settings that would override that PIXI_HOME's config
+            std::env::remove_var("PIXI_CONFIG_FILE");
+            std::env::remove_var("PIXI_NO_CONFIG");
             vec![
                 find_pixi()?.display().to_string(),
                 "run".into(),
