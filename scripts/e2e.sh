@@ -376,6 +376,29 @@ assert_status analysis ok
 cv run --env analysis python -c "import toolz"
 
 # ---------------------------------------------------------------------------
+step "envs selected by path: move, unregister; a store reached through a symlink"
+# ---------------------------------------------------------------------------
+cd "$T/work"
+cv init bypath
+cv move "$STORE/bypath" "$T/work/bypath-moved"
+assert_eq "$(env_path bypath)" "$T/work/bypath-moved" "path of an env moved by path"
+cv unregister "$T/work/bypath-moved" --delete --yes
+assert_unregistered bypath
+assert_missing "$T/work/bypath-moved"
+# built through a symlinked store, then selected by its real path: not "moved"
+ln -s "$STORE" "$T/store-link"
+CVENV_STORE="$T/store-link" cv init symenv python=3.12
+cv rebuild --env symenv
+cv_out info --env "$STORE/symenv"
+assert_contains "$OUT" "up to date" "an env built through a symlinked store, selected by its real path"
+if [ "$BACKEND" = apptainer ]; then
+    cv_all rebuild --env symenv --incremental
+    case "$OUT" in *"moved since"*) fail "--incremental refused a symlinked path as moved" ;; esac
+fi
+cv unregister symenv --delete --yes
+rm "$T/store-link"
+
+# ---------------------------------------------------------------------------
 step "git: .cvenv keeps itself out of git"
 # ---------------------------------------------------------------------------
 assert_gitignored() {

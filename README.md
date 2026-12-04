@@ -127,7 +127,9 @@ rm -rf /project/me/envs/oldenv.cvenv-orig-*      # then delete the original file
 ```
 
 The original path (`/project/me/envs/oldenv/bin/python`) keeps working. To try the env first,
-leave out `--replace` and add it in a second run.
+leave out `--replace` and add it in a second run. That run refuses if packages were installed or
+removed in the meantime (it checks the package metadata and bin directories, not every file):
+re-squash with `cvenv rebuild --env oldenv` first.
 
 **Share an env with your group**
 
