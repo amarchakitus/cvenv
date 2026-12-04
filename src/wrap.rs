@@ -214,7 +214,7 @@ fn new_env_dir(name: &str, path: Option<String>) -> Result<PathBuf> {
         .map(|p| expand(&p))
         .unwrap_or_else(|| config::store_dir().join(name));
     for (n, r) in &reg.envs {
-        if crate::util::normalize(&r.path) == crate::util::normalize(&dir) {
+        if crate::util::same_path(&r.path, &dir) {
             bail!("{} is already used by env '{}'", dir.display(), n);
         }
     }

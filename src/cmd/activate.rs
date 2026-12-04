@@ -17,8 +17,9 @@ pub(crate) fn cmd_activate(name: Option<&str>) -> Result<()> {
             2,
         );
     }
-    if !e.unregistered {
-        // keep the shim link pointing at this cvenv binary (best effort)
+    if !e.unregistered && e.is_owner() {
+        // keep the shim link pointing at this cvenv binary (best effort; never in someone
+        // else's env: it would point their shims at our binary)
         let _ = runtime::write_shim_link(&e);
         let _ = runtime::write_activate_script(&e);
     }

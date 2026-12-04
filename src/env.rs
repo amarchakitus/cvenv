@@ -272,13 +272,31 @@ impl Env {
             pixi_env: ef.pixi_env,
             created: None,
         };
-        let mut e = Env::new(&ef.name, &rec);
-        e.unregistered = load_registry()
+        let reg = load_registry();
+        // registered under its own name (the usual case: one realpath), else under an alias
+        // (`cvenv register PATH --name ALIAS`)
+        let own = reg
             .envs
             .get(&ef.name)
-            .map(|r| realpath(&r.path) != rec.path)
-            .unwrap_or(true);
+            .is_some_and(|r| realpath(&r.path) == rec.path);
+        let name = if own {
+            Some(ef.name.clone())
+        } else {
+            registered_at(&reg, &rec.path).map(|(n, _)| n.clone())
+        };
+        let mut e = Env::new(name.as_deref().unwrap_or(&ef.name), &rec);
+        e.unregistered = name.is_none();
         Ok(e)
+    }
+
+    /// Whether the current user owns the env (its `.cvenv/`, else its directory; true if
+    /// neither exists yet). Only the owner rebuilds, moves, deletes or shares it: a build
+    /// points the shims at the builder's own cvenv binary and, on squashfuse, mounts under
+    /// the builder's mount root.
+    pub fn is_owner(&self) -> bool {
+        crate::util::owned_by_me(&self.art())
+            .or_else(|| crate::util::owned_by_me(&self.path))
+            .unwrap_or(true)
     }
 
     pub fn record(&self) -> Record {
@@ -668,12 +686,26 @@ pub fn env_for_shim_dir(shim_dir: &Path) -> Option<Env> {
     let real = realpath(shim_dir);
     let env_dir = real.parent()?.parent()?.to_path_buf();
     let reg = load_registry();
-    for (n, rec) in &reg.envs {
-        if realpath(&rec.path) == env_dir {
-            return Some(Env::new(n, rec));
-        }
+    if let Some((n, rec)) = registered_at(&reg, &env_dir) {
+        return Some(Env::new(n, rec));
     }
     Env::from_dir(&env_dir).ok()
+}
+
+/// The registry entry for the env directory `dir` (canonical). Cheap string comparisons
+/// first; `realpath` only for entries whose last component matches, so an entry on a hung
+/// or unmounted filesystem can't stall every lookup. An alias registered through a link
+/// with a different last name isn't found (the env then counts as unregistered).
+pub fn registered_at<'a>(reg: &'a Registry, dir: &Path) -> Option<(&'a String, &'a Record)> {
+    reg.envs
+        .iter()
+        .find(|(_, r)| crate::util::absolute(&r.path) == dir)
+        .or_else(|| {
+            reg.envs
+                .iter()
+                .filter(|(_, r)| r.path.file_name() == dir.file_name())
+                .find(|(_, r)| realpath(&r.path) == dir)
+        })
 }
 
 pub fn find_manifest(p: &Path) -> Option<PathBuf> {
@@ -838,7 +870,7 @@ pub fn staleness(env: &Env) -> Staleness {
             meta.pixi_env, env.pixi_env
         ));
     }
-    if crate::util::normalize(&meta.manifest) != crate::util::normalize(&env.manifest) {
+    if !crate::util::same_path(&meta.manifest, &env.manifest) {
         s.moved = true;
         s.reasons.push(format!(
             "env was moved since it was built (from {}); it still works, but pixi tasks and \
@@ -982,4 +1014,56 @@ pub fn cuda_requirement(env: &Env) -> Option<String> {
             .collect()
     };
     vals.into_iter().max_by(|a, b| key(a).cmp(&key(b)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(path: &Path) -> Record {
+        Record {
+            path: path.to_path_buf(),
+            manifest: path.join("pixi.toml"),
+            kind: Kind::Pixi,
+            pixi_env: "default".into(),
+            created: None,
+        }
+    }
+
+    #[test]
+    fn registry_lookup_by_directory() {
+        let d = std::env::temp_dir().join(format!("cvenv-test-reg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("real/ml")).unwrap();
+        std::os::unix::fs::symlink(d.join("real"), d.join("link")).unwrap();
+        let real = realpath(&d.join("real/ml"));
+        let mut reg = Registry::default();
+        // registered under an alias, through a symlinked parent
+        reg.envs.insert("alias".into(), rec(&d.join("link/ml")));
+        reg.envs.insert("other".into(), rec(&d.join("real/other")));
+        assert_eq!(
+            registered_at(&reg, &real).map(|(n, _)| n.as_str()),
+            Some("alias")
+        );
+        // a link with a different last name isn't followed (documented limit)
+        std::os::unix::fs::symlink(&real, d.join("latest")).unwrap();
+        let mut reg2 = Registry::default();
+        reg2.envs.insert("v".into(), rec(&d.join("latest")));
+        assert!(registered_at(&reg2, &real).is_none());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn moved_check_resolves_symlinks() {
+        let d = std::env::temp_dir().join(format!("cvenv-test-moved-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("real/proj")).unwrap();
+        std::os::unix::fs::symlink(d.join("real"), d.join("home")).unwrap();
+        // built through the symlink, now resolved canonically (or the other way round)
+        let built = d.join("home/proj/pixi.toml");
+        let now = realpath(&d.join("real/proj")).join("pixi.toml");
+        assert!(crate::util::same_path(&built, &now));
+        assert!(crate::util::same_path(&now, &built));
+        let _ = fs::remove_dir_all(&d);
+    }
 }

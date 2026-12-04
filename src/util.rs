@@ -218,6 +218,49 @@ pub fn realpath(p: &Path) -> PathBuf {
     fs::canonicalize(p).unwrap_or_else(|_| absolute(p))
 }
 
+/// `p` with symlinks resolved; for a path that doesn't exist (yet), its nearest existing
+/// ancestor is resolved and the rest appended (a missing manifest under a symlinked $HOME
+/// still compares equal to its canonical form).
+pub fn canonical(p: &Path) -> PathBuf {
+    let p = absolute(p);
+    if let Ok(r) = fs::canonicalize(&p) {
+        return r;
+    }
+    match (p.parent(), p.file_name()) {
+        (Some(parent), Some(name)) => canonical(parent).join(name),
+        _ => p,
+    }
+}
+
+/// The same location once symlinks are resolved (`/home/u/x` and `/gpfs/home/u/x`).
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    a == b || canonical(a) == canonical(b)
+}
+
+/// uid NFSv4 shows when it can't map a file's owner ("nobody"; 4294967294 = -2 unmapped).
+const NOBODY_UIDS: [u32; 2] = [65534, 4294967294];
+
+/// Whether `p` belongs to the current user: None if it doesn't exist. Root owns everything;
+/// a file shown as owned by `nobody` (NFSv4 ID mapping failed) counts as ours if we can
+/// write to it, so owners aren't locked out of their own envs.
+pub fn owned_by_me(p: &Path) -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::metadata(p).ok()?;
+    Some(owner_matches(m.uid(), unsafe { libc::geteuid() }, || {
+        is_writable(p)
+    }))
+}
+
+fn owner_matches(owner: u32, me: u32, writable: impl FnOnce() -> bool) -> bool {
+    if me == 0 || owner == me {
+        true
+    } else if NOBODY_UIDS.contains(&owner) {
+        writable()
+    } else {
+        false
+    }
+}
+
 pub fn sha256_bytes(b: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(b);
@@ -500,6 +543,32 @@ mod tests {
         std::env::set_var("CVENV_TEST_VAR", "/x/y");
         assert_eq!(expand("$CVENV_TEST_VAR/z"), PathBuf::from("/x/y/z"));
         assert_eq!(expand("${CVENV_TEST_VAR}/../w"), PathBuf::from("/x/w"));
+    }
+
+    #[test]
+    fn ownership_rules() {
+        assert!(owner_matches(1000, 1000, || false));
+        assert!(!owner_matches(1001, 1000, || true));
+        assert!(owner_matches(1001, 0, || false)); // root
+        assert!(owner_matches(65534, 1000, || true)); // nobody: by write access
+        assert!(!owner_matches(4294967294, 1000, || false));
+        assert_eq!(owned_by_me(Path::new("/no/such/path")), None);
+    }
+
+    #[test]
+    fn canonical_paths() {
+        let d = std::env::temp_dir().join(format!("cvenv-test-canon-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("real/proj")).unwrap();
+        std::os::unix::fs::symlink(d.join("real"), d.join("link")).unwrap();
+        let real = d.join("real/proj/pixi.toml");
+        let via_link = d.join("link/proj/pixi.toml");
+        // the manifest doesn't exist: its existing ancestors are resolved
+        assert!(same_path(&real, &via_link));
+        fs::write(&real, "").unwrap();
+        assert!(same_path(&via_link, &real));
+        assert!(!same_path(&real, &d.join("real/other/pixi.toml")));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -17,6 +17,13 @@ pub(crate) fn require_own_idle(e: &Env, verb: &str) -> Result<()> {
             e.path.display()
         );
     }
+    if !e.is_owner() {
+        crate::bail_hint!(
+            format!("only its owner can {} it", verb),
+            "env '{}' belongs to another user",
+            e.name
+        );
+    }
     if build::is_building(e) {
         bail!(
             "env '{}' is being built; {} it once the build has finished",
@@ -29,6 +36,9 @@ pub(crate) fn require_own_idle(e: &Env, verb: &str) -> Result<()> {
 
 pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
     let e = resolve_env(Some(name), false, false)?;
+    // NAME may be a path: the registry knows the env by its name
+    let name = e.name.clone();
+    let name = name.as_str();
     require_own_idle(&e, "move")?;
     wrap::note_replaced(&e);
     // a wrap-install tree mounted here hides its stub: release the mount first, or the stub
@@ -148,7 +158,23 @@ pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<()> {
 
 pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> {
     let e = resolve_env(Some(name), false, false)?;
-    require_own_idle(&e, "unregister")?;
+    // NAME may be a path: the registry knows the env by its name
+    let name = e.name.as_str();
+    if delete {
+        if e.unregistered || !e.is_owner() {
+            crate::bail_hint!(
+                format!(
+                    "`cvenv unregister {}` (without --delete) forgets it and deletes nothing",
+                    e.selector()
+                ),
+                "only the owner of env '{}' can delete its files",
+                name
+            );
+        }
+        require_own_idle(&e, "delete")?;
+    } else if e.unregistered {
+        bail!("{} is not in your registry", e.path.display());
+    }
     let install_path = e.meta().and_then(|m| m.install_path);
     let backend = e.backend();
     if delete {
@@ -180,6 +206,12 @@ pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> 
         for t in targets {
             if t.exists() {
                 remove_tree(&t);
+                if t.exists() {
+                    bail!(
+                        "could not delete all of {} (permissions?); the env stays registered",
+                        t.display()
+                    );
+                }
                 info(&format!("deleted {}", t.display()));
             }
         }
@@ -236,7 +268,7 @@ pub(crate) fn cmd_register(path: &str, name: Option<&str>) -> Result<()> {
 pub(crate) fn cmd_share(sel: &str, world: bool, group: Option<&str>, private: bool) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let e = resolve_env(Some(sel), false, false)?;
-    if e.unregistered {
+    if e.unregistered || !e.is_owner() {
         bail!(
             "env '{}' belongs to another user (or isn't registered); only its owner can share it",
             e.name
