@@ -445,7 +445,12 @@ pub fn self_update(
         Some(v) => normalize_tag(&v),
         None => latest_tag(&base)?,
     };
-    if parse_version(&tag).is_none() {
+    // it goes into the download URL: only a plain version
+    let plain = !tag.is_empty()
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'));
+    if !plain || parse_version(&tag).is_none() {
         bail!("'{}' is not a release version (e.g. v0.6.1)", tag);
     }
     let newer = is_newer(&tag, current);
