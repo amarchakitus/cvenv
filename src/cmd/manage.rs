@@ -1,0 +1,320 @@
+//! Managing env directories: `move`, `unregister`, `register`, `share`.
+
+use crate::env::{load_registry, resolve_env, update_registry, valid_name, Backend, Env, Kind};
+use crate::util::{expand, info, is_under, now_iso, remove_tree, stdin_is_tty, warn};
+use crate::{build, config, env, runtime, share, squash, util, wrap};
+use anyhow::{bail, Result};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Refuse to touch the files of an env that isn't this user's, or that is being built.
+pub(crate) fn require_own_idle(e: &Env, verb: &str) -> Result<()> {
+    if e.unregistered {
+        bail!(
+            "{} is not an env in your registry (register it first, or ask its owner to {} it)",
+            e.path.display(),
+            verb
+        );
+    }
+    if build::is_building(e) {
+        bail!(
+            "env '{}' is being built right now; {} it once the build has finished",
+            e.name,
+            verb
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
+    let e = resolve_env(Some(name), false, false)?;
+    require_own_idle(&e, "move")?;
+    wrap::note_replaced(&e);
+    // a wrap-install tree mounted here hides its stub: release the mount first, or the stub
+    // could not be re-pointed and would break once the mount goes away
+    if e.kind == Kind::WrapInstall && e.backend() == Backend::Squashfuse {
+        if let Some(ip) = e.meta().and_then(|m| m.install_path) {
+            match squash::state(&ip) {
+                squash::MountState::NotMounted => {}
+                squash::MountState::Foreign => bail!(
+                    "{} is mounted by another user on this node; move the env once that mount is gone",
+                    ip.display()
+                ),
+                _ => {
+                    if !squash::unmount(&ip, false)
+                        || squash::state(&ip) != squash::MountState::NotMounted
+                    {
+                        bail!(
+                            "{} is mounted and in use (a running job?); move the env once it is idle \
+                             (it unmounts by itself after `mount-timeout` seconds)",
+                            ip.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let mut dest = expand(dest_arg);
+    if dest.is_dir() || dest_arg.ends_with('/') {
+        dest = dest.join(e.path.file_name().unwrap_or_default());
+    }
+    if dest.exists() {
+        bail!("destination {} already exists", dest.display());
+    }
+    if is_under(&dest, &e.path) {
+        bail!("cannot move an env into itself");
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    {
+        // fail early if a build is running
+        let _l = util::lock_file(
+            &e.art().join(".build.lock"),
+            false,
+            &format!("env '{}' (a build is running)", e.name),
+        )?;
+    }
+    info(&format!(
+        "moving '{}': {} -> {}",
+        e.name,
+        e.path.display(),
+        dest.display()
+    ));
+    // squashfuse mount points live outside the env directory (`mount-root`), so moving it
+    // never pulls a mounted directory away from a running job
+    move_dir(&e.path, &dest)?;
+    let old = e.path.clone();
+    let mut new_rec = None;
+    update_registry(|r| {
+        let rec = r
+            .envs
+            .get_mut(name)
+            .ok_or_else(|| anyhow::anyhow!("env vanished from the registry"))?;
+        rec.path = dest.clone();
+        if is_under(&rec.manifest, &old) {
+            rec.manifest = dest.join(
+                rec.manifest
+                    .strip_prefix(&old)
+                    .unwrap_or(Path::new("pixi.toml")),
+            );
+        }
+        new_rec = Some(rec.clone());
+        Ok(())
+    })?;
+    let moved = Env::new(name, new_rec.as_ref().unwrap());
+    runtime::write_shim_link(&moved)?;
+    runtime::write_activate_script(&moved)?;
+    moved.write_env_file()?;
+    if moved.kind == Kind::WrapInstall {
+        wrap::relink_stub(&moved);
+    }
+    info(&format!("moved '{}' to {}", name, dest.display()));
+    if e.is_pixi() && e.manifest_inside() && moved.built() {
+        info(&format!(
+            "the image keeps working as-is; run `cvenv rebuild --env {}` if you use pixi tasks or editable/path dependencies",
+            name
+        ));
+    }
+    if moved.is_active() {
+        info(&format!(
+            "other shells where it is active need `cvenv activate {}` again",
+            name
+        ));
+    }
+    Ok(())
+}
+
+/// rename(2), falling back to copy + delete across filesystems.
+pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<()> {
+    if fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    let ok = Command::new("cp")
+        .arg("-a")
+        .arg(src)
+        .arg(dst)
+        .status()?
+        .success();
+    if !ok {
+        remove_tree(dst);
+        bail!("copying {} to {} failed", src.display(), dst.display());
+    }
+    remove_tree(src);
+    Ok(())
+}
+
+pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> {
+    let e = resolve_env(Some(name), false, false)?;
+    require_own_idle(&e, "unregister")?;
+    let install_path = e.meta().and_then(|m| m.install_path);
+    let backend = e.backend();
+    if delete {
+        let targets: Vec<PathBuf> = if e.manifest_inside() {
+            vec![e.path.clone()]
+        } else {
+            vec![e.art()]
+        };
+        if !yes {
+            if !stdin_is_tty() {
+                bail!("refusing to delete without --yes");
+            }
+            eprint!(
+                "delete {} ? [y/N] ",
+                targets
+                    .iter()
+                    .map(|t| t.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            let mut ans = String::new();
+            std::io::stdin().read_line(&mut ans)?;
+            if !matches!(ans.trim().to_lowercase().as_str(), "y" | "yes") {
+                bail!("aborted");
+            }
+        }
+        // squashfuse: the mount point stays (jobs may still use it) and is removed later
+        squash::retire_image(e.meta().as_ref());
+        for t in targets {
+            if t.exists() {
+                remove_tree(&t);
+                info(&format!("deleted {}", t.display()));
+            }
+        }
+        // external manifest: drop the (now empty) artifacts directory too
+        if !e.manifest_inside() {
+            let _ = fs::remove_dir(&e.path);
+        }
+    }
+    update_registry(|r| {
+        r.envs.remove(name);
+        Ok(())
+    })?;
+    info(&format!("unregistered '{}'", name));
+    if delete && e.kind == Kind::WrapInstall {
+        if let Some(ip) = &install_path {
+            wrap::after_delete(ip, backend);
+        }
+    }
+    if e.is_active() {
+        info("it is still active in this shell; run `cvenv deactivate`");
+    }
+    Ok(())
+}
+
+pub(crate) fn cmd_register(path: &str, name: Option<&str>) -> Result<()> {
+    let mut e = Env::from_dir(&expand(path))?;
+    if let Some(n) = name {
+        if !valid_name(n) {
+            bail!("invalid env name '{}'", n);
+        }
+        e.name = n.to_string();
+    }
+    let reg = load_registry();
+    if let Some(r) = reg.envs.get(&e.name) {
+        bail!(
+            "you already have an env named '{}' ({}); pick another with --name",
+            e.name,
+            r.path.display()
+        );
+    }
+    let mut rec = e.record();
+    rec.created = Some(now_iso());
+    update_registry(|r| {
+        r.envs.insert(e.name.clone(), rec);
+        Ok(())
+    })?;
+    info(&format!("registered '{}' -> {}", e.name, e.path.display()));
+    if !util::is_writable(&e.art()) {
+        info("the env is read-only for you: you can use it, its owner rebuilds it");
+    }
+    Ok(())
+}
+
+pub(crate) fn cmd_share(sel: &str, world: bool, group: Option<&str>, private: bool) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let e = resolve_env(Some(sel), false, false)?;
+    if e.unregistered {
+        bail!(
+            "env '{}' belongs to another user (or isn't registered); only its owner can share it",
+            e.name
+        );
+    }
+    if private {
+        return share::make_private(&e);
+    }
+    let who = if world { "everyone" } else { "your group" };
+    let spec = env::ShareSpec {
+        group: group.map(String::from),
+        world,
+    };
+    share::apply(&e, &spec, true)?;
+    // re-applied after every rebuild (new image, mount point, shims) until --private
+    e.set_share(Some(spec))?;
+    let (targets, mount_points) = share::targets(&e);
+    if !mount_points.is_empty() {
+        warn(
+            "squashfuse mounts are private to the user who made them: two users can't use this env \
+             on the same node at the same time (the second one gets an error until the first \
+             one's mount is idle and unmounted)",
+        );
+    }
+    // every parent directory needs the x bit for others to reach the env
+    let bit = if world { 0o001 } else { 0o010 };
+    let mut blocked = vec![];
+    let mut check = |p: &Path| {
+        let mut cur = p.parent();
+        while let Some(d) = cur {
+            if d == Path::new("/") {
+                break;
+            }
+            if let Ok(m) = fs::metadata(d) {
+                if m.permissions().mode() & bit == 0 && !blocked.contains(&d.to_path_buf()) {
+                    blocked.push(d.to_path_buf());
+                }
+            }
+            cur = d.parent();
+        }
+    };
+    for t in targets.iter().chain(mount_points.iter()) {
+        check(t);
+    }
+    // the shims run this cvenv binary, so it must be reachable too
+    let exe = config::exe_path();
+    check(&exe);
+    let exe_ok = fs::metadata(&exe)
+        .map(|m| m.permissions().mode() & (bit * 5) == bit * 5)
+        .unwrap_or(false);
+    if !blocked.is_empty() {
+        warn(&format!(
+            "{} cannot enter these parent directories (missing x permission):",
+            who
+        ));
+        for b in &blocked {
+            eprintln!("        {}", b.display());
+        }
+        eprintln!(
+            "    fix (if appropriate): chmod {}+x {}",
+            if world { "o" } else { "g" },
+            blocked
+                .iter()
+                .map(|b| util::qp(b))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+    }
+    if !exe_ok {
+        warn(&format!(
+            "{} cannot run the cvenv binary {} that the shims use",
+            who,
+            exe.display()
+        ));
+    }
+    println!(
+        "Others can now use it with:\n    cvenv register {p}              # once, then `cvenv activate {n}`\n    cvenv run --env {p} CMD\n    {p}/.cvenv/bin/python ...        # the shims work directly",
+        p = e.path.display(),
+        n = e.name
+    );
+    Ok(())
+}
