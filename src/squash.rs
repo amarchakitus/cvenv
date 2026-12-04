@@ -1446,13 +1446,14 @@ pub fn build(
         }
     } else if env.share_record().is_none() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // recorded by an earlier rebuild: applied as is (the old mount point may be busy)
+        let recorded = env.legacy_share();
         let version = previous.as_ref().map(|m| m.cvenv_version.as_str());
-        let candidate = env.legacy_share()
-            || version.is_some_and(built_before_0_6)
-            || version.is_some_and(built_by_0_6_0_or_1);
+        let probe = recorded.is_none()
+            && version.is_some_and(|v| built_before_0_6(v) || built_by_0_6_0_or_1(v));
         // a mounted directory shows the image's root, not its own mode: release it first
         let old = match previous.as_ref().and_then(|m| m.mount_dir.as_ref()) {
-            Some(d) if candidate => {
+            Some(d) if probe => {
                 if state(d) != MountState::NotMounted {
                     unmount(d, false);
                 }
@@ -1479,18 +1480,33 @@ pub fn build(
             _ => None,
         };
         // sharing always made the mount point writable for others (fusermount needs it); the
-        // default umask doesn't, so read-only bits (0755) are not a share. (Under umask 0002
-        // an unshared one is group-writable too: it stays so, as with 0.6.1, with the warning.)
-        if let Some((old_bits, old_gid)) = old.filter(|(b, _)| b & 0o022 != 0) {
-            crate::util::keep_group(&mnt, old_gid); // `--group GRP` of the old share
-            let _ = fs::set_permissions(&mnt, fs::Permissions::from_mode(0o700 | old_bits));
-            let _ = env.set_legacy_share();
+        // default umask doesn't, so read-only bits (0755) are not a share, nor group write
+        // for the user's own private group (umask 0002 with user private groups). Under
+        // umask 0002 with a shared primary group it was group-writable in 0.6.1 too: kept,
+        // with the warning.
+        let found = old
+            .filter(|&(bits, gid)| {
+                bits & 0o002 != 0
+                    || (bits & 0o020 != 0 && !crate::util::is_private_primary_group(gid))
+            })
+            .map(|(bits, gid)| crate::env::LegacyShare {
+                mode: 0o700 | bits,
+                gid: Some(gid),
+            });
+        if let Some(ls) = found {
+            let _ = env.set_legacy_share(ls);
+        }
+        if let Some(ls) = recorded.or(found) {
+            if let Some(g) = ls.gid {
+                crate::util::keep_group(&mnt, g); // `--group GRP` of the old share
+            }
+            let mode = 0o700 | (ls.mode & 0o077);
+            let _ = fs::set_permissions(&mnt, fs::Permissions::from_mode(mode));
             warn_hint(
                 &format!(
                     "env '{}' has no recorded sharing; its mount point keeps the permissions \
-                     of the previous one ({:o})",
-                    env.name,
-                    0o700 | old_bits
+                     it had with an older cvenv ({:o})",
+                    env.name, mode
                 ),
                 &format!(
                     "record it: `cvenv share {n} [--group GRP] [--world]`, or `cvenv share {n} \

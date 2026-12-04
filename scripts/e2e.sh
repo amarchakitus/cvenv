@@ -575,15 +575,21 @@ for name, edit in (("env.json", lambda j: [j.pop(k, None) for k in ("share", "le
     json.dump(j, open(p, "w"), indent=2)
 PY
     }
-    cv share My-Project --group "$(id -gn)"
+    # --world: also counts where the primary group is a user private group
+    cv share My-Project --world
     as_built_by 0.5.4
     (umask 077 && cv rebuild --env My-Project)
     assert_group_bits "$(mount_point_of My-Project)" r w x
     if grep -q '"share"' "$SP_ENV/.cvenv/env.json"; then
         fail "a rebuild recorded sharing that cvenv share never recorded"
     fi
-    grep -q '"legacy_share": true' "$SP_ENV/.cvenv/env.json" ||
-        fail "a rebuild of a legacy shared env did not mark it, so the next one would close it"
+    grep -q '"legacy_share"' "$SP_ENV/.cvenv/env.json" ||
+        fail "a rebuild of a legacy shared env did not record it, so the next one would close it"
+    # recorded: applied without looking at the old mount point (which may be busy)
+    unmount_below "$(dirname "$(mount_point_of My-Project)")"
+    chmod 700 "$(mount_point_of My-Project)"
+    (umask 077 && cv rebuild --env My-Project)
+    assert_group_bits "$(mount_point_of My-Project)" r w x
     # shared by 0.5.x, then rebuilt by 0.6.1 (which kept the bits but recorded nothing)
     as_built_by 0.6.1
     printf '+ cvenv rebuild --env My-Project\n' >&2
