@@ -234,16 +234,28 @@ fn path_in_binds(p: &Path, binds: &[PathBuf]) -> PathBuf {
         return p;
     }
     let real = crate::util::canonical(&p);
-    binds
+    // no link along it: nothing to resolve (and nothing to map onto a linked bind like $HOME)
+    if p == real {
+        return p;
+    }
+    // the outermost bound directories: a nested one (e.g. $HOME in a bound /home) may itself
+    // be a link the outer bind exposes
+    let outer: Vec<&PathBuf> = binds
         .iter()
-        // the outermost bound directories: a nested one (e.g. $HOME in a bound /home) may
-        // itself be a link the outer bind exposes
         .filter(|b| {
             let bn = crate::util::absolute(b);
             !binds
                 .iter()
                 .any(|o| crate::util::absolute(o) != bn && is_under(&bn, o))
         })
+        .collect();
+    // the real path itself is bound: use it as is
+    if outer.iter().any(|b| is_under(&real, b)) {
+        return real;
+    }
+    // else through a bound directory that is itself a link (e.g. $HOME -> /gpfs/home/u)
+    outer
+        .iter()
         .find_map(|b| {
             let rel = real.strip_prefix(crate::util::canonical(b)).ok()?;
             Some(b.join(rel))
@@ -1036,6 +1048,12 @@ mod tests {
         assert_eq!(path_in_binds(&out, &[t.join("a")]), real);
         // a bound directory inside another one: resolved below the outer one
         assert_eq!(path_in_binds(&via_link, &[t.join("link"), t.clone()]), real);
+        // a path without links stays as is, also when a linked bind maps onto it
+        assert_eq!(
+            path_in_binds(&real, &[t.join("link"), t.join("store")]),
+            real
+        );
+        assert_eq!(path_in_binds(&real, &[t.join("link")]), real);
         let _ = fs::remove_dir_all(&t);
     }
 }
