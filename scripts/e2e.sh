@@ -543,8 +543,13 @@ grep -q '"share"' "$SP_ENV/.cvenv/env.json" || fail "cvenv share did not record 
 (umask 077 && cv rebuild --env My-Project)
 assert_group_bits "$SP_ENV/.cvenv/image.json" r
 assert_group_bits "$SP_ENV/.cvenv/env.json" r
+# the current squashfuse image file of My-Project
+sqfs_of_sp() {
+    echo "$SP_ENV/.cvenv/$(sed -n 's/^ *"squash_image": "\(.*\)",*$/\1/p' "$SP_ENV/.cvenv/image.json")"
+}
 if [ "$BACKEND" = squashfuse ]; then
     assert_group_bits "$(mount_point_of My-Project)" r w x
+    assert_group_bits "$(sqfs_of_sp)" r
 else
     assert_group_bits "$SP_ENV/.cvenv/image.sif" r
 fi
@@ -580,6 +585,8 @@ PY
     as_built_by 0.5.4
     (umask 077 && cv rebuild --env My-Project)
     assert_group_bits "$(mount_point_of My-Project)" r w x
+    # the new image too (no record: share::reapply doesn't run)
+    assert_group_bits "$(sqfs_of_sp)" r
     if grep -q '"share"' "$SP_ENV/.cvenv/env.json"; then
         fail "a rebuild recorded sharing that cvenv share never recorded"
     fi
