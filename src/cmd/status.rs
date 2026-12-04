@@ -325,7 +325,7 @@ fn collect_info(e: &Env) -> Info {
             .then(|| e.art().join(runtime::LAYER_DIR).is_dir() || e.kind == Kind::WrapInstall),
         commands,
         shim_dir: e.shim_dir(),
-        gpu_flags: (!squashfuse && !planned_squashfuse).then(|| gpu_flags(e)),
+        gpu_flags: (!squashfuse).then(|| gpu_flags(e)),
         up_to_date: s.reasons.is_empty(),
         issues: s.reasons,
         building,
@@ -439,6 +439,8 @@ pub(crate) fn cmd_info(name: Option<&str>, json: bool) -> Result<()> {
         }
     }
     match &i.gpu_flags {
+        // (`--json` keeps the Apptainer flags, as before)
+        _ if !i.built && i.planned_squashfuse => {}
         None if !i.built => {}
         None => println!("gpu         : host GPUs and drivers are used directly"),
         Some(gf) => println!(
