@@ -26,7 +26,11 @@ fn validate(key: &str, v: &str) -> Result<()> {
         "backend" => t == "auto" || crate::env::Backend::parse(&t).is_some(),
         "rebuild-mode" => matches!(t.as_str(), "local" | "slurm"),
         "mount-mode" => matches!(t.as_str(), "auto" | "systemd" | "direct"),
-        "mount-timeout" | "mount-retention" => t.parse::<u64>().is_ok(),
+        "mount-timeout" => t.parse::<u64>().is_ok(),
+        // days, as seconds
+        "mount-retention" => t
+            .parse::<u64>()
+            .is_ok_and(|d| d.checked_mul(86400).is_some()),
         _ => true,
     };
     if !ok {
