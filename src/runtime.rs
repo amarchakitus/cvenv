@@ -236,6 +236,14 @@ fn path_in_binds(p: &Path, binds: &[PathBuf]) -> PathBuf {
     let real = crate::util::canonical(&p);
     binds
         .iter()
+        // the outermost bound directories: a nested one (e.g. $HOME in a bound /home) may
+        // itself be a link the outer bind exposes
+        .filter(|b| {
+            let bn = crate::util::absolute(b);
+            !binds
+                .iter()
+                .any(|o| crate::util::absolute(o) != bn && is_under(&bn, o))
+        })
         .find_map(|b| {
             let rel = real.strip_prefix(crate::util::canonical(b)).ok()?;
             Some(b.join(rel))
@@ -1026,6 +1034,8 @@ mod tests {
         let out = t.join("a/l/env/.cvenv/bin");
         assert_eq!(path_in_binds(&out, &[t.join("a"), t.join("store")]), real);
         assert_eq!(path_in_binds(&out, &[t.join("a")]), real);
+        // a bound directory inside another one: resolved below the outer one
+        assert_eq!(path_in_binds(&via_link, &[t.join("link"), t.clone()]), real);
         let _ = fs::remove_dir_all(&t);
     }
 }
