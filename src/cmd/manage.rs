@@ -73,7 +73,7 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
     if dest.exists() {
         bail!("destination {} already exists", dest.display());
     }
-    if is_under(&dest, &e.path) {
+    if is_under(&util::canonical(&dest), &util::canonical(&e.path)) {
         bail!("cannot move an env into itself");
     }
     if let Some(parent) = dest.parent() {
@@ -174,6 +174,12 @@ pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> 
         require_own_idle(&e, "delete")?;
     } else if e.unregistered {
         bail!("{} is not in your registry", e.path.display());
+    } else if e.is_owner() && build::is_building(&e) {
+        // the build (or a queued Slurm job) looks the env up in this registry
+        bail!(
+            "env '{}' is being built; unregister it once the build has finished",
+            name
+        );
     }
     let install_path = e.meta().and_then(|m| m.install_path);
     let backend = e.backend();
