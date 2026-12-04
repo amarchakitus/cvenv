@@ -565,7 +565,7 @@ if [ "$BACKEND" = squashfuse ]; then
         python3 - "$SP_ENV/.cvenv" "$1" <<'PY'
 import json, sys
 d, version = sys.argv[1], sys.argv[2]
-for name, edit in (("env.json", lambda j: j.pop("share", None)),
+for name, edit in (("env.json", lambda j: [j.pop(k, None) for k in ("share", "legacy_share")]),
                    ("image.json", lambda j: j.update(cvenv_version=version))):
     p = f"{d}/{name}"
     j = json.load(open(p))
@@ -582,6 +582,12 @@ PY
     fi
     grep -q '"legacy_share": true' "$SP_ENV/.cvenv/env.json" ||
         fail "a rebuild of a legacy shared env did not mark it, so the next one would close it"
+    # shared by 0.5.x, then rebuilt by 0.6.1 (which kept the bits but recorded nothing)
+    as_built_by 0.6.1
+    printf '+ cvenv rebuild --env My-Project\n' >&2
+    OUT="$(umask 077 && "$BIN" rebuild --env My-Project 2>&1)" || fail "cvenv rebuild failed: $OUT"
+    assert_contains "$OUT" "has no recorded sharing" "warning for a legacy shared env"
+    assert_group_bits "$(mount_point_of My-Project)" r w x
     # made private by cvenv 0.6.1 (no record either): stays private
     cv share My-Project --private
     as_built_by 0.6.1
