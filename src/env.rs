@@ -760,7 +760,11 @@ pub fn resolve_env(name: Option<&str>, allow_active: bool, allow_cwd: bool) -> R
             if !n.is_empty() {
                 if let Ok(dir) = std::env::var("CVENV_ACTIVE_DIR") {
                     if let Ok(e) = Env::from_dir(Path::new(&dir)) {
-                        if e.name == n {
+                        // its registered name (maybe an alias) or its own (env.json): a
+                        // registry entry of that name may be another env
+                        let own = read_json::<EnvFile>(&e.art().join(ENV_FILE))
+                            .is_some_and(|f| f.name == n);
+                        if e.name == n || own {
                             return Ok(e);
                         }
                     }
