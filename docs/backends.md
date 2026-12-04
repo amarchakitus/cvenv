@@ -60,18 +60,14 @@ node that only root can clear, so never delete anything under the mount root by 
 
 ### Limitations
 
-- FUSE mounts belong to the user who made them. Two users can't use the same shared env on the
-  same node at the same time. cvenv locks the mount point while mounting, so the second user gets
-  an error ("mounted by another user") instead of a second mount stacked on the first.
-- If a user's squashfuse process is killed, its mount stays behind as a stale mount. Other users
-  see it as "mounted by another user" until that user runs a cvenv command on that node (which
-  repairs it) or root unmounts it.
-- A replaced wrap-install tree is mounted over its stub, a non-empty directory. FUSE 3
-  (`fusermount3`) allows that; with a squashfuse built for FUSE 2, cvenv passes `-o nonempty`.
-  A FUSE 3 squashfuse on a node that has only FUSE 2's `fusermount` can't do it:
-  `wrap-install --replace` then refuses and restores the original tree.
-- squashfuse builds without `-o timeout=` (older versions) never unmount idle images. cvenv warns
-  about this, and `cvenv info` shows it; use a newer squashfuse (the installer can fetch one).
+- FUSE mounts belong to the user who made them: two users can't use the same shared env on one
+  node at the same time (the second gets "mounted by another user"). A mount left by a killed
+  squashfuse stays its owner's until they use the env on that node again, or root clears it.
+- A replaced wrap-install tree is mounted over its stub, a non-empty directory. That needs FUSE 3
+  (`fusermount3`), or a squashfuse built for FUSE 2 (cvenv passes `-o nonempty`). Otherwise
+  `wrap-install --replace` refuses and restores the original tree.
+- squashfuse without `-o timeout=` (older versions) never unmounts idle images; `cvenv info`
+  shows this.
 - `sys.executable` and other recorded paths point into the mount point, which exists only on
   nodes where the env is mounted. To start a process on another node, use the shim
   (`<env>/.cvenv/bin/python`), which mounts the image first.

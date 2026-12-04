@@ -65,8 +65,8 @@ GPU builds of PyTorch etc. need a CUDA system requirement in the manifest: creat
 
 ```bash
 # discover
-cvenv envs                                   # NAME, STATUS, SIZE, PATH (stdout)
-cvenv info --env NAME                        # paths, build time, GPU flags, staleness reasons
+cvenv envs [--json]                          # NAME, STATUS, SIZE, PATH (stdout)
+cvenv info --env NAME [--json]               # paths, build time, GPU flags, staleness reasons
 cvenv list --env NAME numpy                  # installed packages (substring filter), from build time
 
 # create + build
@@ -102,20 +102,23 @@ cvenv exec --env NAME CMD...                        # like run, never treats CMD
 #   srun python train.py
 ```
 
-Get an env's path for shim use: `cvenv info --env NAME | sed -n 's/^path *: //p'`.
+For scripts, use `--json` instead of parsing tables: `cvenv info --env NAME --json` (field `path`
+for shim use, `up_to_date`, `issues`), `cvenv envs --json` (one object per env; `status` is
+`ok`, `stale`, `moved`, `not-built`, `manifest-missing`, `building` or `queued`).
 
 ## Behaviour you can rely on
 
 - **Exit codes:** `run`/`exec`/shims return the command's exit code. cvenv's own errors exit `1`
-  (messages on stderr prefixed `cvenv: error:`). `cvenv activate` run directly in a terminal exits `2`.
+  (stderr, `cvenv: error:`, often followed by a `cvenv: hint:` line with the fix). `cvenv activate`
+  run directly in a terminal exits `2`.
 - **Streams:** data/listings (`envs`, `info`, `list`, `config`) → stdout; status, warnings
   (`cvenv: warning:`) and build logs → stderr. `cvenv activate`/`deactivate` print shell code on
   stdout meant for `eval`.
 - **Inside the container:** `python`, `pip`, etc. resolve to the env. `sys.executable` is
   `<env>/.cvenv/bin/python`, valid on the host too (it is the shim there), so tools that re-launch
   the interpreter elsewhere (dask-jobqueue, ipykernel install, multiprocessing spawn) work. Console
-  scripts (`jupyter`, …) still record the image-internal path; prefer `python -m MODULE` when that matters.
-  Envs built by older cvenv versions need one rebuild for this (`cvenv info` shows "host paths"). Host env vars (incl. `SLURM_*`,
+  scripts (`jupyter`, …) still record the image-internal path; prefer `python -m MODULE` when that
+  matters. Host env vars (incl. `SLURM_*`,
   `CUDA_VISIBLE_DEVICES`, `OMP_NUM_THREADS`) pass through; `PYTHONHOME`, `VIRTUAL_ENV` and host
   `CONDA_*` are dropped; `PYTHONNOUSERSITE=1` (no `~/.local` packages).
 - **Visible paths:** `$HOME`, `/tmp`, the cwd, the env's manifest dir and the site bind paths
@@ -170,8 +173,7 @@ apptainer backend).
 `rebuild-mode` (`local`|`slurm` default for `rebuild`), `slurm-args` (sbatch args, e.g. account and
 partition), `build-tmpdir` (node-local scratch for builds), `backend` (`auto`|`apptainer`|`squashfuse`),
 `mount-timeout`, `mount-mode`, `mount-root`, `mount-retention` (squashfuse mounts),
-`base-image` (default: a pinned pixi image), `build-apptainer-args` (shell words, e.g.
-`--fakeroot` where Apptainer builds fail for lack of user namespaces). Change with
+`base-image`, `build-apptainer-args` (e.g. `--fakeroot`). Change with
 `cvenv config set KEY VALUE`. Ask the user before changing global settings.
 
 ## Troubleshooting
@@ -180,7 +182,7 @@ partition), `build-tmpdir` (node-local scratch for builds), `backend` (`auto`|`a
 |---|---|
 | `no env selected` | pass `--env NAME` |
 | `unknown env 'X'` | `cvenv envs` for names; `cvenv init` to create; a shared env works by path: `--env /path` |
-| `needs a pixi env, but 'X' is a wrap env` | wrapped envs have no manifest; change the source image (`cvenv wrap`) instead |
+| `needs a pixi env; 'X' is a wrap env` | wrapped envs have no manifest; change the source image (`cvenv wrap`) instead |
 | `only its owner can rebuild it` | shared env: ask its owner, or make your own copy (`cvenv init NAME --manifest /path/to/env/pixi.toml`) |
 | `incremental build not possible (...)` | informational; a full build runs instead |
 | `has not been built yet` | `cvenv rebuild --env NAME` |
@@ -192,8 +194,7 @@ partition), `build-tmpdir` (node-local scratch for builds), `backend` (`auto`|`a
 | `apptainer not found` | `cvenv config set apptainer /path/to/apptainer` (or load the site module) |
 | debug the container invocation | `CVENV_DEBUG=1 cvenv run --env NAME ...` prints the apptainer command (or the squashfuse mount + exec) |
 | `squashfuse not found` | `cvenv config set squashfuse /path/to/squashfuse_ll`, or re-run installation.sh |
-| `is mounted by another user on this node` | a shared squashfuse env is in use by someone else on this node; use another node or wait. If that user's squashfuse was killed, the stale mount stays until that user (on that node) or root unmounts it |
-| `changed after it was squashed` | `wrap-install --replace` on a tree that changed since it was wrapped: `cvenv rebuild --env NAME` first |
-| `nothing to re-squash` | the wrap-install env's tree was replaced or moved away; its content lives only in its image now |
-| `cvenv share` stops working after a rebuild | shouldn't happen any more (sharing is re-applied); re-run `cvenv share NAME` |
+| `is mounted by another user on this node` | another user is using this shared squashfuse env on this node; use another node or wait |
+| `changed after it was squashed` | the tree changed since `wrap-install`: `cvenv rebuild --env NAME`, then `--replace` |
+| `nothing to re-squash` | the wrap-install tree was replaced or moved away; the env runs from its image |
 | `Transport endpoint is not connected` | a stale squashfuse mount; cvenv repairs it on the next command. If a running process hit it, rerun it |

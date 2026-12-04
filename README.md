@@ -38,8 +38,7 @@ gh attestation verify cvenv-x86_64-unknown-linux-gnu --repo amarchakitus/cvenv
 
 ## Quick start
 
-New to cvenv? The [getting started tutorial](docs/getting-started.md) walks through it for
-new users.
+New to cvenv? Start with the [tutorial](docs/getting-started.md).
 
 ```bash
 cvenv init myenv python=3.12 numpy        # creates <store>/myenv/pixi.toml
@@ -53,10 +52,9 @@ cvenv deactivate
 
 For a GPU env, declare the CUDA version: `cvenv init gpuenv --cuda 12.0 python=3.12 pytorch-gpu`.
 
-For a project, run `cvenv init .` in its directory (like `uv init .`): `pixi.toml` and a git
-repository are created there (no repository inside an existing one; `--vcs none` to skip),
-the env is named after the directory (`--name` to change) and its images go to `<store>/NAME`,
-away from the project.
+For a project, run `cvenv init .` in its directory (like `uv init .`). This creates `pixi.toml`
+and a git repository there (`--vcs none` to skip), names the env after the directory (`--name`
+to change), and keeps its images in `<store>/NAME`, away from the project.
 
 ## Commands
 
@@ -77,7 +75,7 @@ away from the project.
 | `cvenv info`, `cvenv list [PATTERN]` | Shows env details (`--json` for scripts), or installed packages |
 | `cvenv task …` | Manages pixi tasks |
 | `cvenv move NAME DEST` | Moves an env to another directory |
-| `cvenv share NAME`, `cvenv register PATH` | Shares an env with your group (kept across rebuilds; `--private` undoes it), or adds a shared one |
+| `cvenv share NAME`, `cvenv register PATH` | Shares an env with your group (`--private` undoes it), or adds a shared one |
 | `cvenv unregister NAME [--delete]` | Forgets an env, optionally deleting its files |
 | `cvenv config [get\|set\|unset KEY [VALUE]]` | Shows or changes settings |
 | `cvenv self-update` | Updates cvenv to the latest release (`--check`, `--version VER`, `--verify-attestation`) |
@@ -128,9 +126,8 @@ cvenv run --env oldenv python -c "import numpy"   # check that it works
 rm -rf /project/me/envs/oldenv.cvenv-orig-*      # then delete the original files
 ```
 
-The original path (`/project/me/envs/oldenv/bin/python`) keeps working. To try the env before
-replacing anything, leave out `--replace` and run `cvenv wrap-install oldenv /project/me/envs/oldenv
---replace` later.
+The original path (`/project/me/envs/oldenv/bin/python`) keeps working. To try the env first,
+leave out `--replace` and add it in a second run.
 
 **Share an env with your group**
 

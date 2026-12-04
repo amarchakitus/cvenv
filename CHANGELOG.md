@@ -7,6 +7,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `cvenv envs --json` and `cvenv info --json` print machine-readable output (stable field
+  names, sizes in bytes) for scripts.
+
+### Changed
+
+- Error messages are shorter: what went wrong on the `error:` line, the fix on a separate
+  `hint:` line.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added

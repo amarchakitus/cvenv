@@ -10,6 +10,8 @@ CVENV_DEBUG=1 cvenv run --env NAME CMD  # the exact container/mount command
 less <env>/.cvenv/build.log             # last local build; build-<jobid>.log for Slurm builds
 ```
 
+Errors are often followed by a `cvenv: hint:` line with the fix.
+
 ## Where the fixes go
 
 Fixes below edit the env's **manifest**: the file shown as `manifest` by `cvenv info --env NAME`.
@@ -167,32 +169,26 @@ to their default locations in `$HOME`.
 
 ## "is mounted by another user on this node"
 
-**Symptom:** a command of a shared squashfuse env fails with `... is mounted by another user on
-this node`.
+**Cause:** FUSE mounts belong to the user who made them; another user has this shared squashfuse
+env mounted on this node. A mount left by their killed squashfuse stays theirs until they run a
+cvenv command of the env on that node, or root clears it.
 
-**Cause:** FUSE mounts belong to the user who made them, and another user has this env mounted on
-this node. If their squashfuse was killed (e.g. at the end of a job), the mount is stale but
-still theirs.
+**Fix:** use another node, or wait until the mount is idle and goes away. See
+[backends](backends.md#limitations).
 
-**Fix:** use another node, or wait until their mount is idle and unmounts itself. A stale mount of
-another user can only be cleared by that user (any cvenv command of the env on that node) or by
-root. See the limitations in [backends](backends.md#limitations).
+## "FUSE on this node can't mount over ... (a wrap-install stub)"
 
-## "is not empty (a wrap-install stub), and FUSE on this node refuses to mount over it"
+**Cause:** the squashfuse is built for FUSE 3, but the node only has FUSE 2's `fusermount`, which
+refuses non-empty mount points.
 
-**Cause:** the node's FUSE can't mount an image over a non-empty directory: the squashfuse is
-built for FUSE 3, but the node has only FUSE 2's `fusermount` (no `fusermount3`).
-
-**Fix:** install FUSE 3 on the nodes (package `fuse3`), or use a squashfuse built for the node's
-FUSE 2 (`cvenv config set squashfuse /path/to/squashfuse_ll`); cvenv passes `-o nonempty` to it.
-Until then, keep the original tree (`wrap-install` without `--replace`).
+**Fix:** install FUSE 3 (`fusermount3`) on the nodes, or use a squashfuse built for FUSE 2
+(`cvenv config set squashfuse PATH`; cvenv passes it `-o nonempty`). Until then, keep the
+original tree (`wrap-install` without `--replace`).
 
 ## Apptainer builds fail without user namespaces
 
-**Symptom:** `cvenv rebuild` fails early with an error about user namespaces or `fakeroot`.
-
-**Fix:** pass build flags through cvenv: `cvenv config set build-apptainer-args --fakeroot`, or
-per env `build-apptainer-args = ["--fakeroot"]` under `[tool.cvenv]`.
+**Fix:** `cvenv config set build-apptainer-args --fakeroot`, or per env
+`build-apptainer-args = ["--fakeroot"]` under `[tool.cvenv]`.
 
 ## Leftover processes after Ctrl-C or a dropped session
 
