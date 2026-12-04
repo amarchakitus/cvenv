@@ -243,10 +243,34 @@ pub struct EnvFile {
         skip_serializing_if = "Option::is_none"
     )]
     pub share: Option<Option<ShareSpec>>,
-    /// Shared by cvenv <= 0.5.x (which recorded nothing): rebuilds keep the old mount point's
-    /// group/other bits. Set by the first rebuild that finds them; cleared by `cvenv share`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub legacy_share: bool,
+    /// Shared by cvenv <= 0.5.x (which recorded nothing): the mount point's mode and group,
+    /// found by the first rebuild and given to every later mount point (so a busy old mount
+    /// point can't lose them). Cleared by `cvenv share`.
+    #[serde(
+        default,
+        deserialize_with = "legacy_share_compat",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub legacy_share: Option<LegacyShare>,
+}
+
+/// Mount point permissions of an env shared by cvenv <= 0.5.x (see `EnvFile::legacy_share`).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LegacyShare {
+    pub mode: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gid: Option<u32>,
+}
+
+/// `legacy_share` as written by development builds (`true`): read as unknown (None), so the
+/// next rebuild records it properly; a value that isn't an object doesn't break env.json.
+fn legacy_share_compat<'de, D>(d: D) -> std::result::Result<Option<LegacyShare>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(serde_json::Value::deserialize(d)
+        .ok()
+        .and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// For `Option<Option<T>>` fields: a present `null` is `Some(None)`, an absent key `None`.
@@ -389,19 +413,19 @@ impl Env {
             }
         };
         ef.share = Some(share);
-        ef.legacy_share = false;
+        ef.legacy_share = None;
         write_json(&path, &ef)
     }
 
     /// See `EnvFile::legacy_share`.
-    pub fn legacy_share(&self) -> bool {
-        read_json::<EnvFile>(&self.art().join(ENV_FILE)).is_some_and(|f| f.legacy_share)
+    pub fn legacy_share(&self) -> Option<LegacyShare> {
+        read_json::<EnvFile>(&self.art().join(ENV_FILE)).and_then(|f| f.legacy_share)
     }
 
-    pub fn set_legacy_share(&self) -> Result<()> {
+    pub fn set_legacy_share(&self, ls: LegacyShare) -> Result<()> {
         let path = self.art().join(ENV_FILE);
         if let Some(mut ef) = read_json::<EnvFile>(&path) {
-            ef.legacy_share = true;
+            ef.legacy_share = Some(ls);
             write_json(&path, &ef)?;
         }
         Ok(())
@@ -1216,6 +1240,27 @@ mod tests {
     }
 
     #[test]
+    fn legacy_share_reads_old_flags_as_unknown() {
+        let parse = |extra: &str| {
+            serde_json::from_str::<EnvFile>(&format!(
+                r#"{{"name": "x", "manifest": "pixi.toml"{}}}"#,
+                extra
+            ))
+            .unwrap()
+            .legacy_share
+        };
+        assert_eq!(parse(""), None);
+        assert_eq!(parse(r#", "legacy_share": true"#), None);
+        assert_eq!(
+            parse(r#", "legacy_share": {"mode": 504, "gid": 7}"#),
+            Some(LegacyShare {
+                mode: 0o770,
+                gid: Some(7)
+            })
+        );
+    }
+
+    #[test]
     fn share_record_has_three_states() {
         let parse = |s: &str| -> Option<Option<ShareSpec>> {
             serde_json::from_str::<EnvFile>(&format!(
@@ -1243,7 +1288,7 @@ mod tests {
             pixi_env: "default".into(),
             id: None,
             share,
-            legacy_share: false,
+            legacy_share: None,
         };
         assert!(!serde_json::to_string(&ef(None)).unwrap().contains("share"));
         assert!(serde_json::to_string(&ef(Some(None)))

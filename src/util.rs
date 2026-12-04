@@ -554,6 +554,21 @@ pub fn now_iso() -> String {
         .to_string()
 }
 
+/// Whether `gid` is this user's own private group (a user private group: named like the
+/// user, the primary group, no listed members). Group write there shares with nobody.
+pub fn is_private_primary_group(gid: u32) -> bool {
+    if gid != unsafe { libc::getegid() } {
+        return false;
+    }
+    let g = unsafe { libc::getgrgid(gid) };
+    if g.is_null() {
+        return false;
+    }
+    let (name, members) = unsafe { (std::ffi::CStr::from_ptr((*g).gr_name), (*g).gr_mem) };
+    let no_members = members.is_null() || unsafe { (*members).is_null() };
+    no_members && name.to_string_lossy() == username()
+}
+
 pub fn username() -> String {
     std::env::var("USER")
         .ok()
