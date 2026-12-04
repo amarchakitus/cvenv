@@ -1032,16 +1032,25 @@ pub fn after_delete(install_path: &Path, backend: Backend) {
 /// Envs replaced before `replaced` was recorded (cvenv <= 0.5.1): record it once the stub
 /// is visible (not mounted over), so later checks don't depend on the mount state.
 pub fn note_replaced(env: &Env) {
-    if env.unregistered || env.kind != Kind::WrapInstall {
+    if env.unregistered || env.kind != Kind::WrapInstall || !env.is_owner() {
         return;
     }
-    if let Some(mut m) = env.meta() {
-        if let Some(ip) = &m.install_path {
-            if !m.replaced && ip.join(STUB_MARKER).exists() {
-                m.replaced = true;
-                let _ = write_json(&env.meta_path(), &m);
-            }
-        }
+    let needs = |m: &crate::env::Meta| {
+        !m.replaced
+            && m.install_path
+                .as_deref()
+                .is_some_and(|ip| ip.join(STUB_MARKER).exists())
+    };
+    if !env.meta().is_some_and(|m| needs(&m)) {
+        return;
+    }
+    // under the build lock, re-read: a build may be writing image.json right now
+    let Ok(_lock) = crate::util::lock_file(&env.art().join(".build.lock"), false, &env.name) else {
+        return;
+    };
+    if let Some(mut m) = env.meta().filter(|m| needs(m)) {
+        m.replaced = true;
+        let _ = write_json(&env.meta_path(), &m);
     }
 }
 
