@@ -253,6 +253,16 @@ pub fn default_base_image() -> String {
         .unwrap_or_else(|| DEFAULT_BASE_IMAGE.to_string())
 }
 
+/// A hint for a failed `apptainer build`, from its log: SingularityCE (and Apptainer without
+/// user namespaces) refuse unprivileged builds unless asked for `--fakeroot`.
+fn build_failure_hint(log: &str, args: &[String]) -> Option<&'static str> {
+    let needs_fakeroot = log.contains("required to build this source as a non-root user");
+    (needs_fakeroot && !args.iter().any(|a| a == "--fakeroot")).then_some(
+        "`cvenv config set build-apptainer-args --fakeroot`, or per env \
+         `build-apptainer-args = [\"--fakeroot\"]` under `[tool.cvenv]`",
+    )
+}
+
 /// Extra `apptainer build` arguments: the `build-apptainer-args` setting (shell words), then
 /// the env's `[tool.cvenv] build-apptainer-args` list (e.g. `--fakeroot` where unprivileged
 /// user namespaces are disabled). Not part of `build_cfg_hash`: they don't change the image.
@@ -544,11 +554,16 @@ pub fn build_env(
         if !keep_build_dir {
             remove_tree(&work);
         }
-        bail!(
+        let msg = format!(
             "build failed ({}); the previous image (if any) is untouched. Log: {}",
             status,
             log_path.display()
         );
+        let log_text = fs::read_to_string(&log_path).unwrap_or_default();
+        if let Some(h) = build_failure_hint(&log_text, &args) {
+            return Err(crate::util::hinted(msg, h));
+        }
+        bail!(msg);
     }
 
     // Atomic swap: running jobs keep using the old (now unlinked) image.
@@ -1005,5 +1020,14 @@ mod tests {
         );
         let (v, _) = build_bind_path(Path::new("/opt/bin/singularity"), &binds);
         assert_eq!(v, "SINGULARITY_BINDPATH");
+    }
+
+    #[test]
+    fn fakeroot_hint_only_when_missing() {
+        let log = "FATAL:   --remote, --fakeroot, or the proot command are required to build \
+                   this source as a non-root user\n";
+        assert!(build_failure_hint(log, &["build".into()]).is_some());
+        assert!(build_failure_hint(log, &["build".into(), "--fakeroot".into()]).is_none());
+        assert!(build_failure_hint("FATAL: some other error", &[]).is_none());
     }
 }
