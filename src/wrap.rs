@@ -99,14 +99,29 @@ fn local_image_path(r: &str) -> String {
         .to_string()
 }
 
-/// A `--base-image` as recorded: a local image becomes its absolute path, anything else
+/// A `--base-image` as recorded: a local image becomes `localimage://` and its absolute path
+/// (the marker keeps it local even if the file is moved, or not named `*.sif`), anything else
 /// (`docker://...`, `ubuntu:24.04`) stays as given.
 fn stored_base_image(r: &str) -> String {
-    if parse_base_image(r).0 == "localimage" {
-        local_image_path(r)
+    if r.starts_with("localimage://") || parse_base_image(r).0 == "localimage" {
+        format!("localimage://{}", local_image_path(r))
     } else {
         r.to_string()
     }
+}
+
+/// The directory a local `--base-image` names (with or without `localimage://`), if it is one.
+fn local_base_dir(r: &str) -> Option<PathBuf> {
+    if r.contains("://") && !r.starts_with("localimage://") {
+        return None;
+    }
+    Some(PathBuf::from(local_image_path(r))).filter(|p| p.is_dir())
+}
+
+/// Whether two recorded base images (`stored_base_image`) are the same: a local one with or
+/// without `localimage://`.
+fn same_base_image(a: &str, b: &str) -> bool {
+    a.strip_prefix("localimage://").unwrap_or(a) == b.strip_prefix("localimage://").unwrap_or(b)
 }
 
 /// Put `source` at `dest`: pull a remote image, copy a local one, or symlink it (`link`).
@@ -548,6 +563,21 @@ pub fn cmd_wrap_install(
     } else {
         clean_bin_dirs(&opts.bin_dirs)?
     };
+    let backend = select_backend(None, opts.backend, Kind::WrapInstall)?;
+    if backend == Backend::Squashfuse && opts.base_image.is_some() {
+        warn("--base-image is ignored by the squashfuse backend (the tree runs on the host OS)");
+    } else if let Some(p) = opts.base_image.as_deref().and_then(local_base_dir) {
+        // copied as the env's image file: a sandbox directory can't be (refused before
+        // anything is created)
+        crate::bail_hint!(
+            format!(
+                "build an image from it first: `apptainer build base.sif {}`",
+                q(&p.display().to_string())
+            ),
+            "--base-image {} is a directory; a base image must be an image file",
+            opts.base_image.as_deref().unwrap_or_default()
+        );
+    }
     let dir = new_env_dir(name, path)?;
     let cfg_file = dir.join(WRAP_CFG);
     if !cfg_file.exists() {
@@ -563,10 +593,6 @@ pub fn cmd_wrap_install(
             created: None,
         },
     );
-    let backend = select_backend(None, opts.backend, Kind::WrapInstall)?;
-    if backend == Backend::Squashfuse && opts.base_image.is_some() {
-        warn("--base-image is ignored by the squashfuse backend (the tree runs on the host OS)");
-    }
     let base = opts
         .base_image
         .as_deref()
@@ -621,7 +647,9 @@ fn check_replace_flags(
             .base_image
             .as_deref()
             // as typed too: cvenv <= 0.6.1 recorded relative paths as given
-            .is_some_and(|b| b != meta.base_image && stored_base_image(b) != meta.base_image)
+            .is_some_and(|b| {
+                b != meta.base_image && !same_base_image(&stored_base_image(b), &meta.base_image)
+            })
     {
         differ.push("--base-image");
     }
@@ -1157,9 +1185,35 @@ mod tests {
             "docker://ubuntu:24.04"
         );
         assert_eq!(stored_base_image("ubuntu:24.04"), "ubuntu:24.04");
+        // an explicit prefix stays too (a file not named *.sif is local only with it)
+        assert_eq!(
+            stored_base_image("localimage://./base.img"),
+            format!("localimage://{}", cwd.join("base.img").display())
+        );
+        assert_eq!(
+            parse_base_image(&stored_base_image("localimage://./base.img")).0,
+            "localimage"
+        );
+        // the same base, with or without the prefix
+        assert!(same_base_image(
+            &stored_base_image("localimage://./base.sif"),
+            &stored_base_image("./base.sif")
+        ));
+        assert!(!same_base_image("docker://ubuntu:24.04", "ubuntu:24.04"));
+        // a directory, with or without the prefix (or a .sif name)
+        let d = std::env::temp_dir().join(format!("cvenv-test-sandbox-{}.sif", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        assert_eq!(local_base_dir(&d.display().to_string()), Some(d.clone()));
+        assert_eq!(
+            local_base_dir(&format!("localimage://{}", d.display())),
+            Some(d.clone())
+        );
+        assert_eq!(local_base_dir("docker://ubuntu:24.04"), None);
+        let _ = fs::remove_dir_all(&d);
         assert_eq!(
             stored_base_image("base.sif"),
-            cwd.join("base.sif").display().to_string()
+            format!("localimage://{}", cwd.join("base.sif").display())
         );
     }
 }
