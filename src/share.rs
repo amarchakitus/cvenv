@@ -153,9 +153,10 @@ pub fn open_mount_point(mp: &Path, spec: &ShareSpec, wrap_install: bool) -> bool
             }
             run("chmod", &[if spec.world { "g+x,o+x" } else { "g+x" }], d);
         }
-        // the mount point is the user's own tree for wrap-install envs: leave its group
-        if let Some(g) = group {
-            run("chgrp", &[g], mp);
+        // the mount point is the user's own tree for wrap-install envs: leave its group.
+        // Without the group, group bits would open it to our primary group instead.
+        if group.is_some_and(|g| !run("chgrp", &[g], mp)) {
+            return false;
         }
     }
     // r: `read_dir` to check the mount; w: fusermount needs it; x: to enter it
@@ -165,8 +166,12 @@ pub fn open_mount_point(mp: &Path, spec: &ShareSpec, wrap_install: bool) -> bool
 
 /// Let `spec`'s users read the file `f` (a new image, before commands switch to it).
 pub fn open_file(f: &Path, spec: &ShareSpec) -> bool {
-    if let Some(g) = spec.group.as_deref() {
-        run("chgrp", &[g], f);
+    if spec
+        .group
+        .as_deref()
+        .is_some_and(|g| !run("chgrp", &[g], f))
+    {
+        return false;
     }
     run("chmod", &[if spec.world { "g+r,o+r" } else { "g+r" }], f)
 }
