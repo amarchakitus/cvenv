@@ -230,6 +230,12 @@ fn apptainer_conf(app: &Path) -> Option<PathBuf> {
 /// as is: no symlink along it exists in the container.
 fn path_in_binds(p: &Path, binds: &[PathBuf]) -> PathBuf {
     let p = crate::util::absolute(p);
+    // host `/` is never bound over the container's `/`
+    let binds: Vec<PathBuf> = binds
+        .iter()
+        .map(|b| crate::util::absolute(b))
+        .filter(|b| b != Path::new("/"))
+        .collect();
     if !binds.iter().any(|b| is_under(&p, b)) {
         return p;
     }
@@ -242,12 +248,7 @@ fn path_in_binds(p: &Path, binds: &[PathBuf]) -> PathBuf {
     // be a link the outer bind exposes
     let outer: Vec<&PathBuf> = binds
         .iter()
-        .filter(|b| {
-            let bn = crate::util::absolute(b);
-            !binds
-                .iter()
-                .any(|o| crate::util::absolute(o) != bn && is_under(&bn, o))
-        })
+        .filter(|b| !binds.iter().any(|o| o != *b && is_under(b, o)))
         .collect();
     // the real path itself is bound: use it as is
     if outer.iter().any(|b| is_under(&real, b)) {
@@ -270,7 +271,8 @@ fn site_bind_paths(app: &Path) -> Vec<PathBuf> {
         PathBuf::from("/tmp"),
         PathBuf::from("/var/tmp"),
     ];
-    if let Ok(cwd) = std::env::current_dir() {
+    // the working directory, unless `/` (never bound over the container's `/`)
+    if let Some(cwd) = std::env::current_dir().ok().filter(|d| d != Path::new("/")) {
         v.push(cwd);
     }
     if let Some(conf) = apptainer_conf(app) {
@@ -1054,6 +1056,12 @@ mod tests {
             real
         );
         assert_eq!(path_in_binds(&real, &[t.join("link")]), real);
+        // `/` (a working directory of `/`) binds nothing
+        assert_eq!(path_in_binds(&via_link, &[PathBuf::from("/")]), via_link);
+        assert_eq!(
+            path_in_binds(&via_link, &[PathBuf::from("/"), t.clone()]),
+            real
+        );
         let _ = fs::remove_dir_all(&t);
     }
 }
