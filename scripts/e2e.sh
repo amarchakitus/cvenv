@@ -407,6 +407,8 @@ assert_eq "$OUT" 42 "pixi task of an env built through a symlinked store"
 if [ "$BACKEND" = apptainer ]; then
     cv_all rebuild --env symenv --incremental
     case "$OUT" in *"moved since"*) fail "--incremental refused a symlinked path as moved" ;; esac
+    cv_out run --env symenv answer
+    assert_eq "$OUT" 42 "pixi task after an incremental rebuild through a symlinked store"
 fi
 # moved by its real path: the registered manifest (under the symlinked path) moves along
 cv move "$STORE/symenv" "$T/work/symenv-moved"
