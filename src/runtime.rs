@@ -595,10 +595,11 @@ pub fn write_shim_link(env: &Env) -> Result<()> {
     if fs::read_link(&link).map(|t| t == exe).unwrap_or(false) {
         return Ok(());
     }
-    let tmp = d.join(format!(".{}.tmp", SHIM_LINK));
-    let _ = fs::remove_file(&tmp);
+    let tmp = crate::util::unique_tmp(&d, SHIM_LINK);
     std::os::unix::fs::symlink(&exe, &tmp)?;
-    fs::rename(&tmp, &link)?;
+    fs::rename(&tmp, &link).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })?;
     Ok(())
 }
 
@@ -629,8 +630,7 @@ fn ensure_symlink(dir: &Path, name: &str, target: &Path) -> Result<()> {
     if fs::read_link(&p).is_ok_and(|t| t == target) {
         return Ok(());
     }
-    let tmp = dir.join(format!(".{}.tmp-{}", name, std::process::id()));
-    let _ = fs::remove_file(&tmp);
+    let tmp = crate::util::unique_tmp(dir, name);
     std::os::unix::fs::symlink(target, &tmp)?;
     fs::rename(&tmp, &p).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
@@ -658,10 +658,12 @@ pub fn write_layer(env: &Env, exec_paths: &BTreeMap<String, String>) -> Result<(
     }
     for e in fs::read_dir(&d)?.filter_map(|e| e.ok()) {
         let n = e.file_name().to_string_lossy().to_string();
-        if !(valid_command(&n) && exec_paths.contains_key(&n)) {
+        // dotfiles: other processes' temporary links
+        if !n.starts_with('.') && !(valid_command(&n) && exec_paths.contains_key(&n)) {
             let _ = fs::remove_file(e.path());
         }
     }
+    crate::util::remove_stale_temps(&d);
     Ok(())
 }
 
@@ -684,10 +686,12 @@ pub fn write_shims(env: &Env, bins: &[String]) -> Result<usize> {
     for e in fs::read_dir(&d)?.filter_map(|e| e.ok()) {
         let n = e.file_name().to_string_lossy().to_string();
         let is_link = e.file_type().map(|t| t.is_symlink()).unwrap_or(false);
-        if n != SHIM_LINK && is_link && !want.contains(&n) {
+        // dotfiles: the shim link and other processes' temporary links
+        if !n.starts_with('.') && is_link && !want.contains(&n) {
             let _ = fs::remove_file(e.path());
         }
     }
+    crate::util::remove_stale_temps(&d);
     write_activate_script(env)?;
     Ok(want.len())
 }
