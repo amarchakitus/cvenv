@@ -4,7 +4,7 @@
 
 use crate::env::{Backend, Env, Kind, ShareSpec};
 use crate::squash::{self, MountState};
-use crate::util::{info, warn};
+use crate::util::{info, warn, warn_hint};
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -91,11 +91,13 @@ pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
     };
     for t in &targets {
         if squash::state(t) != MountState::NotMounted {
-            warn(&format!(
-                "{} is mounted on this node, so its permissions can't be changed now; re-run \
-                 `cvenv share` once it is unmounted",
-                t.display()
-            ));
+            warn_hint(
+                &format!(
+                    "{} is mounted on this node; its permissions were not changed",
+                    t.display()
+                ),
+                "run `cvenv share` again once it is unmounted",
+            );
             continue;
         }
         if let Some(g) = group {
@@ -145,10 +147,10 @@ pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
             }
         } else {
             warn(&format!(
-                "could not give {} access to the mount point {} (mounted on this node?); others \
-                 can't mount the image until it is",
-                who,
-                mp.display()
+                "could not open the mount point {} to {} (mounted on this node?); others can't \
+                 mount the image until it is",
+                mp.display(),
+                who
             ));
         }
     }
@@ -197,12 +199,13 @@ pub fn make_private(e: &Env) -> Result<()> {
     e.set_share(None)?;
     if e.is_pixi() && !e.manifest_inside() {
         let md = e.manifest_dir();
-        warn(&format!(
-            "the project directory {} stays readable for others (an earlier `cvenv share` opened \
-             it); to close it too: chmod -R go-rwx {}",
-            md.display(),
-            crate::util::qp(&md)
-        ));
+        warn_hint(
+            &format!(
+                "the project directory {} stays readable for others",
+                md.display()
+            ),
+            &format!("chmod -R go-rwx {}", crate::util::qp(&md)),
+        );
     }
     if !failed.is_empty() {
         bail!("chmod go-rwx failed for: {}", failed.join(", "));

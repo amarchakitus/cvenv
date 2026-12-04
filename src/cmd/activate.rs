@@ -2,18 +2,17 @@
 
 use crate::env::{resolve_env, warn_if_stale};
 use crate::runtime;
-use crate::util::{die, info, stdout_is_tty};
+use crate::util::{die, die_hint, info, stdout_is_tty};
 use anyhow::Result;
 
 pub(crate) fn cmd_activate(name: Option<&str>) -> Result<()> {
     let e = resolve_env(name, false, true)?;
     if stdout_is_tty() {
-        die(
+        die_hint(
+            "`cvenv activate` must change your current shell",
             &format!(
-                "`cvenv activate` must change your current shell. Either add\n    eval \"$(cvenv shell-init)\"\n\
-                 to ~/.bashrc (then `cvenv activate {n}` just works), or run\n    eval \"$(cvenv activate {n})\"   or   source {a}/activate",
-                n = e.selector(),
-                a = e.art().display()
+                "add `eval \"$(cvenv shell-init)\"` to ~/.bashrc, or run `source {}/activate`",
+                e.art().display()
             ),
             2,
         );

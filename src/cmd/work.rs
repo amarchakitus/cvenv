@@ -211,13 +211,12 @@ pub(crate) fn cmd_shell(argv: &[String]) -> Result<()> {
 
 pub(crate) fn require_pixi(e: &Env, verb: &str) -> Result<()> {
     if !e.is_pixi() {
-        bail!(
-            "`cvenv {}` needs a pixi env, but '{}' is a {} env (it has no pixi manifest). \
-             Settings for wrapped envs live in {}",
+        crate::bail_hint!(
+            format!("its settings are in {}", e.manifest.display()),
+            "`cvenv {}` needs a pixi env; '{}' is a {} env",
             verb,
             e.name,
-            e.kind.label(),
-            e.manifest.display()
+            e.kind.label()
         );
     }
     Ok(())

@@ -106,9 +106,9 @@ pub fn find_apptainer() -> Result<PathBuf> {
             return Ok(p);
         }
     }
-    bail!(
-        "apptainer not found. Load it (e.g. `module load apptainer`) or run \
-         `cvenv config set apptainer /path/to/apptainer` (installation.sh does this)"
+    crate::bail_hint!(
+        "load it (e.g. `module load apptainer`) or `cvenv config set apptainer PATH`",
+        "apptainer not found"
     )
 }
 
@@ -121,7 +121,9 @@ pub fn select_backend(
 ) -> Result<Backend> {
     if kind == Kind::Wrap {
         if requested == Some(Backend::Squashfuse) {
-            bail!("`cvenv wrap` runs existing container images and needs Apptainer; the squashfuse backend can't run them");
+            bail!(
+                "`cvenv wrap` needs Apptainer: the squashfuse backend can't run container images"
+            );
         }
         return Ok(Backend::Apptainer);
     }
@@ -152,10 +154,10 @@ pub fn select_backend(
     if crate::squash::find_squashfuse().is_ok() {
         return Ok(Backend::Squashfuse);
     }
-    bail!(
-        "neither apptainer nor squashfuse was found. Install one of them (installation.sh can fetch \
-         squashfuse on Debian/Ubuntu), or point cvenv at it: `cvenv config set apptainer PATH` / \
-         `cvenv config set squashfuse PATH`"
+    crate::bail_hint!(
+        "install one (installation.sh can fetch squashfuse), or `cvenv config set apptainer PATH` \
+         (or `squashfuse PATH`)",
+        "neither apptainer nor squashfuse found"
     )
 }
 

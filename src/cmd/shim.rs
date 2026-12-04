@@ -33,20 +33,24 @@ pub(crate) fn shim_main(shim_dir: &Path, prog: &str, args: &[String]) -> Result<
             .filter(|a| !a.starts_with('-'))
             .collect();
         if !env.is_pixi() {
-            bail!(
-                "`pip install` cannot modify the read-only image of the wrapped env '{}' (and would \
-                 litter ~/.local).\n    Change the packages in the original {} and run `{}`.\n    \
-                 (set CVENV_ALLOW_PIP=1 to run pip anyway)",
-                env.name,
-                if env.kind == Kind::Wrap { "image" } else { "installation" },
-                env.rebuild_hint()
+            crate::bail_hint!(
+                format!(
+                    "change the packages in the original {}, then `{}` (CVENV_ALLOW_PIP=1 runs pip anyway)",
+                    if env.kind == Kind::Wrap { "image" } else { "installation" },
+                    env.rebuild_hint()
+                ),
+                "`pip install` can't change the read-only image of env '{}'",
+                env.name
             );
         }
-        bail!(
-            "`pip install` cannot modify the read-only image (and would litter ~/.local).\n    \
-             Use `cvenv add --pypi {}` and then `{}`.\n    (set CVENV_ALLOW_PIP=1 to run pip anyway)",
-            pkgs.join(" "),
-            env.rebuild_hint()
+        crate::bail_hint!(
+            format!(
+                "`cvenv add --pypi {}`, then `{}` (CVENV_ALLOW_PIP=1 runs pip anyway)",
+                pkgs.join(" "),
+                env.rebuild_hint()
+            ),
+            "`pip install` can't change the read-only image of env '{}'",
+            env.name
         );
     }
     if !env.built() {
@@ -63,18 +67,16 @@ pub(crate) fn shim_main(shim_dir: &Path, prog: &str, args: &[String]) -> Result<
             .unwrap_or(false)
     {
         if !env.is_pixi() {
-            bail!(
-                "the wrapped env '{}' has no {} (the shim only stops a host pip from installing \
-                 into ~/.local)",
-                env.name,
-                prog
-            );
+            bail!("env '{}' has no {}", env.name, prog);
         }
-        bail!(
-            "env '{}' has no {}. Add packages with `cvenv add --pypi PKG` (or `cvenv add pip`), then `{}`",
+        crate::bail_hint!(
+            format!(
+                "`cvenv add pip` (or `cvenv add --pypi PKG`), then `{}`",
+                env.rebuild_hint()
+            ),
+            "env '{}' has no {}",
             env.name,
-            prog,
-            env.rebuild_hint()
+            prog
         );
     }
     warn_if_stale(&env);

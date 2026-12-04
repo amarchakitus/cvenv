@@ -11,15 +11,15 @@ use std::process::Command;
 /// Refuse to touch the files of an env that isn't this user's, or that is being built.
 pub(crate) fn require_own_idle(e: &Env, verb: &str) -> Result<()> {
     if e.unregistered {
-        bail!(
-            "{} is not an env in your registry (register it first, or ask its owner to {} it)",
-            e.path.display(),
-            verb
+        crate::bail_hint!(
+            format!("register it first, or ask its owner to {} it", verb),
+            "{} is not in your registry",
+            e.path.display()
         );
     }
     if build::is_building(e) {
         bail!(
-            "env '{}' is being built right now; {} it once the build has finished",
+            "env '{}' is being built; {} it once the build has finished",
             e.name,
             verb
         );
@@ -37,17 +37,18 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
         if let Some(ip) = e.meta().and_then(|m| m.install_path) {
             match squash::state(&ip) {
                 squash::MountState::NotMounted => {}
-                squash::MountState::Foreign => bail!(
-                    "{} is mounted by another user on this node; move the env once that mount is gone",
+                squash::MountState::Foreign => crate::bail_hint!(
+                    "move the env once that mount is gone",
+                    "{} is mounted by another user on this node",
                     ip.display()
                 ),
                 _ => {
                     if !squash::unmount(&ip, false)
                         || squash::state(&ip) != squash::MountState::NotMounted
                     {
-                        bail!(
-                            "{} is mounted and in use (a running job?); move the env once it is idle \
-                             (it unmounts by itself after `mount-timeout` seconds)",
+                        crate::bail_hint!(
+                            "move the env once it is idle; it unmounts itself after `mount-timeout` seconds",
+                            "{} is mounted and in use",
                             ip.display()
                         );
                     }
@@ -113,7 +114,7 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
     info(&format!("moved '{}' to {}", name, dest.display()));
     if e.is_pixi() && e.manifest_inside() && moved.built() {
         info(&format!(
-            "the image keeps working as-is; run `cvenv rebuild --env {}` if you use pixi tasks or editable/path dependencies",
+            "pixi tasks and editable/path dependencies need `cvenv rebuild --env {}`",
             name
         ));
     }
@@ -254,11 +255,7 @@ pub(crate) fn cmd_share(sel: &str, world: bool, group: Option<&str>, private: bo
     e.set_share(Some(spec))?;
     let (targets, mount_points) = share::targets(&e);
     if !mount_points.is_empty() {
-        warn(
-            "squashfuse mounts are private to the user who made them: two users can't use this env \
-             on the same node at the same time (the second one gets an error until the first \
-             one's mount is idle and unmounted)",
-        );
+        warn("squashfuse mounts belong to one user: two users can't use this env on the same node at once");
     }
     // every parent directory needs the x bit for others to reach the env
     let bit = if world { 0o001 } else { 0o010 };
@@ -312,7 +309,7 @@ pub(crate) fn cmd_share(sel: &str, world: bool, group: Option<&str>, private: bo
         ));
     }
     println!(
-        "Others can now use it with:\n    cvenv register {p}              # once, then `cvenv activate {n}`\n    cvenv run --env {p} CMD\n    {p}/.cvenv/bin/python ...        # the shims work directly",
+        "Others can use it with:\n  cvenv register {p}   # once; then `cvenv activate {n}`\n  cvenv run --env {p} CMD\n  {p}/.cvenv/bin/python ...",
         p = e.path.display(),
         n = e.name
     );

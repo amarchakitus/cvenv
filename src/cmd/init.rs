@@ -2,7 +2,7 @@
 
 use crate::env::{find_manifest, load_registry, update_registry, valid_name, Env, Kind, Record};
 use crate::runtime::find_pixi;
-use crate::util::{expand, info, is_under, now_iso, remove_tree, warn};
+use crate::util::{expand, info, is_under, now_iso, remove_tree, warn, warn_hint};
 use crate::{config, env, runtime, util};
 use anyhow::{bail, Context, Result};
 use std::fs;
@@ -157,7 +157,7 @@ pub(crate) fn cmd_init(
         (mf, true, !existed)
     };
     if cuda.is_some() && !created {
-        warn("--cuda only applies to newly created manifests; add [system-requirements] by hand");
+        warn("--cuda only applies to new manifests; add [system-requirements] cuda by hand");
     }
 
     // like `uv init`: a git repo for new projects, never nested in an existing one
@@ -270,9 +270,8 @@ pub(crate) fn cmd_init(
     }
     info(&format!("created env '{}' in {}", name, path.display()));
     println!(
-        "Next steps:\n    cvenv activate {}\n    cvenv add python numpy      # edits {} only\n    cvenv rebuild               # builds the image",
-        name,
-        manifest.display()
+        "Next steps:\n  cvenv activate {}\n  cvenv add python numpy   # edits the manifest\n  cvenv rebuild            # builds the image",
+        name
     );
     Ok(())
 }
@@ -379,10 +378,11 @@ pub(crate) fn parse_requirements(file: &Path, out: &mut Vec<String>, depth: usiz
         {
             parse_requirements(&base.join(inc.trim()), out, depth + 1)?;
         } else if line.starts_with('-') {
-            warn(&format!(
-                "skipping unsupported requirements option `{}` (index URLs go in [pypi-options], editable/local packages via `cvenv add --pypi NAME --path DIR --editable`)",
-                line
-            ));
+            warn_hint(
+                &format!("skipping unsupported requirements option `{}`", line),
+                "put index URLs in [pypi-options]; add local packages with \
+                 `cvenv add --pypi NAME --path DIR --editable`",
+            );
         } else {
             out.push(line.to_string());
         }
@@ -455,7 +455,7 @@ pub(crate) fn import_requirements(manifest: &Path, file: &Path, python: &str) ->
     ));
     if !failed.is_empty() {
         warn(&format!(
-            "could not add (edit [pypi-dependencies] in {} by hand):",
+            "not added (edit [pypi-dependencies] in {} by hand):",
             manifest.display()
         ));
         for (f, why) in failed {
