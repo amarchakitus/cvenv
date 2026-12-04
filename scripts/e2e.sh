@@ -188,11 +188,13 @@ export CVENV_PIXI="$PIXI"
 export CVENV_NO_PROMPT=1
 mkdir -p "$T/tmp" "$T/work"
 # cvenv runs `git init`; the test commits. Don't depend on (or touch) the user's git config.
+# Never `git config --global`: git < 2.32 (e.g. EL8's 2.27) ignores GIT_CONFIG_GLOBAL and would
+# write ~/.gitconfig. The identity comes from the environment, which every git honours.
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL="$T/gitconfig"
-git config --global user.name "cvenv e2e"
-git config --global user.email "e2e"
-git config --global init.defaultBranch main
+printf '[init]\n\tdefaultBranch = main\n' >"$GIT_CONFIG_GLOBAL"
+export GIT_AUTHOR_NAME="cvenv e2e" GIT_AUTHOR_EMAIL="e2e@cvenv.invalid"
+export GIT_COMMITTER_NAME="cvenv e2e" GIT_COMMITTER_EMAIL="e2e@cvenv.invalid"
 # `pixi run e2e` activates cvenv's own build env: don't let its pixi/conda variables leak into
 # the pixi that cvenv runs (PIXI_HOME and the cache locations are fine to keep)
 for v in $(env | sed -n 's/^\(\(PIXI\|CONDA\)_[A-Z_]*\)=.*/\1/p'); do
