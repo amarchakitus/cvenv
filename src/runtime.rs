@@ -228,14 +228,18 @@ fn apptainer_conf(app: &Path) -> Option<PathBuf> {
 /// SingularityCE refuses a bind destination that leads through one, so the path is resolved
 /// below that directory. Otherwise `p` as is (the runtime creates it).
 fn path_in_binds(p: &Path, binds: &[PathBuf]) -> PathBuf {
-    let real = crate::util::canonical(p);
+    let p = crate::util::absolute(p);
+    let real = crate::util::canonical(&p);
     binds
         .iter()
+        // only a bound directory `p` itself leads through: anything else (e.g. a link
+        // elsewhere that points into $HOME) doesn't exist in the container
+        .filter(|b| is_under(&p, b))
         .find_map(|b| {
             let rel = real.strip_prefix(crate::util::canonical(b)).ok()?;
             Some(b.join(rel))
         })
-        .unwrap_or_else(|| p.to_path_buf())
+        .unwrap_or(p)
 }
 
 /// Directories apptainer already binds on this machine.
@@ -394,12 +398,14 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
     let first = args.first().filter(|a| !a.contains('/')).cloned();
     if env.kind == Kind::WrapInstall {
         if let Some(ip) = &meta.install_path {
+            // the tree's path in the container: also for PATH, CONDA_PREFIX and commands
+            let ip = &path_in_binds(ip, &covered);
             binds.push(format!(
                 // `ro`: the image is read-only anyway; without it Apptainer tries to open
                 // it writable and warns on every command
                 "{}:{}:ro,image-src=/",
                 env.art().join(INSTALL_SQFS).display(),
-                path_in_binds(ip, &covered).display()
+                ip.display()
             ));
             prepend.extend(
                 meta.bin_dirs
@@ -986,6 +992,9 @@ mod tests {
             path_in_binds(&via_link, &[PathBuf::from("/nonexistent")]),
             via_link
         );
+        // leads into a bound directory only through a link outside it: unchanged (the link
+        // isn't in the container)
+        assert_eq!(path_in_binds(&via_link, &[t.join("store")]), via_link);
         let _ = fs::remove_dir_all(&t);
     }
 }
