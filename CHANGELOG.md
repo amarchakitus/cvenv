@@ -22,6 +22,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `cvenv share --private` skipped mounted squashfuse mount points, and the next rebuild
   reopened them; new mount points are private unless shared. **Envs shared by cvenv <= 0.5.x
   and since rebuilt by 0.6.0 or 0.6.1 need `cvenv share` once more.**
+- `cvenv move` and `cvenv unregister --delete` of an env registered through a link to its
+  directory moved or deleted only the link.
 - `detached-environments` in `~/.pixi/config.toml` broke pixi tasks in Apptainer envs; a
   project's own `.pixi/config.toml` setting it (to anything but `false`) is refused at build
   time.

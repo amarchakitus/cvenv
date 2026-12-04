@@ -230,10 +230,9 @@ fn new_env_dir(name: &str, path: Option<String>) -> Result<PathBuf> {
     let dir = path
         .map(|p| expand(&p))
         .unwrap_or_else(|| config::store_dir().join(name));
-    for (n, r) in &reg.envs {
-        if crate::util::same_path(&r.path, &dir) {
-            bail!("{} is already used by env '{}'", dir.display(), n);
-        }
+    // registered_at: no realpath of every entry (one on a hung filesystem would stall this)
+    if let Some((n, _)) = crate::env::registered_at(&reg, &crate::util::canonical(&dir)) {
+        bail!("{} is already used by env '{}'", dir.display(), n);
     }
     crate::env::ensure_art_dir(&dir)?;
     Ok(dir)

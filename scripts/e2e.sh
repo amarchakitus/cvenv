@@ -386,6 +386,15 @@ assert_eq "$(env_path bypath)" "$T/work/bypath-moved" "path of an env moved by p
 cv unregister "$T/work/bypath-moved" --delete --yes
 assert_unregistered bypath
 assert_missing "$T/work/bypath-moved"
+# registered through a link to its directory, deleted by its real path: the real directory
+# goes (not just the link), and so does the link
+mkdir "$T/work/linked-real"
+ln -s "$T/work/linked-real" "$T/work/linked"
+cv init linked --path "$T/work/linked"
+cv unregister "$T/work/linked-real" --delete --yes
+assert_unregistered linked
+assert_missing "$T/work/linked-real"
+assert_missing "$T/work/linked"
 # built through a symlinked store, then selected by its real path: not "moved"
 ln -s "$STORE" "$T/store-link"
 CVENV_STORE="$T/store-link" cv init symenv python=3.12
