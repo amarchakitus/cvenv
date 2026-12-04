@@ -14,7 +14,8 @@
 # Environment:
 #   CVENV_E2E_BACKEND  squashfuse (default) or apptainer
 #   CVENV_E2E_KEEP=1   keep the temporary directory (printed at the end) for debugging
-#   CVENV_PIXI, CVENV_SQUASHFUSE, CVENV_APPTAINER, CVENV_PIXI_CACHE   passed to cvenv as usual
+#   CVENV_PIXI, CVENV_SQUASHFUSE, CVENV_APPTAINER, CVENV_PIXI_CACHE,
+#   CVENV_BUILD_APPTAINER_ARGS   passed to cvenv as usual
 set -eEuo pipefail   # -E: the ERR trap below also fires in functions and subshells
 
 REPO="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -174,7 +175,7 @@ trap cleanup EXIT
 for v in $(env | sed -n 's/^\(CVENV_[A-Z_]*\)=.*/\1/p'); do
     case "$v" in
         CVENV_PIXI | CVENV_SQUASHFUSE | CVENV_APPTAINER | CVENV_APPTAINER_CONF | CVENV_PIXI_CACHE \
-            | CVENV_E2E_*) ;;
+            | CVENV_BUILD_APPTAINER_ARGS | CVENV_E2E_*) ;;
         *) unset "$v" ;;
     esac
 done

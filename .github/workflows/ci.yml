@@ -210,9 +210,15 @@ jobs:
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/$deb" \
             "https://github.com/sylabs/singularity/releases/download/v${SINGULARITY_VERSION}/$deb"
           sudo apt-get update -q
-          sudo apt-get install -y -q "$RUNNER_TEMP/$deb"
-          # cvenv picks the variables (SINGULARITY_*) by the binary's name
-          echo "CVENV_APPTAINER=$(command -v singularity)" >> "$GITHUB_ENV"
+          sudo apt-get install -y -q "$RUNNER_TEMP/$deb" uidmap
+          # SingularityCE builds as a non-root user only with --fakeroot (Apptainer falls back
+          # to it by itself), which needs a subordinate ID range for the user
+          grep -q "^$USER:" /etc/subuid || sudo singularity config fakeroot --add "$USER"
+          {
+            # cvenv picks the variables (SINGULARITY_*) by the binary's name
+            echo "CVENV_APPTAINER=$(command -v singularity)"
+            echo "CVENV_BUILD_APPTAINER_ARGS=--fakeroot"
+          } >> "$GITHUB_ENV"
       - name: Allow unprivileged user namespaces
         if: matrix.backend == 'apptainer'
         run: |
