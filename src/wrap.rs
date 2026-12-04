@@ -91,6 +91,24 @@ fn cleanup_pull_dir() {
     }
 }
 
+/// A local image reference as recorded: expanded and absolute (`localimage://` dropped), but
+/// symlinks not resolved.
+fn local_image_path(r: &str) -> String {
+    crate::util::absolute(&expand(r.strip_prefix("localimage://").unwrap_or(r)))
+        .display()
+        .to_string()
+}
+
+/// A `--base-image` as recorded: a local image becomes its absolute path, anything else
+/// (`docker://...`, `ubuntu:24.04`) stays as given.
+fn stored_base_image(r: &str) -> String {
+    if parse_base_image(r).0 == "localimage" {
+        local_image_path(r)
+    } else {
+        r.to_string()
+    }
+}
+
 /// Put `source` at `dest`: pull a remote image, copy a local one, or symlink it (`link`).
 fn fetch_image(source: &str, dest: &Path, link: bool) -> Result<()> {
     let partial = PathBuf::from(format!("{}.partial", dest.display()));
@@ -120,7 +138,6 @@ fn fetch_image(source: &str, dest: &Path, link: bool) -> Result<()> {
             bail!("image not found: {}", src.display());
         }
         if link {
-            let _ = fs::remove_file(dest);
             std::os::unix::fs::symlink(&src, &partial)?;
         } else {
             info(&format!("copying {}", src.display()));
@@ -283,6 +300,13 @@ fn wrap_image(env: &Env, source: &str, opts: &WrapOpts) -> Result<()> {
     )?;
     let t0 = Instant::now();
     fetch_image(source, &env.image(), opts.link)?;
+    // a local image is recorded as an absolute path, so `cvenv rebuild` works from any
+    // directory (not resolved: a `latest.sif` link is followed again on each rebuild)
+    let source = &if is_remote(source) {
+        source.to_string()
+    } else {
+        local_image_path(source)
+    };
     let exec_paths = scan_container(&env.image(), &opts.bin_dirs, &opts.commands)?;
     if exec_paths.is_empty() {
         warn_hint(
@@ -476,6 +500,7 @@ pub fn cmd_wrap_install(
             let existing = Env::new(name, rec);
             if let (Kind::WrapInstall, Some(meta)) = (existing.kind, existing.meta()) {
                 if meta.install_path.as_deref() == Some(tree.as_path()) {
+                    check_replace_flags(&existing, &meta, &opts, path.as_deref())?;
                     return replace_existing(&existing, &meta, &tree);
                 }
             }
@@ -532,7 +557,8 @@ pub fn cmd_wrap_install(
     }
     let base = opts
         .base_image
-        .clone()
+        .as_deref()
+        .map(stored_base_image)
         .unwrap_or_else(crate::build::default_base_image);
     if let Err(e) = install_image(&env, &tree, &base, &bin_dirs, backend) {
         warn(&format!(
@@ -564,6 +590,49 @@ pub fn cmd_wrap_install(
     Ok(())
 }
 
+/// `wrap-install NAME DIR --replace` on an existing env reuses its squashed image: build
+/// flags with values other than the recorded ones would be silently ignored, so refuse them
+/// (equal ones are fine: re-running the original command with --replace added works).
+fn check_replace_flags(
+    env: &Env,
+    meta: &Meta,
+    opts: &InstallOpts,
+    path: Option<&str>,
+) -> Result<()> {
+    let mut differ = vec![];
+    if opts.backend.is_some_and(|b| b != meta.backend) {
+        differ.push("--backend");
+    }
+    // (squashfuse ignores --base-image, so it never differs there)
+    if meta.backend == Backend::Apptainer
+        && opts
+            .base_image
+            .as_deref()
+            .is_some_and(|b| stored_base_image(b) != meta.base_image)
+    {
+        differ.push("--base-image");
+    }
+    if !opts.bin_dirs.is_empty() && clean_bin_dirs(&opts.bin_dirs)? != meta.bin_dirs {
+        differ.push("--bin-dir");
+    }
+    if path.is_some_and(|p| !crate::util::same_path(&expand(p), &env.path)) {
+        differ.push("--path");
+    }
+    if !differ.is_empty() {
+        crate::bail_hint!(
+            format!(
+                "drop them: --replace reuses the squashed image; change it first with \
+                 `cvenv rebuild --env {}` (--backend), or wrap the tree as a new env",
+                env.name
+            ),
+            "env '{}' already exists with other {} values",
+            env.name,
+            differ.join(", ")
+        );
+    }
+    Ok(())
+}
+
 /// `--bin-dir` values: relative paths inside the tree (normalized, no trailing '/').
 fn clean_bin_dirs(dirs: &[String]) -> Result<Vec<String>> {
     let mut out = vec![];
@@ -582,6 +651,20 @@ fn clean_bin_dirs(dirs: &[String]) -> Result<Vec<String>> {
         let s = n.display().to_string();
         if !out.contains(&s) {
             out.push(s);
+        }
+    }
+    // `bin` and `bin/sub`: the stub's `bin` link points into .cvenv/bin, so `bin/sub` would
+    // become a link inside the shim directory
+    for a in &out {
+        if let Some(b) = out
+            .iter()
+            .find(|b| *b != a && is_under(Path::new(b), Path::new(a)))
+        {
+            bail!(
+                "--bin-dir {} is inside --bin-dir {}: give only one of them",
+                q(b),
+                q(a)
+            );
         }
     }
     Ok(out)
@@ -865,6 +948,8 @@ fn replace_with_stub(env: &Env, tree: &Path, bin_dirs: &[String]) -> Result<()> 
         m.replaced = true;
         write_json(&env.meta_path(), &m)?;
     }
+    // a shared env's new stub directory gets the env's sharing too
+    crate::share::reapply(env);
     info(&format!(
         "replaced {} with a stub; the original is at {}",
         tree.display(),
@@ -1010,4 +1095,49 @@ pub fn refresh_install(env: &Env, backend: Option<Backend>) -> Result<()> {
     ));
     install_image(env, &tree, &base, &meta.bin_dirs, backend)?;
     env.write_env_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn bin_dir_validation() {
+        assert_eq!(
+            clean_bin_dirs(&s(&["bin/", "./bin", "lib/x/bin"])).unwrap(),
+            s(&["bin", "lib/x/bin"])
+        );
+        for bad in [
+            &["bin", "bin/sub"][..],
+            &["../bin"],
+            &["."],
+            &["/abs/bin"],
+            &[""],
+        ] {
+            assert!(clean_bin_dirs(&s(bad)).is_err(), "{:?}", bad);
+        }
+    }
+
+    #[test]
+    fn local_images_are_recorded_absolute() {
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(
+            local_image_path("./x.sif"),
+            cwd.join("x.sif").display().to_string()
+        );
+        assert_eq!(local_image_path("localimage:///img/x.sif"), "/img/x.sif");
+        assert_eq!(
+            stored_base_image("docker://ubuntu:24.04"),
+            "docker://ubuntu:24.04"
+        );
+        assert_eq!(stored_base_image("ubuntu:24.04"), "ubuntu:24.04");
+        assert_eq!(
+            stored_base_image("base.sif"),
+            cwd.join("base.sif").display().to_string()
+        );
+    }
 }

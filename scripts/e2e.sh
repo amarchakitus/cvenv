@@ -527,6 +527,10 @@ if [ "$BACKEND" = apptainer ]; then
     assert_contains "$OUT" "/opt/cvenv/bin/pixi" "commands of a wrap with two --bin-dir"
     assert_contains "$OUT" "$PREFIX_IN_IMAGE/bin/python" "commands of a wrap with two --bin-dir"
     cv unregister multi --delete --yes
+    # a relative image path is recorded absolute: rebuilding from elsewhere works
+    (cd "$STORE_ENV/.cvenv" && cv wrap rel ./image.sif --link)
+    (cd / && cv rebuild --env rel)
+    cv unregister rel --delete --yes
 fi
 
 # ---------------------------------------------------------------------------
@@ -606,7 +610,10 @@ if [ "$BACKEND" = squashfuse ]; then
     assert_file "$OLD2/conda-meta/history"
     assert_missing "$OLD2/.cvenv-wrapped"
 fi
-cv wrap-install later "$OLD2" --replace
+# --replace reuses the squashed image: other build flags are refused, the recorded ones accepted
+expect_fail "--bin-dir" wrap-install later "$OLD2" --bin-dir lib --replace
+assert_file "$OLD2/conda-meta/history"   # refused before touching anything
+cv wrap-install later "$OLD2" --bin-dir bin --replace
 [ -f "$OLD2/.cvenv-wrapped" ] || fail "no stub at $OLD2 after the second --replace"
 (cd / && "$OLD2/bin/python" -c "import six") || fail "$OLD2/bin/python does not work after --replace"
 rm -rf "$OLD2".cvenv-orig-*
