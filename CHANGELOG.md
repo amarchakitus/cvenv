@@ -34,8 +34,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `wrap-install --replace` ignored conflicting flags; nested `--bin-dir` broke the stub.
 - After `cvenv move`, the shell hook could switch an active shared env to an own env of the
   same name.
-- `cvenv init .` adopted a plain `pyproject.toml` (without `[tool.pixi]`); requirements
-  files with `--hash VALUE` or `-rFILE`, and `--python "~=3.12"`, were misread.
+- `cvenv init .` adopted a plain `pyproject.toml` (without `[tool.pixi]`), and `init
+  --manifest DIR` with one said no manifest was found; requirements files with `--hash VALUE`
+  or `-rFILE`, and `--python "~=3.12"`, were misread.
 - `cvenv run NAME` treated tasks of other pixi environments as tasks; `cvenv task add NAME CMD`
   showed pixi's help when CMD had a `-h` option.
 - The `pip install` guard suggested option values (`--no-binary :all:`) as packages.

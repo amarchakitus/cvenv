@@ -96,8 +96,18 @@ pub(crate) fn cmd_init(
     });
     // created_ws: `init` created the workspace directory itself
     let (manifest, created, created_ws) = if let Some(m) = manifest {
-        let mf = find_manifest(&expand(&m))
-            .ok_or_else(|| anyhow::anyhow!("no pixi.toml/pyproject.toml found at {}", m))?;
+        let given = expand(&m);
+        let Some(mf) = find_manifest(&given) else {
+            // a directory with a plain pyproject.toml: say what is missing
+            if given.join("pyproject.toml").is_file() {
+                crate::bail_hint!(
+                    "add one (`pixi init --format pyproject`), or create a separate pixi.toml",
+                    "{} has no [tool.pixi] table",
+                    given.join("pyproject.toml").display()
+                );
+            }
+            bail!("no pixi.toml/pyproject.toml found at {}", m);
+        };
         if mf.file_name().is_some_and(|n| n == "pyproject.toml") && !env::pyproject_has_pixi(&mf) {
             warn_hint(
                 &format!("{} has no [tool.pixi] table", mf.display()),
