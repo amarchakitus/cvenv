@@ -563,10 +563,12 @@ cv share My-Project --private
 assert_no_group_bits "$SP_ENV"
 grep -q '"share": null' "$SP_ENV/.cvenv/env.json" || fail "share --private did not record the env as private"
 if [ "$BACKEND" = squashfuse ]; then
-    assert_no_group_bits "$(mount_point_of My-Project)"
+    # private, but enterable: fusermount3 mounts as root, which NFS root squashing treats as
+    # another user
+    assert_eq "$(mode_of "$(mount_point_of My-Project)")" 711 "mode of a mount point made private"
     # private stays private, also under umask 0002 (where new directories are 0775)
     (umask 002 && cv rebuild --env My-Project)
-    assert_eq "$(mode_of "$(mount_point_of My-Project)")" 700 "mode of a private env's new mount point"
+    assert_eq "$(mode_of "$(mount_point_of My-Project)")" 711 "mode of a private env's new mount point"
 
     step "legacy sharing (shared by cvenv <= 0.5.x: no record in env.json)"
     # what an older cvenv left: no "share" key, and the cvenv version in image.json
@@ -609,13 +611,13 @@ PY
     cv share My-Project --private
     as_built_by 0.6.1
     (umask 002 && cv rebuild --env My-Project)
-    assert_eq "$(mode_of "$(mount_point_of My-Project)")" 700 "mount point of an env made private by 0.6.1"
+    assert_eq "$(mode_of "$(mount_point_of My-Project)")" 711 "mount point of an env made private by 0.6.1"
     # never shared by cvenv 0.5.x under umask 0022 (mount point 0755): not a share
     unmount_below "$(dirname "$(mount_point_of My-Project)")"
     chmod 755 "$(mount_point_of My-Project)"
     as_built_by 0.5.4
     cv rebuild --env My-Project
-    assert_eq "$(mode_of "$(mount_point_of My-Project)")" 700 "mount point of a private 0.5.x env"
+    assert_eq "$(mode_of "$(mount_point_of My-Project)")" 711 "mount point of a private 0.5.x env"
     if grep -q '"legacy_share"' "$SP_ENV/.cvenv/env.json"; then
         fail "a private 0.5.x env was marked as shared"
     fi

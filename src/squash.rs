@@ -621,6 +621,55 @@ fn lock_mount_point(mnt: &Path) -> Result<Option<fs::File>> {
     }
 }
 
+/// The mode of an unshared mount point: others may only enter it. fusermount3 is setuid root
+/// and mounts as root, which NFS with root squashing treats as someone else (with the
+/// caller's groups), so a 0700 mount point refuses the mount with EACCES (0701 does too, as
+/// the group bits apply). Entering reveals nothing: the directory is empty, and once mounted
+/// FUSE keeps other users out (no allow_other).
+pub const PRIVATE_MOUNT_MODE: u32 = 0o711;
+
+/// Add the search bits root needs on NFS (see `PRIVATE_MOUNT_MODE`) to the unmounted mount
+/// point `mnt`, and with `managed` to `<mount-root>/<env-id>` and `<mount-root>` too
+/// (unmounting needs the parent). Repairs mount points made 0700 by cvenv 0.6.2, `cvenv share
+/// --private` or a strict umask. Best effort: directories of others are left alone.
+fn make_enterable(mnt: &Path, managed: bool) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let uid = unsafe { libc::geteuid() };
+    for d in mnt.ancestors().take(if managed { 3 } else { 1 }) {
+        if let Ok(md) = fs::metadata(d) {
+            let mode = md.permissions().mode() & 0o7777;
+            if md.is_dir() && md.uid() == uid && mode & 0o011 != 0o011 {
+                let _ = fs::set_permissions(d, fs::Permissions::from_mode(mode | 0o011));
+            }
+        }
+    }
+}
+
+/// A hint for a mount refused with EACCES: a directory on the way that others can't enter.
+fn permission_hint(e: anyhow::Error, mnt: &Path) -> anyhow::Error {
+    use std::os::unix::fs::PermissionsExt;
+    if !format!("{:#}", e).contains("Permission denied") {
+        return e;
+    }
+    let closed: Vec<_> = mnt
+        .ancestors()
+        .take(3)
+        .filter(|d| fs::metadata(d).is_ok_and(|md| md.permissions().mode() & 0o011 != 0o011))
+        .map(|d| q(&d.display().to_string()))
+        .collect();
+    if closed.is_empty() {
+        return e;
+    }
+    e.context(crate::util::Hinted {
+        msg: format!(
+            "fusermount3 mounts as root, which a file system with root squashing (NFS) treats \
+             as another user: it can't enter {}",
+            closed.join(", ")
+        ),
+        hint: format!("chmod go+x {}", closed.join(" ")),
+    })
+}
+
 /// Make sure `image` is mounted at `mnt` on this node (mounting it if needed). With
 /// `create`, a missing mount point is created (cvenv-managed mount points are just empty
 /// directories; wrap-install mount points are the user's own directories and are not).
@@ -676,6 +725,7 @@ pub fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<()> {
         fs::create_dir_all(mnt)
             .with_context(|| format!("recreating the mount point {}", mnt.display()))?;
     }
+    make_enterable(mnt, create);
     if !Path::new("/dev/fuse").exists() {
         bail!("/dev/fuse does not exist on this node: FUSE mounts are not possible here");
     }
@@ -733,7 +783,7 @@ pub fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<()> {
         res = attempt(true);
     }
     let _ = fs::remove_file(&errf);
-    res.map_err(|e| explain_mount_error(e, &sq, mnt))
+    res.map_err(|e| permission_hint(explain_mount_error(e, &sq, mnt), mnt))
         .with_context(|| format!("mounting {} at {} failed", image.display(), mnt.display()))?;
     if debug {
         info(&format!("mounted {} at {}", image.display(), mnt.display()));
@@ -1365,7 +1415,7 @@ pub fn build(
         fs::create_dir(&mnt)?;
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&mnt, fs::Permissions::from_mode(0o700))?;
+            fs::set_permissions(&mnt, fs::Permissions::from_mode(PRIVATE_MOUNT_MODE))?;
         }
 
         let fresh = Env::new(&env.name, &env.record()); // re-read the manifest: pixi may have touched it
@@ -1432,11 +1482,11 @@ pub fn build(
         .meta()
         .filter(|m| m.backend == Backend::Squashfuse && m.kind == Kind::Pixi);
     // Shared envs: open the new mount point before the switch below, so others never meet a
-    // 0700 one (`share::reapply` then does the rest). Envs without a sharing record may have
+    // private one (`share::reapply` then does the rest). Envs without a sharing record may have
     // been shared by cvenv <= 0.5.x, which recorded nothing; 0.6.0 and 0.6.1 kept their mount
     // point's group/other bits on rebuilds. Keep them, and the group (and mark the env, for
     // later rebuilds), when the previous image is from <= 0.6.1 and others can write the
-    // mount point (as sharing sets it). Everything else stays 0700.
+    // mount point (as sharing sets it). Everything else stays private (`PRIVATE_MOUNT_MODE`).
     if let Some(spec) = env.share() {
         // and the image: mksquashfs wrote it under the umask
         let mount_point_ok = crate::share::open_mount_point(&mnt, &spec, false);
@@ -1521,7 +1571,7 @@ pub fn build(
             // the old share's group (`--group GRP`); where it can't be set, no group bits: they
             // would open it to our primary group instead
             let group_ok = |f: &Path| ls.gid.is_none_or(|g| crate::util::keep_group(f, g));
-            let mode = 0o700 | (ls.mode & 0o077);
+            let mode = PRIVATE_MOUNT_MODE | (ls.mode & 0o077);
             let without_group = |ok: bool| {
                 if ok {
                     mode
@@ -1873,6 +1923,42 @@ mod tests {
             .concat()
             .contains("nonempty"));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn mount_points_are_made_enterable() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("cvenv-test-enter-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mnt = root.join("id").join("build");
+        fs::create_dir_all(&mnt).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let set = |p: &Path, m: u32| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+        for d in [&root, &root.join("id"), &mnt] {
+            set(d, 0o700);
+        }
+        let e = permission_hint(
+            anyhow!("fusermount3: mount failed: Permission denied"),
+            &mnt,
+        );
+        assert!(format!("{:#}", e).contains("can't enter"), "{:#}", e);
+        // not managed (a wrap-install stub): only the mount point itself
+        make_enterable(&mnt, false);
+        assert_eq!(mode(&mnt), PRIVATE_MOUNT_MODE);
+        assert_eq!(mode(&root.join("id")), 0o700);
+        make_enterable(&mnt, true);
+        assert_eq!(mode(&root.join("id")), 0o711);
+        assert_eq!(mode(&root), 0o711);
+        // open modes stay as they are
+        set(&mnt, 0o775);
+        make_enterable(&mnt, true);
+        assert_eq!(mode(&mnt), 0o775);
+        let e = permission_hint(
+            anyhow!("fusermount3: mount failed: Permission denied"),
+            &mnt,
+        );
+        assert!(!format!("{:#}", e).contains("can't enter"), "{:#}", e);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
