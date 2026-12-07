@@ -202,20 +202,22 @@ pub fn reapply(e: &Env) {
 /// top directories change (enough to keep others out; deeper permissions set on purpose stay).
 pub fn make_private(e: &Env) -> Result<()> {
     let meta = e.meta();
-    let mut dirs = vec![e.path.clone()];
+    // (directory, whether it is a mount point: those keep the search bits fusermount3 needs
+    // on NFS, see `squash::PRIVATE_MOUNT_MODE`)
+    let mut dirs = vec![(e.path.clone(), false)];
     if let Some(m) = &meta {
         if let Some(ip) = &m.install_path {
             // only a stub: the original tree of an unreplaced wrap-install is the user's own
             if is_stub(m.replaced, ip) {
-                dirs.push(ip.clone());
+                dirs.push((ip.clone(), true));
             }
         }
         if e.kind != Kind::WrapInstall {
-            dirs.extend(m.mount_dir.clone());
+            dirs.extend(m.mount_dir.clone().map(|d| (d, true)));
         }
     }
     let mut failed = vec![];
-    for d in &dirs {
+    for (d, mount_point) in &dirs {
         // a mount point in use can't be changed: release it if nothing uses it
         if squash::state(d) != MountState::NotMounted {
             squash::unmount(d, false);
@@ -236,7 +238,8 @@ pub fn make_private(e: &Env) -> Result<()> {
         if !d.exists() {
             continue;
         }
-        if run("chmod", &["go-rwx"], d) {
+        let bits = if *mount_point { "go-rw,go+x" } else { "go-rwx" };
+        if run("chmod", &[bits], d) {
             info(&format!("{} is private now", d.display()));
         } else {
             failed.push(d.display().to_string());
@@ -254,7 +257,7 @@ pub fn make_private(e: &Env) -> Result<()> {
         );
     }
     if !failed.is_empty() {
-        bail!("chmod go-rwx failed for: {}", failed.join(", "));
+        bail!("making private failed for: {}", failed.join(", "));
     }
     Ok(())
 }
