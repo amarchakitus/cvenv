@@ -12,8 +12,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - squashfuse mounts failed with "fusermount3: mount failed: Permission denied" when the mount
   root is on NFS with root squashing: 0.6.2 made private mount points 0700, and fusermount3
   mounts as root, which NFS treats as another user. Private mount points are 0711 now (also
-  after `cvenv share --private`), and mount points that are not enterable (and their parents)
-  are fixed before mounting, so envs built by 0.6.2 work without a rebuild.
+  after `cvenv share --private`), and a mount point that is not enterable (and its parent
+  `<mount-root>/<env-id>`, which unmounting needs) is fixed before mounting, so envs built by
+  0.6.2 work without a rebuild. The mount root itself is not changed.
 
 ## [0.6.2] - 2026-12-04
 

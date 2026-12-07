@@ -628,14 +628,22 @@ fn lock_mount_point(mnt: &Path) -> Result<Option<fs::File>> {
 /// FUSE keeps other users out (no allow_other).
 pub const PRIVATE_MOUNT_MODE: u32 = 0o711;
 
+/// The directories root has to enter to mount and unmount at `mnt`: the mount point, and with
+/// `managed` its parent `<mount-root>/<env-id>` (fusermount3 unmounts from the parent). Not
+/// the mount root itself, which may hold the user's other files, and nothing above a
+/// wrap-install stub (`managed == false`), which sits in the user's own directories.
+fn dirs_to_enter(mnt: &Path, managed: bool) -> impl Iterator<Item = &Path> {
+    mnt.ancestors().take(if managed { 2 } else { 1 })
+}
+
 /// Add the search bits root needs on NFS (see `PRIVATE_MOUNT_MODE`) to the unmounted mount
-/// point `mnt`, and with `managed` to `<mount-root>/<env-id>` and `<mount-root>` too
-/// (unmounting needs the parent). Repairs mount points made 0700 by cvenv 0.6.2, `cvenv share
-/// --private` or a strict umask. Best effort: directories of others are left alone.
-fn make_enterable(mnt: &Path, managed: bool) {
+/// point `mnt` (and what else `dirs_to_enter` names). Repairs mount points made 0700 by cvenv
+/// 0.6.2, `cvenv share --private` or a strict umask. Best effort: directories of others are
+/// left alone.
+pub(crate) fn make_enterable(mnt: &Path, managed: bool) {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let uid = unsafe { libc::geteuid() };
-    for d in mnt.ancestors().take(if managed { 3 } else { 1 }) {
+    for d in dirs_to_enter(mnt, managed) {
         if let Ok(md) = fs::metadata(d) {
             let mode = md.permissions().mode() & 0o7777;
             if md.is_dir() && md.uid() == uid && mode & 0o011 != 0o011 {
@@ -645,28 +653,35 @@ fn make_enterable(mnt: &Path, managed: bool) {
     }
 }
 
-/// A hint for a mount refused with EACCES: a directory on the way that others can't enter.
-fn permission_hint(e: anyhow::Error, mnt: &Path) -> anyhow::Error {
+/// A hint for a mount refused with EACCES: a directory `make_enterable` could not open (it
+/// belongs to someone else, or the chmod failed).
+fn permission_hint(e: anyhow::Error, mnt: &Path, managed: bool) -> anyhow::Error {
     use std::os::unix::fs::PermissionsExt;
     if !format!("{:#}", e).contains("Permission denied") {
         return e;
     }
-    let closed: Vec<_> = mnt
-        .ancestors()
-        .take(3)
+    let closed: Vec<&Path> = dirs_to_enter(mnt, managed)
         .filter(|d| fs::metadata(d).is_ok_and(|md| md.permissions().mode() & 0o011 != 0o011))
-        .map(|d| q(&d.display().to_string()))
         .collect();
     if closed.is_empty() {
         return e;
     }
+    let not_mine = closed
+        .iter()
+        .any(|d| crate::util::owned_by_me(d) == Some(false));
+    let closed: Vec<_> = closed.iter().map(|d| q(&d.display().to_string())).collect();
+    let cmd = format!("chmod go+x {}", closed.join(" "));
     e.context(crate::util::Hinted {
         msg: format!(
             "fusermount3 mounts as root, which a file system with root squashing (NFS) treats \
              as another user: it can't enter {}",
             closed.join(", ")
         ),
-        hint: format!("chmod go+x {}", closed.join(" ")),
+        hint: if not_mine {
+            format!("ask the env's owner to run `{}`", cmd)
+        } else {
+            cmd
+        },
     })
 }
 
@@ -783,7 +798,7 @@ pub fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<()> {
         res = attempt(true);
     }
     let _ = fs::remove_file(&errf);
-    res.map_err(|e| permission_hint(explain_mount_error(e, &sq, mnt), mnt))
+    res.map_err(|e| permission_hint(explain_mount_error(e, &sq, mnt), mnt, create))
         .with_context(|| format!("mounting {} at {} failed", image.display(), mnt.display()))?;
     if debug {
         info(&format!("mounted {} at {}", image.display(), mnt.display()));
@@ -1937,26 +1952,41 @@ mod tests {
         for d in [&root, &root.join("id"), &mnt] {
             set(d, 0o700);
         }
-        let e = permission_hint(
-            anyhow!("fusermount3: mount failed: Permission denied"),
-            &mnt,
-        );
+        let denied = || anyhow!("fusermount3: mount failed: Permission denied");
+        let hint = |e: &anyhow::Error| {
+            e.downcast_ref::<crate::util::Hinted>()
+                .map(|h| h.hint.clone())
+        };
+        // the hint names what `make_enterable` changes: never the mount root, and for a
+        // wrap-install stub (not managed) nothing above it
+        let e = permission_hint(denied(), &mnt, true);
         assert!(format!("{:#}", e).contains("can't enter"), "{:#}", e);
+        assert_eq!(
+            hint(&e).unwrap(),
+            format!(
+                "chmod go+x {} {}",
+                q(&mnt.display().to_string()),
+                q(&root.join("id").display().to_string())
+            )
+        );
+        let e = permission_hint(denied(), &mnt, false);
+        assert_eq!(
+            hint(&e).unwrap(),
+            format!("chmod go+x {}", q(&mnt.display().to_string()))
+        );
         // not managed (a wrap-install stub): only the mount point itself
         make_enterable(&mnt, false);
         assert_eq!(mode(&mnt), PRIVATE_MOUNT_MODE);
         assert_eq!(mode(&root.join("id")), 0o700);
+        // managed: the parent too (unmounting needs it), the mount root stays closed
         make_enterable(&mnt, true);
         assert_eq!(mode(&root.join("id")), 0o711);
-        assert_eq!(mode(&root), 0o711);
+        assert_eq!(mode(&root), 0o700);
         // open modes stay as they are
         set(&mnt, 0o775);
         make_enterable(&mnt, true);
         assert_eq!(mode(&mnt), 0o775);
-        let e = permission_hint(
-            anyhow!("fusermount3: mount failed: Permission denied"),
-            &mnt,
-        );
+        let e = permission_hint(denied(), &mnt, true);
         assert!(!format!("{:#}", e).contains("can't enter"), "{:#}", e);
         let _ = fs::remove_dir_all(&root);
     }
