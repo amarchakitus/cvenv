@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-07
+
 ### Fixed
 
 - squashfuse mounts failed with "fusermount3: mount failed: Permission denied" when the mount
@@ -325,7 +327,8 @@ First release.
 - Static x86_64 and aarch64 Linux binaries attached to each GitHub release, with sha256
   checksums.
 
-[Unreleased]: https://github.com/amarchakitus/cvenv/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/amarchakitus/cvenv/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/amarchakitus/cvenv/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/amarchakitus/cvenv/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/amarchakitus/cvenv/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/amarchakitus/cvenv/compare/v0.5.1...v0.6.0
