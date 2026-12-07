@@ -202,14 +202,15 @@ pub fn reapply(e: &Env) {
 /// top directories change (enough to keep others out; deeper permissions set on purpose stay).
 pub fn make_private(e: &Env) -> Result<()> {
     let meta = e.meta();
-    // (directory, whether it is a mount point: those keep the search bits fusermount3 needs
-    // on NFS, see `squash::PRIVATE_MOUNT_MODE`)
+    // (directory, whether it is a squashfuse mount point: those keep the search bits
+    // fusermount3 needs on NFS, see `squash::PRIVATE_MOUNT_MODE`; an Apptainer env's stub is
+    // never mounted on)
     let mut dirs = vec![(e.path.clone(), false)];
     if let Some(m) = &meta {
         if let Some(ip) = &m.install_path {
             // only a stub: the original tree of an unreplaced wrap-install is the user's own
             if is_stub(m.replaced, ip) {
-                dirs.push((ip.clone(), true));
+                dirs.push((ip.clone(), m.backend == Backend::Squashfuse));
             }
         }
         if e.kind != Kind::WrapInstall {

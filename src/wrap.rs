@@ -904,6 +904,10 @@ fn replace_with_stub(env: &Env, tree: &Path, bin_dirs: &[String]) -> Result<()> 
     fs::rename(tree, &backup).with_context(|| format!("moving {} aside", tree.display()))?;
     let res = (|| -> Result<()> {
         fs::create_dir_all(tree)?;
+        if env.backend() == Backend::Squashfuse {
+            // the stub is the mount point: enterable also under a strict umask
+            crate::squash::make_enterable(tree, false);
+        }
         write_atomic(
             &tree.join(STUB_MARKER),
             format!(
