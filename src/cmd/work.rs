@@ -67,6 +67,11 @@ pub(crate) fn split_env_opt(
     Ok((name, rest))
 }
 
+/// Help text, styled like the rest (`style::help`).
+fn print_help(text: &str) {
+    print!("{}", crate::style::help(crate::style::enabled(1), text));
+}
+
 pub(crate) fn host_pixi(args: &[String]) -> Result<bool> {
     let mut cmd = Command::new(find_pixi()?);
     cmd.args(args);
@@ -84,12 +89,28 @@ pub(crate) fn cmd_add_remove(verb: &str, argv: &[String]) -> Result<()> {
         .take_while(|a| *a != "--")
         .any(|a| a == "-h" || a == "--help");
     if rest.is_empty() || help {
-        println!(
-            "usage: cvenv {v} [--env NAME] [pixi {v} options] SPEC...\n\
-             Edits the env's manifest only (`pixi {v} --frozen`); run `cvenv rebuild` to apply.\n\
-             Examples: cvenv {v} numpy 'scipy>=1.11'   cvenv {v} --pypi requests   cvenv {v} --feature cuda pytorch-gpu",
+        print_help(&format!(
+            "{what} the env's manifest (`pixi {v} --frozen`); `cvenv rebuild` applies it\n\
+             \n\
+             Usage: cvenv {v} [OPTIONS] SPEC...\n\
+             \n\
+             Options:\n  \
+               -n, --env NAME|PATH  The env (default: this directory's env, else the active one)\n  \
+               --pypi               PyPI packages instead of conda packages\n  \
+               --feature FEATURE    The pixi feature to change\n  \
+               ...                  Other `pixi {v}` options: `pixi {v} --help`\n\
+             \n\
+             Examples:\n  \
+               cvenv {v} numpy 'scipy>=1.11'\n  \
+               cvenv {v} --pypi requests\n  \
+               cvenv {v} --feature cuda pytorch-gpu\n",
+            what = if verb == "add" {
+                "Add dependencies to"
+            } else {
+                "Remove dependencies from"
+            },
             v = verb
-        );
+        ));
         return Ok(());
     }
     let e = resolve_env(name.as_deref(), true, true)?;
@@ -152,9 +173,16 @@ pub(crate) fn cmd_task(argv: &[String]) -> Result<()> {
 
 pub(crate) fn cmd_list(argv: &[String]) -> Result<()> {
     if wants_help(argv) {
-        println!(
-            "usage: cvenv list [--env NAME|PATH] [PATTERN...]\n\
-             Packages in the env's image (substring match); for wrapped envs, the commands they expose."
+        print_help(
+            "List the packages in the env's image (for wrapped envs: the commands they expose)\n\
+             \n\
+             Usage: cvenv list [OPTIONS] [PATTERN]...\n\
+             \n\
+             Arguments:\n  \
+               [PATTERN]...         Only entries containing one of these\n\
+             \n\
+             Options:\n  \
+               -n, --env NAME|PATH  The env (default: this directory's env, else the active one)\n",
         );
         return Ok(());
     }
@@ -194,17 +222,38 @@ pub(crate) fn cmd_list(argv: &[String]) -> Result<()> {
 pub(crate) fn cmd_run(argv: &[String], exec_mode: bool) -> Result<()> {
     if wants_help(argv) {
         let verb = if exec_mode { "exec" } else { "run" };
-        println!(
-            "usage: cvenv {v} [--env NAME|PATH] [--] COMMAND [ARGS...]\n{what}",
+        print_help(&format!(
+            "{what}\n\
+             \n\
+             Usage: cvenv {v} [OPTIONS] [--] COMMAND [ARGS]...\n\
+             \n\
+             Arguments:\n  \
+               COMMAND              {cmd}\n  \
+               [ARGS]...            Its arguments\n\
+             \n\
+             Options:\n  \
+               -n, --env NAME|PATH  The env (default: this directory's env, else the active one)\n\
+             \n\
+             Examples:\n  \
+               cvenv {v} python train.py --lr 1e-3\n{more}",
             v = verb,
             what = if exec_mode {
-                "Runs COMMAND in the env (never as a pixi task)."
+                "Run a command in the env, never as a pixi task"
             } else {
-                "Runs COMMAND in the env; a pixi task of that name runs as the task, and a \
-                 single quoted command line (\"a && b\") runs in pixi's task shell \
-                 (`cvenv exec` does neither)."
+                "Run a command, pixi task or quoted command line in the env"
+            },
+            cmd = if exec_mode {
+                "A program in the env"
+            } else {
+                "A program, a pixi task, or one quoted command line (\"a && b\"),\n                       \
+                 which pixi's task shell runs"
+            },
+            more = if exec_mode {
+                ""
+            } else {
+                "  cvenv run test\n  cvenv run \"python a.py && python b.py\"\n"
             }
-        );
+        ));
         return Ok(());
     }
     // (split_env_opt already consumed a `--` separator)
@@ -434,9 +483,16 @@ pub(crate) fn pixi_run_argv(e: &Env, skip_deps: bool) -> Result<Vec<String>> {
 
 pub(crate) fn cmd_shell(argv: &[String]) -> Result<()> {
     if wants_help(argv) {
-        println!(
-            "usage: cvenv shell [--env NAME|PATH] [ARGS...]\n\
-             Starts an interactive bash in the env; ARGS go to bash."
+        print_help(
+            "Start an interactive bash in the env\n\
+             \n\
+             Usage: cvenv shell [OPTIONS] [ARGS]...\n\
+             \n\
+             Arguments:\n  \
+               [ARGS]...            Arguments for bash\n\
+             \n\
+             Options:\n  \
+               -n, --env NAME|PATH  The env (default: this directory's env, else the active one)\n",
         );
         return Ok(());
     }

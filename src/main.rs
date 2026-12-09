@@ -17,6 +17,7 @@ mod env;
 mod runtime;
 mod share;
 mod squash;
+mod style;
 mod update;
 mod util;
 mod wrap;
@@ -37,66 +38,66 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const AGENT_GUIDE: &str = include_str!("../docs/AGENTS.md");
 
 const HELP: &str = "\
-cvenv - pixi environments in single-file images (Apptainer or squashfuse)
+pixi environments in single-file images (Apptainer or squashfuse)
 
-Environment management
-  init NAME [--path DIR] [--manifest FILE] [--import FILE] [-c CH] [--cuda VER] [PKG...]
-                          create (or adopt) a pixi workspace and register it;
-                          --import takes an environment.yml or requirements.txt
-  init DIR [--name NAME] [--vcs git|none] [...]
-                          same for a project directory (e.g. `.`): pixi.toml and a
-                          git repo there, the images in <store>/NAME
-  wrap NAME IMAGE [--link] [--bin-dir DIR] [--command CMD]
-                          use an existing container (file.sif, docker://, oras://...)
-  wrap-install NAME DIR [--base-image IMG] [--bin-dir REL] [--replace] [--backend B]
-                          squash an existing installation (e.g. a conda env) into
-                          one file, mounted back at its original path
-  register PATH [--name NAME]
-                          add an existing (e.g. shared) env directory to your registry
-  share NAME [--world] [--group GRP] | --private
-                          make an env usable by your group (or everyone); kept
-                          across rebuilds until `share NAME --private`
-  envs [--json]           list registered envs and their build status
-  info [--env NAME] [--json]
-                          details about an env
-  move NAME DEST          relocate an env directory
-  unregister NAME [--delete [--yes]]
-                          forget an env (optionally deleting its files)
-  config [list|get|set|unset] [KEY] [VALUE]
-                          settings (store, backend, apptainer, pixi, build-tmpdir, ...)
+Usage: cvenv <COMMAND> [OPTIONS] [ARGS]...
 
-Working with an env (the one given by --env NAME|PATH, else the env of the current
-directory, else the active env)
-  activate [NAME]         put the env's commands on PATH in this shell
-  deactivate              undo activate
-  add [pixi add args]     add dependencies to the manifest (no build)
-  remove [pixi remove args]
-                          remove dependencies from the manifest (no build)
-  rebuild [--update] [--no-cache] [--incremental] [--backend B] [--slurm [--wait] [--slurm-args ARGS] | --local]
-                          (re)build the image from the manifest (here or as a Slurm job);
-                          --incremental reuses the current image, installing only changes;
-                          --backend apptainer|squashfuse picks the image type
-  run CMD [ARGS...]       run a command (or pixi task) inside the env
-  exec CMD [ARGS...]      like run, but never interprets CMD as a pixi task
-  shell                   interactive shell inside the env
-  list [PATTERN]          packages installed in the image (substring match)
-  task [pixi task args]   manage pixi tasks in the manifest
+Getting started:
+  init          Create an env (`cvenv init NAME PKG...`), or adopt a project (`cvenv init .`)
+  rebuild       Build the env's image from its manifest (here, or as a Slurm job)
+  run           Run a command, pixi task or quoted command line in the env
+  activate      Put the env's commands on PATH in this shell
 
-Setup
-  self-update [--check] [--version VER] [--force] [--verify-attestation]
-                          update cvenv to the latest release (or VER); with
-                          --verify-attestation also check its signed build provenance
-                          (needs the GitHub CLI, logged in: `gh auth login`)
-  shell-init              print shell code (bash, zsh) for ~/.bashrc:  eval \"$(cvenv shell-init)\"
-  agent-guide             print the usage guide for AI agents (rules, recipes, troubleshooting)
+Working with an env:
+  add           Add dependencies to the manifest (applied by `cvenv rebuild`)
+  remove        Remove dependencies from the manifest (alias: rm)
+  task          Manage pixi tasks
+  exec          Run a command in the env, never as a pixi task
+  shell         Start an interactive shell in the env
+  list          List the packages in the image
+  deactivate    Undo `cvenv activate`
 
-Backends: apptainer (.sif image, commands run in a container) or squashfuse (SquashFS image
-mounted without root; commands run on the host). `backend = auto` (default) uses Apptainer
-when it is installed, squashfuse otherwise.
+Managing envs:
+  envs          List your envs and their status
+  info          Show details about an env
+  wrap          Use an existing container image (.sif, docker://, oras://)
+  wrap-install  Pack an existing installation (e.g. a conda env) into one file
+  move          Move an env to another directory
+  share         Share an env with your group (or everyone)
+  register      Add an existing env (e.g. a colleague's) to your registry
+  unregister    Forget an env, optionally deleting its files
 
-Environment variables: CVENV_GPU=auto|1|0|rocm, CVENV_BINDS=a,b:c, CVENV_APPTAINER_ARGS,
-CVENV_BUILD_APPTAINER_ARGS (e.g. --fakeroot),
-CVENV_NO_STALE_WARNING=1, CVENV_NO_PROMPT=1, CVENV_DEBUG=1, CVENV_STORE, CVENV_CONFIG_DIR.
+Setup:
+  config        Show or change settings
+  self-update   Update cvenv to the latest release
+  shell-init    Print the shell integration for ~/.bashrc (bash, zsh)
+  agent-guide   Print the usage guide for AI coding agents
+  help          Show the help of a command
+
+Options:
+  -n, --env NAME|PATH  The env to act on (default: the env of the current directory, else
+                       the active env)
+  -h, --help           Show help
+  -V, --version        Show the version
+
+Backends:
+  apptainer     A .sif image; commands run in a container
+  squashfuse    A SquashFS image mounted without root; commands run on the host
+  The default, `backend = auto`, uses Apptainer if it is installed, else squashfuse.
+
+Environment variables:
+  CVENV_GPU                   GPU support: auto (default), 1, 0 or rocm
+  CVENV_BINDS                 Extra bind mounts (apptainer), e.g. /data,/other:/mnt
+  CVENV_APPTAINER_ARGS        Extra arguments for apptainer
+  CVENV_BUILD_APPTAINER_ARGS  Extra arguments for `apptainer build` (e.g. --fakeroot)
+  CVENV_NO_STALE_WARNING=1    Don't warn about envs whose manifest changed
+  CVENV_NO_PROMPT=1           Don't prefix the shell prompt on activate
+  CVENV_DEBUG=1               Print the commands cvenv runs
+  CVENV_STORE                 Where new envs are created
+  CVENV_CONFIG_DIR            The configuration directory
+  Settings and more variables: `cvenv config`, docs/configuration.md
+
+Use `cvenv help <command>` for more information on a command.
 ";
 
 fn parse_backend(s: &str) -> Result<Backend, String> {
@@ -104,7 +105,7 @@ fn parse_backend(s: &str) -> Result<Backend, String> {
 }
 
 #[derive(Parser)]
-#[command(name = "cvenv", version, disable_help_subcommand = true)]
+#[command(name = "cvenv", version, disable_help_subcommand = true, styles = style::CLAP)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -340,7 +341,7 @@ fn dispatch(argv: &[String]) -> Result<()> {
             return dispatch(&rest);
         }
         None | Some("-h") | Some("--help") | Some("help") => {
-            print!("{}", HELP);
+            print!("{}", style::help(style::enabled(1), HELP));
             return Ok(());
         }
         Some("agent-guide") => {

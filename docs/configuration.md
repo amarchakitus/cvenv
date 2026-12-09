@@ -61,6 +61,8 @@ isolate-user-site = true      # PYTHONNOUSERSITE=1
 | `CVENV_NO_PROMPT` | Don't prefix the shell prompt on `cvenv activate` |
 | `CVENV_DEBUG` | Print the container command or the squashfuse mount and exec |
 | `CVENV_CONFIG_DIR` | Use another configuration directory |
+| `NO_COLOR` | No colors in help and messages (they are only colored on a terminal anyway) |
+| `CLICOLOR_FORCE` | Colors even when the output isn't a terminal (e.g. `CLICOLOR_FORCE=1 cvenv --help \| less -R`) |
 | `CVENV_RELEASES_URL` | Download `cvenv self-update` releases from this URL instead of GitHub (e.g. a mirror) |
 
 ## Sharing

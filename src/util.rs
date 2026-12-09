@@ -7,10 +7,6 @@ use std::io::{Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 
-fn stderr_is_tty() -> bool {
-    unsafe { libc::isatty(2) == 1 }
-}
-
 pub fn stdout_is_tty() -> bool {
     unsafe { libc::isatty(1) == 1 }
 }
@@ -25,29 +21,31 @@ pub fn stdin_is_tty() -> bool {
     unsafe { libc::isatty(0) == 1 }
 }
 
-fn paint(code: &str, text: &str) -> String {
-    if stderr_is_tty() && std::env::var_os("NO_COLOR").is_none() {
-        format!("\x1b[{}m{}\x1b[0m", code, text)
-    } else {
-        text.to_string()
-    }
+/// A status line on stderr: the prefix in `code`, `code` spans in the message highlighted.
+fn message(code: &str, prefix: &str, msg: &str) {
+    let on = crate::style::enabled(2);
+    eprintln!(
+        "{} {}",
+        crate::style::paint(on, code, prefix),
+        crate::style::code_spans(on, msg)
+    );
 }
 
 pub fn info(msg: &str) {
-    eprintln!("{} {}", paint("1;34", "cvenv:"), msg);
+    message("1;34", "cvenv:", msg);
 }
 
 pub fn warn(msg: &str) {
-    eprintln!("{} {}", paint("1;33", "cvenv: warning:"), msg);
+    message("1;33", "cvenv: warning:", msg);
 }
 
 pub fn error_line(msg: &str) {
-    eprintln!("{} {}", paint("1;31", "cvenv: error:"), msg);
+    message("1;31", "cvenv: error:", msg);
 }
 
 /// What to do about the preceding error or warning, on a line of its own.
 pub fn hint(msg: &str) {
-    eprintln!("{} {}", paint("1;36", "cvenv: hint:"), msg);
+    message("1;36", "cvenv: hint:", msg);
 }
 
 /// A warning with a suggested fix.
