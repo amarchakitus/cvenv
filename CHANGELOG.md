@@ -9,6 +9,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `cvenv --help` is laid out like uv's: the commands grouped with one line each, then the
+  options, backends and variables; `cvenv help COMMAND` shows the details. On a terminal, help
+  and messages are colored as in uv (headers, commands, flags, placeholders and `code` in
+  messages stand out); `NO_COLOR` turns that off.
 - Inside an env's directory (such as a project made with `cvenv init .`), commands use that env
   even when another one is active, and say so; `--env NAME` still picks any env. `cvenv add` and
   `cvenv remove` name the env and manifest they changed.
