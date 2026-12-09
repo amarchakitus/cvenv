@@ -1,6 +1,11 @@
 # Test and build static Linux binaries (x86_64 + aarch64) on every push and PR.
 # Pushing a tag like v0.5.0 also attaches the binaries to a GitHub release, with
 # build provenance attestations; running it manually just produces the artifacts.
+#
+# What runs (see `changes`): a pull request that only touches documentation runs no jobs. main
+# only takes up-to-date pull requests, rebased, so a push to main is a tree its pull request
+# already tested: it runs lint, msrv and the binaries (which save the caches pull requests
+# restore), not e2e. A tag is a commit of main: it builds, checks and publishes the binaries.
 name: ci
 on:
   push:
@@ -18,7 +23,46 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Whether the change touches more than documentation (`code`).
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT:$GITHUB_REF" in
+            pull_request:*) from="$BASE" ;;
+            push:refs/heads/*) from="$BEFORE" ;;
+            *) from="" ;;   # tags and manual runs: everything
+          esac
+          if [ -z "$from" ] || ! files="$(git diff --name-only --no-renames "$from" "$GITHUB_SHA")"; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          code=false
+          while IFS= read -r f; do
+            case "$f" in
+              "") ;;
+              docs/AGENTS.md) code=true ;;   # compiled into the binary (`cvenv agent-guide`)
+              *.md | docs/* | LICENSE | .github/ISSUE_TEMPLATE/* | .github/dependabot.yml) ;;
+              *) code=true ;;
+            esac
+          done <<<"$files"
+          printf 'changed files:\n%s\n' "$files"
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && !startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -44,6 +88,8 @@ jobs:
   # A dependency bump that needs a newer Rust fails here (raise rust-version, and
   # the lower bound in pixi.toml, deliberately).
   msrv:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && !startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -65,6 +111,8 @@ jobs:
 
   binaries:
     name: binary (${{ matrix.triple }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -123,7 +171,9 @@ jobs:
   # on x86_64 and aarch64 (catches x86-only assumptions, e.g. linux-64 manifests).
   e2e:
     name: e2e (${{ matrix.backend }}, ${{ matrix.arch }}${{ matrix.runtime && format(', {0}', matrix.runtime) || '' }})
-    needs: binaries
+    needs: [changes, binaries]
+    # not on pushes: main only takes up-to-date pull requests, which ran it; tags are commits of main
+    if: needs.changes.outputs.code == 'true' && github.event_name != 'push'
     strategy:
       fail-fast: false
       matrix:
@@ -230,17 +280,45 @@ jobs:
         env:
           CVENV_E2E_BACKEND: ${{ matrix.backend }}
 
-  # The `build` check is required on main (repository ruleset); it passes only if
-  # every job above passed, so new jobs don't need a ruleset change.
+  # The `build` check is required on main (repository ruleset); it passes only if every job
+  # that had to run passed, so new jobs don't need a ruleset change. Jobs skipped on purpose
+  # (documentation-only changes, tags: see the top) are fine; a job skipped because a job it
+  # needs failed shows up as that failure.
   build:
-    needs: [lint, msrv, binaries, e2e]
+    needs: [changes, lint, msrv, binaries, e2e]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
-        run: echo "::error::a required job did not pass" && exit 1
-      - run: echo "all jobs passed"
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          result() { jq -r --arg j "$1" '.[$j].result' <<<"$NEEDS"; }
+          fail() { echo "::error::$*"; exit 1; }
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          if jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' <<<"$NEEDS" >/dev/null; then
+            fail "a required job did not pass"
+          fi
+          [ "$(result changes)" = success ] || fail "the changes job did not run"
+          code="$(jq -r '.changes.outputs.code' <<<"$NEEDS")"
+          case "$code" in
+            false) echo "documentation only: nothing else to check"; exit 0 ;;
+            true) ;;
+            *) fail "the changes job gave no answer ('$code')" ;;
+          esac
+          if [ "$IS_TAG" = true ]; then
+            required="binaries"
+          elif [ "$EVENT" = push ]; then
+            required="lint msrv binaries"
+          else
+            required="lint msrv binaries e2e"
+          fi
+          for j in $required; do
+            [ "$(result "$j")" = success ] || fail "$j did not run"
+          done
+          echo "all jobs passed"
 
   release:
     needs: build
@@ -252,6 +330,16 @@ jobs:
       id-token: write       # Sigstore certificate for the attestation
       attestations: write   # store the attestation
     steps:
+      # the tests ran on the pull request that brought the commit to main: only release main
+      - name: Check the tag is a commit of main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)"
+          case "$status" in
+            identical | behind) ;;
+            *) echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main ($status)"; exit 1 ;;
+          esac
       - uses: actions/download-artifact@v8
         with:
           path: dist
