@@ -7,6 +7,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `cvenv run "a && b"`: a single quoted command line runs in pixi's task shell, as with
+  `pixi run` (pixi envs; `cvenv exec` still runs its arguments as they are).
+
 ### Fixed
 
 - `cvenv run NAME` treated tasks of `[target.*]` tables for other platforms (e.g. an
