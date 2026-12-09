@@ -15,6 +15,12 @@ pub fn stdout_is_tty() -> bool {
     unsafe { libc::isatty(1) == 1 }
 }
 
+/// Whether stdout is a regular file (`cmd > file`, or a batch job's log).
+pub fn stdout_is_file() -> bool {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    unsafe { libc::fstat(1, &mut st) == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFREG }
+}
+
 pub fn stdin_is_tty() -> bool {
     unsafe { libc::isatty(0) == 1 }
 }
@@ -90,13 +96,7 @@ pub fn report(e: &anyhow::Error) {
     }
 }
 
-/// Print an error and exit with `code` (for user-facing usage errors).
-pub fn die(msg: &str, code: i32) -> ! {
-    error_line(msg);
-    std::process::exit(code)
-}
-
-/// `die` with a hint.
+/// Print an error and its fix, and exit with `code` (for user-facing usage errors).
 pub fn die_hint(msg: &str, fix: &str, code: i32) -> ! {
     error_line(msg);
     hint(fix);

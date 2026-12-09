@@ -17,6 +17,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `cvenv add --pypi --help` (help after another option) needed an env. Errors for an unknown
   or unbuilt env give the fix as a hint, with `cvenv init NAME` when no env exists yet.
+- `cvenv activate NAME` without `eval` in a batch script printed shell code into the job log and
+  reported success, activating nothing; it is refused there as in a terminal, with the `eval`
+  form. `cvenv deactivate` says how to set up the shell hook.
 
 ## [0.7.0] - 2026-12-09
 
