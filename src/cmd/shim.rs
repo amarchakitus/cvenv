@@ -65,10 +65,10 @@ pub(crate) fn shim_main(shim_dir: &Path, prog: &str, args: &[String]) -> Result<
         );
     }
     if !env.built() {
-        bail!(
-            "env '{}' has not been built yet - run `{}`",
-            env.name,
-            env.rebuild_hint()
+        crate::bail_hint!(
+            format!("build it with `{}`", env.rebuild_hint()),
+            "env '{}' has not been built yet",
+            env.name
         );
     }
     if (prog == "pip" || prog == "pip3")

@@ -2,9 +2,10 @@
 
 use crate::config::{config_dir, registry_path};
 use crate::util::{
-    absolute, is_under, lock_file, read_json, realpath, sha256_bytes, sha256_file, warn, write_json,
+    absolute, info, is_under, lock_file, read_json, realpath, sha256_bytes, sha256_file, warn,
+    write_json,
 };
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as J};
 use std::cell::OnceCell;
@@ -785,55 +786,75 @@ pub fn resolve_env(name: Option<&str>, allow_active: bool, allow_cwd: bool) -> R
         return match reg.envs.get(n) {
             Some(rec) => Ok(Env::new(n, rec)),
             None => {
-                let known: Vec<&String> = reg.envs.keys().collect();
-                bail!(
-                    "unknown env '{}'. Registered envs: {}",
-                    n,
-                    if known.is_empty() {
-                        "(none)".to_string()
-                    } else {
-                        known
-                            .iter()
-                            .map(|s| s.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    }
+                let known: Vec<&str> = reg.envs.keys().map(String::as_str).collect();
+                if known.is_empty() {
+                    crate::bail_hint!(
+                        format!("create one with `cvenv init {}`", n),
+                        "unknown env '{}': no envs are registered yet",
+                        n
+                    );
+                }
+                crate::bail_hint!(
+                    format!(
+                        "registered envs: {} (`cvenv envs` lists them)",
+                        known.join(", ")
+                    ),
+                    "unknown env '{}'",
+                    n
                 )
             }
         };
     }
-    if allow_active {
-        if let Ok(n) = std::env::var("CVENV_ACTIVE") {
-            if !n.is_empty() {
-                if let Ok(dir) = std::env::var("CVENV_ACTIVE_DIR") {
-                    if let Ok(e) = Env::from_dir(Path::new(&dir)) {
-                        // its registered name (maybe an alias) or its own (env.json): a
-                        // registry entry of that name may be another env
-                        let own = read_json::<EnvFile>(&e.art().join(ENV_FILE))
-                            .is_some_and(|f| f.name == n);
-                        if e.name == n || own {
-                            return Ok(e);
-                        }
-                    }
-                }
-                if let Some(rec) = reg.envs.get(&n) {
-                    return Ok(Env::new(&n, rec));
-                }
-                warn(&format!("active env '{}' is not registered any more", n));
+    let active = if allow_active { active_env(&reg) } else { None };
+    let here = if allow_cwd {
+        std::env::current_dir()
+            .ok()
+            .and_then(|cwd| env_for_dir(&cwd, &reg))
+    } else {
+        None
+    };
+    match (active, here) {
+        // the directory's env wins, as with pixi or uv: `cvenv add` in a project edits it
+        (Some(a), Some(h)) => {
+            if realpath(&a.path) != realpath(&h.path) {
+                info(&format!(
+                    "using '{}' (this directory's env), not the active '{}' (`--env {}` for that)",
+                    h.name,
+                    a.name,
+                    a.selector()
+                ));
             }
+            return Ok(h);
         }
-    }
-    if allow_cwd {
-        if let Ok(cwd) = std::env::current_dir() {
-            if let Some(e) = env_for_dir(&cwd, &reg) {
-                return Ok(e);
-            }
-        }
+        (Some(e), None) | (None, Some(e)) => return Ok(e),
+        (None, None) => {}
     }
     crate::bail_hint!(
         "pass --env NAME (or a path), activate one with `cvenv activate NAME`, or run from inside an env directory",
         "no env selected"
     )
+}
+
+/// The env activated in this shell (`CVENV_ACTIVE`, `CVENV_ACTIVE_DIR`).
+fn active_env(reg: &Registry) -> Option<Env> {
+    let n = std::env::var("CVENV_ACTIVE")
+        .ok()
+        .filter(|n| !n.is_empty())?;
+    if let Ok(dir) = std::env::var("CVENV_ACTIVE_DIR") {
+        if let Ok(e) = Env::from_dir(Path::new(&dir)) {
+            // its registered name (maybe an alias) or its own (env.json): a registry entry
+            // of that name may be another env
+            let own = read_json::<EnvFile>(&e.art().join(ENV_FILE)).is_some_and(|f| f.name == n);
+            if e.name == n || own {
+                return Some(e);
+            }
+        }
+    }
+    if let Some(rec) = reg.envs.get(&n) {
+        return Some(Env::new(&n, rec));
+    }
+    warn(&format!("active env '{}' is not registered any more", n));
+    None
 }
 
 pub fn env_for_dir(d: &Path, reg: &Registry) -> Option<Env> {

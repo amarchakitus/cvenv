@@ -7,6 +7,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Inside an env's directory (such as a project made with `cvenv init .`), commands use that env
+  even when another one is active, and say so; `--env NAME` still picks any env. `cvenv add` and
+  `cvenv remove` name the env and manifest they changed.
+
+### Fixed
+
+- `cvenv add --pypi --help` (help after another option) needed an env. Errors for an unknown
+  or unbuilt env give the fix as a hint, with `cvenv init NAME` when no env exists yet.
+
 ## [0.7.0] - 2026-12-09
 
 ### Added
