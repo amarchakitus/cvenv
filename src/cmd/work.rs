@@ -209,7 +209,10 @@ pub(crate) fn cmd_run(argv: &[String], exec_mode: bool) -> Result<()> {
         );
     }
     warn_if_stale(&e);
-    if !exec_mode && e.is_pixi() && env::task_names(&e).contains(&rest[0]) {
+    if !exec_mode
+        && e.is_pixi()
+        && env::tasks_for(&e, &e.pixi_env, crate::cmd::init::host_platform()).contains_key(&rest[0])
+    {
         let mut argv = if e.backend() == Backend::Squashfuse {
             // host pixi, pointed at the mounted env; --as-is: never install into the read-only image
             std::env::set_var("PIXI_HOME", squash::task_pixi_home(&e)?);
