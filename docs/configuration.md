@@ -18,6 +18,7 @@ holds `registry.json` (your envs) and `runtimes.json`, where cvenv remembers whe
 | `base-image` | Default base image for Apptainer builds (default: a pinned `ghcr.io/prefix-dev/pixi` image, updated with cvenv releases) |
 | `build-apptainer-args` | Extra `apptainer build` arguments, as shell words (e.g. `--fakeroot` where unprivileged user namespaces are disabled) |
 | `apptainer`, `squashfuse`, `pixi` | Tool paths (set by the installer) |
+| `apptainer-conf` | The `apptainer.conf` to read site bind paths from (default: found next to `apptainer`, then in `/etc`) |
 | `repo` | GitHub repo that `cvenv self-update` installs releases from (default `amarchakitus/cvenv`) |
 | `mount-timeout` | Seconds before an unused squashfuse mount is unmounted (default 600) |
 | `mount-mode` | squashfuse mounts: `auto` (systemd user unit when available), `systemd` or `direct` |

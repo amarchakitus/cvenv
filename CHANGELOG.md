@@ -29,6 +29,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Without Apptainer, where squashfuse can't be fetched (anything but Debian/Ubuntu), the
   installer and the "no backend" errors now point to `pixi global install squashfuse` or
   `module load apptainer`, instead of to the installer.
+- `cvenv config get KEY` printed an empty line for an unset key; in a terminal it shows the
+  default (scripts still get an empty line), and `cvenv config` lists the defaults.
 
 ## [0.7.0] - 2026-12-09
 

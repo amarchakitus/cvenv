@@ -1,8 +1,26 @@
 //! `cvenv config`.
 
 use crate::config;
-use crate::util::{expand, info};
+use crate::util::{expand, info, stdout_is_tty};
 use anyhow::{bail, Result};
+
+/// What an unset key means.
+fn default_of(key: &str) -> String {
+    match key {
+        "store" => config::store_dir().display().to_string(),
+        "backend" => "auto (Apptainer if installed, else squashfuse)".into(),
+        "rebuild-mode" => "local".into(),
+        "build-tmpdir" => "/tmp".into(),
+        "base-image" => crate::build::default_base_image(),
+        "mount-timeout" => crate::squash::DEFAULT_MOUNT_TIMEOUT.to_string(),
+        "mount-retention" => crate::squash::DEFAULT_MOUNT_RETENTION_DAYS.to_string(),
+        "mount-mode" => "auto".into(),
+        "mount-root" => crate::squash::mount_root().display().to_string(),
+        "repo" => crate::update::DEFAULT_REPO.into(),
+        "apptainer" | "apptainer-conf" | "squashfuse" | "pixi" => "(found automatically)".into(),
+        _ => "(none)".into(),
+    }
+}
 
 /// Values cvenv would otherwise misread silently (`rebuild-mode = slurm1` acts as local; an
 /// empty path becomes the current directory).
@@ -59,14 +77,7 @@ pub(crate) fn cmd_config(
                     Some((v, config::Source::Env(e))) => (v, format!("env {}", e)),
                     Some((v, config::Source::Config)) => (v, "config".into()),
                     Some((v, config::Source::InstallConf)) => (v, "install.conf".into()),
-                    None => (
-                        if *k == "store" {
-                            config::store_dir().display().to_string()
-                        } else {
-                            "(auto)".into()
-                        },
-                        "default".into(),
-                    ),
+                    None => (default_of(k), "default".into()),
                 };
                 println!("{:<14} = {:<50} [{}]  # {}", k, val, src, desc);
             }
@@ -98,7 +109,12 @@ pub(crate) fn cmd_config(
                     } else {
                         config::value(key)
                     };
-                    println!("{}", v.unwrap_or_default());
+                    match v {
+                        Some(v) => println!("{}", v),
+                        // scripts get an empty line for an unset key, people the default
+                        None if stdout_is_tty() => println!("(not set: {})", default_of(key)),
+                        None => println!(),
+                    }
                 }
                 "set" => {
                     let v = value
