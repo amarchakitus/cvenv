@@ -54,7 +54,8 @@ therefore mounts through `systemd-run --user`, so the mount outlives the job. Se
 Mount points live under `mount-root` (default `<store>/.cvenv-mnt/<env-id>/<build>/`), outside
 the env directory. As a result:
 
-- `cvenv move` never touches a mounted directory, and moved envs keep working without a rebuild.
+- `cvenv move` never touches a mounted directory, and moved envs keep working without a rebuild
+  (except pixi tasks: `cvenv move` rebuilds an env that has them).
 - After a rebuild or `cvenv unregister --delete`, the old mount point is kept for
   `mount-retention` days (default 14), because jobs on other nodes may still use it. It is then
   removed if it is empty and not mounted on the node doing the cleanup.

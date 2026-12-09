@@ -12,6 +12,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `cvenv run "a && b"`: a single quoted command line runs in pixi's task shell, as with
   `pixi run` (pixi envs; `cvenv exec` still runs its arguments as they are).
 
+### Changed
+
+- `cvenv move` rebuilds an env that has pixi tasks (as `cvenv rebuild` would, so in a Slurm
+  job under `rebuild-mode = slurm`): pixi finds an installed env by its manifest's path, so
+  after a move no task could run. `cvenv run TASK` on an env moved without a rebuild says so
+  instead of failing in pixi ("failed to create the .pixi directory").
+
 ### Fixed
 
 - `cvenv run NAME` treated tasks of `[target.*]` tables for other platforms (e.g. an

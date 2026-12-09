@@ -861,6 +861,54 @@ pub fn build_lock_held(env: &Env) -> bool {
     }
 }
 
+/// How `cvenv rebuild` was asked to build.
+#[derive(Default)]
+pub struct RebuildOpts {
+    pub update: bool,
+    pub no_cache: bool,
+    pub slurm: bool,
+    pub local: bool,
+    pub slurm_args: Option<String>,
+    pub wait: bool,
+    pub incremental: bool,
+    pub backend: Option<Backend>,
+    pub keep_build_dir: bool,
+}
+
+/// `cvenv rebuild`: here, or in a Slurm job (`--slurm`, or `rebuild-mode = slurm` outside a
+/// job).
+pub fn rebuild(env: &Env, o: &RebuildOpts) -> Result<()> {
+    let mode_slurm = config::value("rebuild-mode")
+        .map(|m| m.trim().eq_ignore_ascii_case("slurm"))
+        .unwrap_or(false);
+    // inside a Slurm job (e.g. the submitted build itself) always build locally
+    let in_job = std::env::var_os("SLURM_JOB_ID").is_some();
+    if o.slurm || (mode_slurm && !o.local && !in_job) {
+        return submit_slurm(
+            env,
+            o.update,
+            o.no_cache,
+            o.incremental,
+            o.backend,
+            o.slurm_args.as_deref(),
+            o.wait,
+        );
+    }
+    // a tip until the user has chosen where builds run
+    let mode_set = config::value("rebuild-mode").is_some();
+    if !in_job && !o.local && !mode_set && crate::util::which("sbatch").is_some() {
+        info("building on this node (`--slurm` builds in a job; set the default with `cvenv config set rebuild-mode`)");
+    }
+    build_env(
+        env,
+        o.update,
+        o.no_cache,
+        o.keep_build_dir,
+        o.incremental,
+        o.backend,
+    )
+}
+
 /// Submit `cvenv rebuild --local` for `env` as a Slurm batch job.
 pub fn submit_slurm(
     env: &Env,

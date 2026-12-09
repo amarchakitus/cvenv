@@ -45,7 +45,7 @@ Print this guide any time: `cvenv agent-guide`.
 | `ModuleNotFoundError` / missing tool | `cvenv add --env NAME pkg` (conda-forge name) or `cvenv add --env NAME --pypi pkg` → rebuild |
 | Env status `stale` | `cvenv rebuild --env NAME` (manifest/lock changed since build) |
 | Env status `not built` | `cvenv rebuild --env NAME` |
-| Env status `moved` | works as-is; rebuild only if pixi tasks or editable/path deps are used |
+| Env status `moved` | works as-is; rebuild only if pixi tasks or editable/path deps are used (`cvenv move` rebuilds envs with tasks itself) |
 | Status `queued (job N)` / `building (job N)` | a Slurm build is in progress; wait, check `<env>/.cvenv/build-N.log` |
 | Need a GPU | run inside a GPU Slurm allocation; `--nv` is added automatically when `/dev/nvidia*` exists |
 | Project already has a `pixi.toml`/`pyproject.toml` | `cvenv init /path/to/project` (env named after the directory) or `cvenv init NAME --manifest /path/to/project`; image goes to `<store>/NAME/.cvenv/` |

@@ -215,6 +215,13 @@ pub(crate) fn cmd_run(argv: &[String], exec_mode: bool) -> Result<()> {
         let is_task = env::tasks_for(&e, &e.pixi_env, crate::cmd::init::host_platform())
             .contains_key(&rest[0]);
         if is_task || is_shell_string(&rest) {
+            if let Some(old) = e.meta().and_then(|m| env::moved_from(&e, &m)) {
+                crate::bail_hint!(
+                    format!("run `{}`", e.rebuild_hint()),
+                    "pixi can't find the env in the image: it was built for {}, which has moved",
+                    old.display()
+                );
+            }
             let mut argv = pixi_run_argv(&e, false)?;
             argv.extend(rest);
             rest = argv;
