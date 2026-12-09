@@ -26,8 +26,11 @@ easiest way to try a change on a cluster. Cargo's registry and target directorie
 node-local scratch (`/tmp` by default, `CVENV_BUILD_TMPDIR` to change), so builds add no files to
 quota'd filesystems.
 
-CI runs lint, tests and the release build on x86_64 and aarch64 for every pull request, plus
-shellcheck on `installation.sh` and `scripts/*.sh`. All checks must pass before merging.
+CI runs lint, tests, the release build and `scripts/e2e.sh` (both backends) on x86_64 and
+aarch64 for every pull request, plus shellcheck on `installation.sh` and `scripts/*.sh`. All
+checks must pass before merging. A pull request that only changes documentation (Markdown,
+`docs/` except `docs/AGENTS.md`, which is built into the binary) runs none of them. Since
+`main` only takes up-to-date pull requests, a push to `main` skips the end-to-end tests.
 
 ## Pull requests
 
@@ -58,6 +61,7 @@ shellcheck on `installation.sh` and `scripts/*.sh`. All checks must pass before 
    git tag vX.Y.Z && git push origin vX.Y.Z
    ```
 
-CI checks that the tag matches the version the binary reports, then publishes static x86_64 and
-aarch64 binaries with sha256 checksums as a GitHub release. `installation.sh` and
-`cvenv self-update` install from these releases.
+CI checks that the tag is a commit of `main` and matches the version the binary reports (the
+tests ran on the pull request), then publishes static x86_64 and aarch64 binaries with sha256
+checksums as a GitHub release. `installation.sh` and `cvenv self-update` install from these
+releases.
