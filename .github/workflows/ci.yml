@@ -72,6 +72,7 @@ jobs:
         with:
           pixi-version: v0.84.2   # the version that wrote pixi.lock
           cache: true
+          cache-write: ${{ github.ref == 'refs/heads/main' }}   # like rust-cache's save-if
           activate-environment: true   # so rust-cache keys on pixi's rustc
       - name: Keep cargo state where rust-cache looks for it
         run: |
@@ -130,6 +131,7 @@ jobs:
         with:
           pixi-version: v0.84.2   # the version that wrote pixi.lock
           cache: true
+          cache-write: ${{ github.ref == 'refs/heads/main' }}   # like rust-cache's save-if
           activate-environment: true   # so rust-cache keys on pixi's rustc
       - name: Keep cargo state where rust-cache looks for it
         run: |
