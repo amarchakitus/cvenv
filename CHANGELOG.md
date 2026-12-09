@@ -7,7 +7,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-09
+## [0.8.1] - 2026-12-09
+
+### Fixed
+
+- 0.8.0 was tagged but never published as a release (a CI change skipped the release job on
+  tags). 0.8.1 is 0.8.0 with that fixed: install or `cvenv self-update` to 0.8.1.
+
+## [0.8.0] - 2026-12-09 [NOT RELEASED]
 
 ### Changed
 
@@ -389,7 +396,8 @@ First release.
 - Static x86_64 and aarch64 Linux binaries attached to each GitHub release, with sha256
   checksums.
 
-[Unreleased]: https://github.com/amarchakitus/cvenv/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/amarchakitus/cvenv/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/amarchakitus/cvenv/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/amarchakitus/cvenv/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/amarchakitus/cvenv/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/amarchakitus/cvenv/compare/v0.6.2...v0.6.3
