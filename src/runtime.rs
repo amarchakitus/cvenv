@@ -618,10 +618,10 @@ pub fn run_in_container(env: &Env, args: &[String]) -> Result<std::process::Exit
 
 fn command_in_container(env: &Env, args: &[String], mode: &str) -> Result<Command> {
     if !env.built() {
-        bail!(
-            "env '{}' has not been built yet - run `{}`",
-            env.name,
-            env.rebuild_hint()
+        crate::bail_hint!(
+            format!("build it with `{}`", env.rebuild_hint()),
+            "env '{}' has not been built yet",
+            env.name
         );
     }
     if env.backend() == Backend::Squashfuse {

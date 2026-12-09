@@ -80,9 +80,9 @@ to change), and keeps its images in `<store>/NAME`, away from the project.
 | `cvenv config [get\|set\|unset KEY [VALUE]]` | Shows or changes settings |
 | `cvenv self-update` | Updates cvenv to the latest release (`--check`, `--version VER`, `--verify-attestation`) |
 
-Commands act on the env given by `--env NAME` (or `--env /path/to/env`), otherwise on the active
-env or the env whose directory you are in. `cvenv agent-guide` prints a usage guide for AI
-coding agents.
+Commands act on the env given by `--env NAME` (or `--env /path/to/env`), otherwise on the env
+whose directory you are in, otherwise on the active env. `cvenv agent-guide` prints a usage
+guide for AI coding agents.
 
 ## Common tasks
 

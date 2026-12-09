@@ -78,7 +78,12 @@ pub(crate) fn host_pixi(args: &[String]) -> Result<bool> {
 
 pub(crate) fn cmd_add_remove(verb: &str, argv: &[String]) -> Result<()> {
     let (name, rest) = split_env_opt(argv, false)?;
-    if rest.is_empty() || rest[0] == "-h" || rest[0] == "--help" {
+    // anywhere before `--` (`cvenv add --pypi --help`): no spec is spelled -h
+    let help = rest
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "-h" || a == "--help");
+    if rest.is_empty() || help {
         println!(
             "usage: cvenv {v} [--env NAME] [pixi {v} options] SPEC...\n\
              Edits the env's manifest only (`pixi {v} --frozen`); run `cvenv rebuild` to apply.\n\
@@ -101,8 +106,9 @@ pub(crate) fn cmd_add_remove(verb: &str, argv: &[String]) -> Result<()> {
         std::process::exit(1);
     }
     info(&format!(
-        "{} updated; the image is unchanged until you run `{}`",
-        e.manifest.file_name().unwrap_or_default().to_string_lossy(),
+        "updated {} (env '{}'); the image is unchanged until you run `{}`",
+        e.manifest.display(),
+        e.name,
         e.rebuild_hint()
     ));
     Ok(())
@@ -169,8 +175,12 @@ pub(crate) fn cmd_list(argv: &[String]) -> Result<()> {
         return Ok(());
     }
     let p = e.art().join("packages.txt");
-    let text = fs::read_to_string(&p)
-        .map_err(|_| anyhow::anyhow!("env '{}' has not been built yet", e.name))?;
+    let text = fs::read_to_string(&p).map_err(|_| {
+        crate::util::hinted(
+            format!("env '{}' has not been built yet", e.name),
+            format!("build it with `{}`", e.rebuild_hint()),
+        )
+    })?;
     let pats: Vec<&String> = rest.iter().filter(|a| !a.starts_with('-')).collect();
     for (i, line) in text.lines().enumerate() {
         if i == 0 || pats.is_empty() || pats.iter().any(|p| line.contains(p.as_str())) {
@@ -204,10 +214,10 @@ pub(crate) fn cmd_run(argv: &[String], exec_mode: bool) -> Result<()> {
     }
     let e = resolve_env(name.as_deref(), true, true)?;
     if !e.built() {
-        bail!(
-            "env '{}' has not been built yet - run `{}`",
-            e.name,
-            e.rebuild_hint()
+        crate::bail_hint!(
+            format!("build it with `{}`", e.rebuild_hint()),
+            "env '{}' has not been built yet",
+            e.name
         );
     }
     warn_if_stale(&e);
@@ -433,10 +443,10 @@ pub(crate) fn cmd_shell(argv: &[String]) -> Result<()> {
     let (name, rest) = split_env_opt(argv, true)?;
     let e = resolve_env(name.as_deref(), true, true)?;
     if !e.built() {
-        bail!(
-            "env '{}' has not been built yet - run `{}`",
-            e.name,
-            e.rebuild_hint()
+        crate::bail_hint!(
+            format!("build it with `{}`", e.rebuild_hint()),
+            "env '{}' has not been built yet",
+            e.name
         );
     }
     warn_if_stale(&e);

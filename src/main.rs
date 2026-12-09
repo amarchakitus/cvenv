@@ -65,7 +65,8 @@ Environment management
   config [list|get|set|unset] [KEY] [VALUE]
                           settings (store, backend, apptainer, pixi, build-tmpdir, ...)
 
-Working with an env (uses the active env unless --env NAME|PATH is given)
+Working with an env (the one given by --env NAME|PATH, else the env of the current
+directory, else the active env)
   activate [NAME]         put the env's commands on PATH in this shell
   deactivate              undo activate
   add [pixi add args]     add dependencies to the manifest (no build)
