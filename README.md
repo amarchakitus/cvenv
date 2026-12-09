@@ -69,7 +69,7 @@ to change), and keeps its images in `<store>/NAME`, away from the project.
 | `cvenv activate [NAME]`, `cvenv deactivate` | Puts the env's commands on `PATH`, or removes them |
 | `cvenv add …`, `cvenv remove …` | Changes dependencies (pixi syntax); takes effect on rebuild |
 | `cvenv rebuild` | Builds the image (`--slurm`, `--incremental`, `--update`, `--backend`) |
-| `cvenv run CMD…` | Runs a command or pixi task in the env |
+| `cvenv run CMD…` | Runs a command, a pixi task or a quoted command line (`"a && b"`) in the env |
 | `cvenv shell` | Starts an interactive shell in the env |
 | `cvenv envs` | Lists envs and their status (`--json` for scripts) |
 | `cvenv info`, `cvenv list [PATTERN]` | Shows env details (`--json` for scripts), or installed packages |
@@ -145,6 +145,10 @@ cvenv share myenv --private           # undo
   when an env's manifest has changed since its last build.
 - With the squashfuse backend, mounts belong to one user on one node, so two users can't use a
   shared env on the same node at the same time. See [backends](docs/backends.md) for details.
+- pixi tasks work as with `pixi run`, including dependencies on tasks of other pixi
+  environments: an image holds one pixi environment, so `cvenv rebuild` also builds one for
+  each other environment the tasks use (in `<env>/.cvenv/companions/`). Moving an env with
+  tasks rebuilds it, because pixi finds installed envs by the manifest's path.
 - Settings, per-env options and environment variables are documented in
   [configuration](docs/configuration.md).
 

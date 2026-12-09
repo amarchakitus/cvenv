@@ -93,6 +93,7 @@ cvenv rebuild --env NAME
 cvenv run --env NAME python train.py --lr 1e-3     # command inside the env; exit code propagates
 cvenv run --env NAME bash -c 'python a.py && python b.py'   # several commands, one container start
 cvenv run --env NAME mytask                         # pixi task defined in pixi.toml
+cvenv run --env NAME "python a.py && python b.py"   # quoted command line: pixi's task shell
 cvenv exec --env NAME CMD...                        # like run, never treats CMD as a task
 /path/to/env/.cvenv/bin/python script.py            # shim: same as `cvenv run --env NAME python`
 
@@ -143,6 +144,11 @@ for shim use, `up_to_date`, `issues`), `cvenv envs --json` (one object per env; 
   exposed commands (wrapped).
 - **Shared envs:** anyone who can read the env directory can use it (`--env PATH`, shims, `register`);
   only the owner can rebuild. `cvenv info` shows "(not in your registry)" for such envs.
+- **pixi tasks** run as with `pixi run` (dependencies, args, inputs/outputs caching). A task may
+  depend on tasks of other pixi environments (`depends-on = [{ task = "x", environment = "y" }]`)
+  or name a `default-environment`: `cvenv rebuild` then also builds an image for each such
+  environment (`<env>/.cvenv/companions/<pixi-env>/`; listed by `cvenv info`, moved, shared
+  and deleted with the env). If one is missing or out of date the env shows `stale`.
 - **Staleness check:** compares dependency-relevant manifest content + `pixi.lock` with the image.
   Editing tasks/description does not make an env stale. `CVENV_NO_STALE_WARNING=1` silences it.
 - **Rebuilds are atomic:** running jobs keep using the old image; failed builds leave the old image intact.

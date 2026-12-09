@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end test: drives a real cvenv binary through the getting-started workflow
-# (init, add, rebuild, run/shims/activate, tasks, staleness, git, clone + rebuild, --import,
-# --cuda, paths with spaces, share, wrap, wrap-install --replace (also later), move,
-# backend switching where both backends exist, unregister). Run via `pixi run e2e [BINARY]`.
+# (init, add, rebuild, run/shims/activate, tasks (also across pixi environments), staleness,
+# git, clone + rebuild, --import, --cuda, paths with spaces, share, wrap, wrap-install
+# --replace (also later), move, backend switching where both backends exist, unregister).
+# Run via `pixi run e2e [BINARY]`.
 #
 #   bash scripts/e2e.sh [CVENV_BINARY]     (default: $CVENV_E2E_BIN, else bin/cvenv)
 #
@@ -313,6 +314,78 @@ OUT="$(CVENV_SHIM_DIR="$FAKE" PATH="$FAKE:$PATH" "$BIN" run --env analysis \
     sh -c 'command -v cvenv-e2e-only-elsewhere || echo none')"
 assert_eq "$OUT" none "a command found only in another env's shims"
 
+step "pixi tasks: other platforms, command lines, dependencies, other pixi environments"
+XPROJ="$T/work/xenv"
+mkdir -p "$XPROJ"
+cd "$XPROJ"
+cv init . python=3.12
+python3 - pixi.toml <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+tasks = """[tasks]
+hello = "echo hello"
+chain = { cmd = "echo chained", depends-on = ["hello"] }
+main = { cmd = "python -c 'import sys; print(\\"main\\", sys.version_info[1])'", depends-on = [{ task = "prep", environment = "old" }] }
+"""
+assert "[tasks]\n" in s
+s = s.replace("[tasks]\n", tasks, 1)
+s += """
+[target.win-64.tasks]
+true = "echo not-on-linux"
+
+[feature.old.dependencies]
+python = "3.11.*"
+
+[feature.old.tasks]
+prep = "python -c 'import sys; print(\\"prep\\", sys.version_info[1])'"
+legacy = { cmd = "python -c 'import sys; print(\\"legacy\\", sys.version_info[1])'", default-environment = "old" }
+
+[environments]
+old = { features = ["old"], no-default-feature = true }
+"""
+open(p, "w").write(s)
+EOF
+cv rebuild
+XENV="$(env_path xenv)"
+assert_dir "$XENV/.cvenv/companions/old/.cvenv"
+assert_status xenv ok pixi
+cv_out run --env xenv true   # a task only for win-64: here it is the command
+assert_eq "$OUT" "" "a task of another platform's target"
+cv_out run --env xenv "echo a && echo b"
+assert_eq "$OUT" $'a\nb' "a command line through pixi's task shell"
+cv_out run --env xenv chain   # pixi writes its task cache: the image is read-only
+assert_eq "$OUT" $'hello\nchained' "a task with a dependency"
+cv_out run --env xenv chain
+assert_eq "$OUT" $'hello\nchained' "a task with a dependency, again (task cache in place)"
+cv_out run --env xenv main
+assert_eq "$OUT" $'prep 11\nmain 12' "a task depending on a task of another pixi environment"
+cv_out run --env xenv legacy
+assert_eq "$OUT" "legacy 11" "a task run in its default-environment"
+cv_out info --env xenv
+assert_contains "$OUT" "pixi env old (up to date)" "companion env in cvenv info"
+cv_out envs
+case "$OUT" in *xenv.old*) fail "a companion env is listed by \`cvenv envs\`" ;; esac
+cv move xenv "$T/work/xenv-env"   # the companion moves along (the manifest stays)
+cv_out run --env xenv main
+assert_eq "$OUT" $'prep 11\nmain 12' "a task depending on another pixi environment, after a move"
+# no task uses the other environment any more: the rebuild removes its image
+python3 - pixi.toml <<'EOF'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s = s.replace(', depends-on = [{ task = "prep", environment = "old" }]', "")
+s = re.sub(r"^legacy = .*\n", "", s, flags=re.M)
+open(p, "w").write(s)
+EOF
+cv rebuild --env xenv
+assert_missing "$T/work/xenv-env/.cvenv/companions/old"
+cv_out run --env xenv main
+assert_eq "$OUT" "main 12" "a task after its dependency on another pixi environment is gone"
+cv unregister xenv --delete --yes
+assert_missing "$T/work/xenv-env"
+cd "$PROJ"
+
 step "envs and info as JSON"
 cv_out envs --json
 python3 -c '
@@ -413,9 +486,12 @@ if [ "$BACKEND" = apptainer ]; then
     assert_eq "$OUT" 42 "pixi task after an incremental rebuild through a symlinked store"
 fi
 # moved by its real path: the registered manifest (under the symlinked path) moves along
-cv move "$STORE/symenv" "$T/work/symenv-moved"
+cv move "$STORE/symenv" "$T/work/symenv-moved"   # it has tasks: rebuilt
 cv_out info --env symenv
 assert_contains "$OUT" "$T/work/symenv-moved/pixi.toml" "manifest of an env moved by its real path"
+assert_contains "$OUT" "up to date" "an env with tasks after a move"
+cv_out run --env symenv answer
+assert_eq "$OUT" 42 "pixi task of a moved env"
 cv unregister symenv --delete --yes
 rm "$T/store-link"
 

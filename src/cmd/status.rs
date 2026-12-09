@@ -160,6 +160,17 @@ struct MountInfo {
     label: Option<&'static str>,
 }
 
+/// A companion env (see `companion.rs`).
+#[derive(Serialize)]
+struct CompanionInfo {
+    pixi_env: String,
+    /// the env serving it (its own name unless a separately registered env serves)
+    env: String,
+    path: PathBuf,
+    built: bool,
+    up_to_date: bool,
+}
+
 /// Everything `cvenv info` shows.
 #[derive(Serialize)]
 struct Info {
@@ -171,6 +182,10 @@ struct Info {
     /// pixi.toml / pyproject.toml, or cvenv.toml for wrapped envs
     manifest: PathBuf,
     pixi_env: Option<String>,
+    /// the images of the other pixi environments its tasks run in
+    companions: Vec<CompanionInfo>,
+    /// a companion env: the env it belongs to
+    companion_of: Option<String>,
     /// wrap: the image it came from; wrap-install: the wrapped directory
     source: Option<String>,
     linked: bool,
@@ -299,6 +314,8 @@ fn collect_info(e: &Env) -> Info {
         registered: !e.unregistered,
         manifest: e.manifest.clone(),
         pixi_env: e.is_pixi().then(|| e.pixi_env.clone()),
+        companions: companions(e),
+        companion_of: e.companion_of.as_ref().map(|c| c.name.clone()),
         source: meta.as_ref().and_then(|m| m.source.clone()),
         linked: meta.as_ref().is_some_and(|m| m.link),
         install_path: meta.as_ref().and_then(|m| m.install_path.clone()),
@@ -336,6 +353,31 @@ fn collect_info(e: &Env) -> Info {
     }
 }
 
+fn companions(e: &Env) -> Vec<CompanionInfo> {
+    if !e.is_pixi() || e.companion_of.is_some() {
+        return vec![];
+    }
+    let mut envs = crate::companion::required_envs(e);
+    envs.extend(
+        crate::companion::existing(e)
+            .into_iter()
+            .map(|c| c.pixi_env),
+    );
+    envs.iter()
+        .map(|pe| {
+            let c = crate::companion::companion(e, pe);
+            let s = crate::env::image_staleness(&c);
+            CompanionInfo {
+                pixi_env: pe.clone(),
+                env: c.name.clone(),
+                path: c.path.clone(),
+                built: !s.not_built,
+                up_to_date: s.reasons.is_empty(),
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn cmd_info(name: Option<&str>, json: bool) -> Result<()> {
     let e = resolve_env(name, true, true)?;
     wrap::note_replaced(&e);
@@ -359,6 +401,23 @@ pub(crate) fn cmd_info(name: Option<&str>, json: bool) -> Result<()> {
     if let Some(pe) = &i.pixi_env {
         println!("manifest    : {}", i.manifest.display());
         println!("pixi env    : {}", pe);
+        if let Some(p) = &i.companion_of {
+            println!("companion of: {}  (rebuilt with it)", p);
+        }
+        for c in &i.companions {
+            println!(
+                "tasks also run in: pixi env {} ({}): {}",
+                c.pixi_env,
+                if !c.built {
+                    "not built"
+                } else if c.up_to_date {
+                    "up to date"
+                } else {
+                    "out of date"
+                },
+                c.path.display()
+            );
+        }
     } else {
         println!("settings    : {}", i.manifest.display());
         if let Some(src) = &i.source {
@@ -495,7 +554,8 @@ mod tests {
 
     #[test]
     fn info_json_fields_are_stable() {
-        // v0.6.1's fields, plus `building` and `job`; the text-only fields never appear
+        // v0.6.1's fields, plus `building`, `job` and the companions; the text-only fields
+        // never appear
         let i = Info {
             name: "a".into(),
             kind: "pixi",
@@ -504,6 +564,8 @@ mod tests {
             registered: true,
             manifest: "/e/a/pixi.toml".into(),
             pixi_env: Some("default".into()),
+            companions: vec![],
+            companion_of: None,
             source: None,
             linked: false,
             install_path: None,
@@ -545,6 +607,8 @@ mod tests {
                 "built",
                 "built_at",
                 "commands",
+                "companion_of",
+                "companions",
                 "conda",
                 "gpu_flags",
                 "host_valid_paths",

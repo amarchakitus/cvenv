@@ -3,7 +3,7 @@
 use crate::env::{resolve_env, warn_if_stale, Backend, Env};
 use crate::runtime::{exec_in_container, find_pixi, IMG_PIXI};
 use crate::util::info;
-use crate::{build, env, runtime, squash};
+use crate::{build, companion, env, runtime, squash};
 use anyhow::{bail, Result};
 use std::fs;
 use std::path::Path;
@@ -212,22 +212,159 @@ pub(crate) fn cmd_run(argv: &[String], exec_mode: bool) -> Result<()> {
     }
     warn_if_stale(&e);
     if !exec_mode && e.is_pixi() {
-        let is_task = env::tasks_for(&e, &e.pixi_env, crate::cmd::init::host_platform())
-            .contains_key(&rest[0]);
-        if is_task || is_shell_string(&rest) {
-            if let Some(old) = e.meta().and_then(|m| env::moved_from(&e, &m)) {
-                crate::bail_hint!(
-                    format!("run `{}`", e.rebuild_hint()),
-                    "pixi can't find the env in the image: it was built for {}, which has moved",
-                    old.display()
-                );
+        let task_env = companion::task_env(&e, &rest[0]);
+        if let Some(tenv) = &task_env {
+            // a broken graph (unknown task, cycle) is pixi's to report
+            let nodes = companion::plan(&e, tenv, &rest[0], &rest[1..]).unwrap_or_default();
+            if nodes.iter().any(|n| n.env != e.pixi_env) {
+                return run_across_envs(&e, &nodes);
             }
+            require_task_cache(&e, &nodes)?;
+        }
+        if task_env.is_some() || is_shell_string(&rest) {
+            require_not_moved(&e)?;
             let mut argv = pixi_run_argv(&e, false)?;
             argv.extend(rest);
             rest = argv;
         }
     }
     exec_in_container(&e, &rest, "exec")
+}
+
+/// Images built by cvenv <= 0.6.3 have no place for pixi's task cache: a task pixi records
+/// there would run, then fail.
+fn require_task_cache(e: &Env, nodes: &[companion::Node]) -> Result<()> {
+    let old = e.meta().is_some_and(|m| !m.task_cache);
+    if let Some(n) = nodes.iter().find(|n| n.writes_cache).filter(|_| old) {
+        crate::bail_hint!(
+            format!("run `{}`", e.rebuild_hint()),
+            "task '{}' has dependencies or inputs/outputs, which pixi records in a task cache; \
+             the image of '{}' predates cvenv's place for that cache",
+            n.task,
+            e.name
+        );
+    }
+    Ok(())
+}
+
+/// Where pixi keeps the task cache of `e`: the project's `.pixi/task-cache-v0` (its place
+/// without detached-environments), else (not writable, e.g. another user's env) node-local
+/// scratch.
+fn task_cache_dir(e: &Env) -> Result<std::path::PathBuf> {
+    let own = e.manifest_dir().join(".pixi").join(runtime::TASK_CACHE_DIR);
+    // a bind spec can't hold `,` or `:`
+    let bindable = !own.to_string_lossy().contains([',', ':']);
+    if bindable && fs::create_dir_all(&own).is_ok() && crate::util::is_writable(&own) {
+        return Ok(own);
+    }
+    let id = e.env_id().unwrap_or_else(|| e.name.clone());
+    let d = build::build_tmp_root()?.join("task-cache").join(id);
+    fs::create_dir_all(&d)?;
+    Ok(d)
+}
+
+/// A writable task cache for pixi (see `Meta::task_cache`): squashfuse opens it on
+/// TASK_CACHE_FD, apptainer binds it over the image's directory.
+fn provide_task_cache(e: &Env) -> Result<()> {
+    let Some(meta) = e.meta().filter(|m| m.task_cache) else {
+        return Ok(());
+    };
+    let dir = task_cache_dir(e)?;
+    if e.backend() == Backend::Squashfuse {
+        use std::os::fd::AsRawFd;
+        let f = fs::File::open(&dir)?;
+        // the duplicate has no close-on-exec flag: pixi inherits it
+        if unsafe { libc::dup2(f.as_raw_fd(), runtime::TASK_CACHE_FD) } < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    } else if let Some(inner) = meta
+        .prefix
+        .as_deref()
+        .map(Path::new)
+        .and_then(|p| p.parent()?.parent())
+    {
+        let mut binds = std::env::var("CVENV_BINDS").unwrap_or_default();
+        if !binds.is_empty() {
+            binds.push(',');
+        }
+        binds.push_str(&format!(
+            "{}:{}",
+            dir.display(),
+            inner.join(runtime::TASK_CACHE_DIR).display()
+        ));
+        std::env::set_var("CVENV_BINDS", binds);
+    }
+    Ok(())
+}
+
+fn require_not_moved(e: &Env) -> Result<()> {
+    if let Some(old) = e.meta().and_then(|m| env::moved_from(e, &m)) {
+        crate::bail_hint!(
+            format!("run `{}`", e.rebuild_hint()),
+            "pixi can't find the env in the image: it was built for {}, which has moved",
+            old.display()
+        );
+    }
+    Ok(())
+}
+
+/// What `pixi_run_argv` may set; each task starts from the user's own values.
+const PIXI_RUN_VARS: &[&str] = &[
+    "PIXI_HOME",
+    "PIXI_CONFIG_FILE",
+    "PIXI_NO_CONFIG",
+    "CONDA_OVERRIDE_CUDA",
+    "PIXI_CACHE_DIR",
+    "CVENV_BINDS",
+];
+
+/// Run a task whose dependencies run in other pixi environments: each task alone
+/// (`--skip-deps`), dependencies first, in the image of its pixi environment (the env's own,
+/// or a companion env's). The last one replaces this process.
+fn run_across_envs(e: &Env, nodes: &[companion::Node]) -> Result<()> {
+    let user: Vec<(&str, Option<std::ffi::OsString>)> = PIXI_RUN_VARS
+        .iter()
+        .map(|k| (*k, std::env::var_os(k)))
+        .collect();
+    let runs: Vec<&companion::Node> = nodes.iter().filter(|n| n.has_cmd).collect();
+    let targets: Vec<Option<Env>> = runs
+        .iter()
+        .map(|n| (n.env != e.pixi_env).then(|| companion::companion(e, &n.env)))
+        .collect();
+    // all of them can run, before the first one does
+    for (n, other) in runs.iter().zip(&targets) {
+        let target = other.as_ref().unwrap_or(e);
+        if !target.built() {
+            crate::bail_hint!(
+                format!("run `{}`", e.rebuild_hint()),
+                "task '{}' runs in pixi environment '{}', which has no image yet",
+                n.task,
+                n.env
+            );
+        }
+        require_not_moved(target)?;
+        require_task_cache(target, std::slice::from_ref(*n))?;
+    }
+    for (i, (n, other)) in runs.iter().zip(&targets).enumerate() {
+        let target = other.as_ref().unwrap_or(e);
+        for (k, v) in &user {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+        let mut argv = pixi_run_argv(target, true)?;
+        argv.push(n.task.clone());
+        argv.extend(n.args.iter().cloned());
+        if i + 1 == runs.len() {
+            return exec_in_container(target, &argv, "exec");
+        }
+        let st = runtime::run_in_container(target, &argv)?;
+        if !st.success() {
+            std::process::exit(st.code().unwrap_or(1));
+        }
+    }
+    Ok(())
 }
 
 /// `cvenv run "a && b"`: one argument that is a command line, not a program (pixi runs it
@@ -281,6 +418,7 @@ pub(crate) fn pixi_run_argv(e: &Env, skip_deps: bool) -> Result<Vec<String>> {
             build::build_tmp_root()?.join("pixi-run-cache"),
         );
     }
+    provide_task_cache(e)?;
     Ok(argv)
 }
 
