@@ -5,7 +5,8 @@
 # What runs (see `changes`): a pull request that only touches documentation runs no jobs. main
 # only takes up-to-date pull requests, rebased, so a push to main is a tree its pull request
 # already tested: it runs lint, msrv and the binaries (which save the caches pull requests
-# restore), not e2e. A tag is a commit of main: it builds, checks and publishes the binaries.
+# restore), and e2e only to save e2e's caches when they are missing. A tag is a commit of main:
+# it builds, checks and publishes the binaries.
 name: ci
 on:
   push:
@@ -168,12 +169,13 @@ jobs:
           retention-days: 7
 
   # The real workflows (scripts/e2e.sh) with the release binaries built above: both backends
-  # on x86_64 and aarch64 (catches x86-only assumptions, e.g. linux-64 manifests).
+  # on x86_64 and aarch64 (catches x86-only assumptions, e.g. linux-64 manifests). The conda
+  # packages (monthly key) and Apptainer's base image (keyed on it) are cached; each run still
+  # uses a fresh store and configuration.
   e2e:
     name: e2e (${{ matrix.backend }}, ${{ matrix.arch }}${{ matrix.runtime && format(', {0}', matrix.runtime) || '' }})
     needs: [changes, binaries]
-    # not on pushes: main only takes up-to-date pull requests, which ran it; tags are commits of main
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'push'
+    if: needs.changes.outputs.code == 'true' && !startsWith(github.ref, 'refs/tags/')
     strategy:
       fail-fast: false
       matrix:
@@ -188,27 +190,80 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - name: Cache keys and locations
+        id: keys
+        env:
+          BACKEND: ${{ matrix.backend }}
+          RUNTIME: ${{ matrix.runtime || 'apptainer' }}
+        run: |
+          base="$(sed -n 's/^pub const DEFAULT_BASE_IMAGE: &str = "\(.*\)";/\1/p' src/build.rs)"
+          [ -n "$base" ] || { echo "::error::no DEFAULT_BASE_IMAGE in src/build.rs"; exit 1; }
+          {
+            echo "month=$(date -u +%Y-%m)"
+            echo "base=${base//[^A-Za-z0-9._-]/_}"
+          } >> "$GITHUB_OUTPUT"
+          # passed through by e2e.sh; cvenv keeps a CACHEDIR that is already set
+          echo "CVENV_PIXI_CACHE=$RUNNER_TEMP/e2e-pixi-cache" >> "$GITHUB_ENV"
+          if [ "$BACKEND" = apptainer ]; then
+            prefix=APPTAINER
+            [ "$RUNTIME" = singularity ] && prefix=SINGULARITY
+            echo "${prefix}_CACHEDIR=$RUNNER_TEMP/e2e-image-cache" >> "$GITHUB_ENV"
+          fi
+      # on main only whether they exist (`lookup-only`): it runs e2e just to save missing ones
+      - name: Restore the conda package cache
+        id: pkgs
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/e2e-pixi-cache
+          key: e2e-pixi-${{ matrix.arch }}-${{ steps.keys.outputs.month }}
+          restore-keys: e2e-pixi-${{ matrix.arch }}-
+          lookup-only: ${{ github.event_name == 'push' }}
+      - name: Restore the base image cache
+        id: image
+        if: matrix.backend == 'apptainer'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/e2e-image-cache
+          key: e2e-image-${{ matrix.runtime || 'apptainer' }}-${{ matrix.arch }}-${{ steps.keys.outputs.base }}
+          lookup-only: ${{ github.event_name == 'push' }}
+      - name: Decide whether to run
+        env:
+          EVENT: ${{ github.event_name }}
+          PKGS_HIT: ${{ steps.pkgs.outputs.cache-hit }}
+          IMAGE_HIT: ${{ matrix.backend != 'apptainer' || steps.image.outputs.cache-hit == 'true' }}
+        run: |
+          # a push to main tests a tree its pull request already tested: run only to save a
+          # missing cache
+          run=true
+          if [ "$EVENT" = push ] && [ "$PKGS_HIT" = true ] && [ "$IMAGE_HIT" = true ]; then
+            run=false
+            echo "the pull request tested this tree, and the caches exist: nothing to do"
+          fi
+          echo "RUN_E2E=$run" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v8
+        if: env.RUN_E2E == 'true'
         with:
           name: cvenv-${{ matrix.arch }}-unknown-linux-gnu
           path: dist
       - name: Install the binary under test
+        if: env.RUN_E2E == 'true'
         run: |
           (cd dist && sha256sum -c cvenv-${{ matrix.arch }}-unknown-linux-gnu.sha256)
           install -D -m 755 dist/cvenv-${{ matrix.arch }}-unknown-linux-gnu "$RUNNER_TEMP/bin/cvenv"
       - uses: prefix-dev/setup-pixi@v0.11.3   # pixi only: the test needs no build env
+        if: env.RUN_E2E == 'true'
         with:
           pixi-version: v0.84.2
           run-install: false
       - name: Install squashfuse
-        if: matrix.backend == 'squashfuse'
+        if: env.RUN_E2E == 'true' && matrix.backend == 'squashfuse'
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q squashfuse fuse3 squashfs-tools
       # x86_64: the .deb from the GitHub release (the PPA is often unavailable). Apptainer
       # publishes no arm64 .deb, so aarch64 builds the release tarball (cached).
       - name: Install Apptainer (x86_64)
-        if: matrix.backend == 'apptainer' && matrix.arch == 'x86_64' && matrix.runtime != 'singularity'
+        if: env.RUN_E2E == 'true' && matrix.backend == 'apptainer' && matrix.arch == 'x86_64' && matrix.runtime != 'singularity'
         env:
           APPTAINER_VERSION: 1.5.5
         run: |
@@ -218,19 +273,19 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q "$RUNNER_TEMP/$deb"
       - name: Cache Apptainer build (aarch64)
-        if: matrix.backend == 'apptainer' && matrix.arch == 'aarch64'
+        if: env.RUN_E2E == 'true' && matrix.backend == 'apptainer' && matrix.arch == 'aarch64'
         id: apptainer-cache
         uses: actions/cache@v6
         with:
           path: ~/apptainer
           key: apptainer-1.5.5-${{ matrix.runner }}
       - uses: actions/setup-go@v7
-        if: matrix.backend == 'apptainer' && matrix.arch == 'aarch64' && steps.apptainer-cache.outputs.cache-hit != 'true'
+        if: env.RUN_E2E == 'true' && matrix.backend == 'apptainer' && matrix.arch == 'aarch64' && steps.apptainer-cache.outputs.cache-hit != 'true'
         with:
           go-version: stable
           cache: false
       - name: Install Apptainer (aarch64)
-        if: matrix.backend == 'apptainer' && matrix.arch == 'aarch64'
+        if: env.RUN_E2E == 'true' && matrix.backend == 'apptainer' && matrix.arch == 'aarch64'
         env:
           APPTAINER_VERSION: 1.5.5
           CACHE_HIT: ${{ steps.apptainer-cache.outputs.cache-hit }}
@@ -252,7 +307,7 @@ jobs:
           fi
           echo "$HOME/apptainer/bin" >> "$GITHUB_PATH"
       - name: Install SingularityCE
-        if: matrix.runtime == 'singularity'
+        if: env.RUN_E2E == 'true' && matrix.runtime == 'singularity'
         env:
           SINGULARITY_VERSION: 4.6.0
         run: |
@@ -270,15 +325,29 @@ jobs:
             echo "CVENV_BUILD_APPTAINER_ARGS=--fakeroot"
           } >> "$GITHUB_ENV"
       - name: Allow unprivileged user namespaces
-        if: matrix.backend == 'apptainer'
+        if: env.RUN_E2E == 'true' && matrix.backend == 'apptainer'
         run: |
           # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           "${CVENV_APPTAINER:-apptainer}" --version
       - name: scripts/e2e.sh
+        if: env.RUN_E2E == 'true'
         run: bash scripts/e2e.sh "$RUNNER_TEMP/bin/cvenv"
         env:
           CVENV_E2E_BACKEND: ${{ matrix.backend }}
+      # saved from main only: caches saved by a pull request are visible to it alone
+      - name: Save the conda package cache
+        if: env.RUN_E2E == 'true' && github.ref == 'refs/heads/main' && steps.pkgs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/e2e-pixi-cache
+          key: e2e-pixi-${{ matrix.arch }}-${{ steps.keys.outputs.month }}
+      - name: Save the base image cache
+        if: env.RUN_E2E == 'true' && github.ref == 'refs/heads/main' && matrix.backend == 'apptainer' && steps.image.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/e2e-image-cache
+          key: e2e-image-${{ matrix.runtime || 'apptainer' }}-${{ matrix.arch }}-${{ steps.keys.outputs.base }}
 
   # The `build` check is required on main (repository ruleset); it passes only if every job
   # that had to run passed, so new jobs don't need a ruleset change. Jobs skipped on purpose
@@ -293,7 +362,6 @@ jobs:
       - env:
           NEEDS: ${{ toJSON(needs) }}
           IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
-          EVENT: ${{ github.event_name }}
         run: |
           result() { jq -r --arg j "$1" '.[$j].result' <<<"$NEEDS"; }
           fail() { echo "::error::$*"; exit 1; }
@@ -310,8 +378,6 @@ jobs:
           esac
           if [ "$IS_TAG" = true ]; then
             required="binaries"
-          elif [ "$EVENT" = push ]; then
-            required="lint msrv binaries"
           else
             required="lint msrv binaries e2e"
           fi
