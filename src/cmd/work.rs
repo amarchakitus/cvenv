@@ -6,6 +6,7 @@ use crate::util::info;
 use crate::{build, env, runtime, squash};
 use anyhow::{bail, Result};
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 /// `-h`/`--help` for cvenv itself: before `--` and before the first command word, skipping
@@ -189,8 +190,9 @@ pub(crate) fn cmd_run(argv: &[String], exec_mode: bool) -> Result<()> {
             what = if exec_mode {
                 "Runs COMMAND in the env (never as a pixi task)."
             } else {
-                "Runs COMMAND in the env; a pixi task of that name runs as the task \
-                 (`cvenv exec` never does)."
+                "Runs COMMAND in the env; a pixi task of that name runs as the task, and a \
+                 single quoted command line (\"a && b\") runs in pixi's task shell \
+                 (`cvenv exec` does neither)."
             }
         );
         return Ok(());
@@ -209,53 +211,70 @@ pub(crate) fn cmd_run(argv: &[String], exec_mode: bool) -> Result<()> {
         );
     }
     warn_if_stale(&e);
-    if !exec_mode
-        && e.is_pixi()
-        && env::tasks_for(&e, &e.pixi_env, crate::cmd::init::host_platform()).contains_key(&rest[0])
-    {
-        let mut argv = if e.backend() == Backend::Squashfuse {
-            // host pixi, pointed at the mounted env; --as-is: never install into the read-only image
-            std::env::set_var("PIXI_HOME", squash::task_pixi_home(&e)?);
-            // host settings that would override that PIXI_HOME's config
-            std::env::remove_var("PIXI_CONFIG_FILE");
-            std::env::remove_var("PIXI_NO_CONFIG");
-            vec![
-                find_pixi()?.display().to_string(),
-                "run".into(),
-                "--as-is".into(),
-            ]
-        } else {
-            // --as-is (= --frozen --no-install): never sync into the read-only image
-            vec![IMG_PIXI.to_string(), "run".into(), "--as-is".into()]
-        };
-        let manifest = if e.backend() == Backend::Squashfuse {
-            e.manifest.clone()
-        } else {
-            e.container_manifest()
-        };
-        argv.extend([
-            "--manifest-path".into(),
-            manifest.display().to_string(),
-            "-e".into(),
-            e.pixi_env.clone(),
-        ]);
-        argv.extend(rest);
-        rest = argv;
-        // pixi re-checks [system-requirements] cuda; CPU-only nodes have no __cuda
-        if std::env::var_os("CONDA_OVERRIDE_CUDA").is_none() {
-            if let Some(c) = env::cuda_requirement(&e) {
-                std::env::set_var("CONDA_OVERRIDE_CUDA", c);
-            }
-        }
-        // pixi may touch its repodata cache: keep it on node-local disk, not $HOME
-        if std::env::var_os("PIXI_CACHE_DIR").is_none() {
-            std::env::set_var(
-                "PIXI_CACHE_DIR",
-                build::build_tmp_root()?.join("pixi-run-cache"),
-            );
+    if !exec_mode && e.is_pixi() {
+        let is_task = env::tasks_for(&e, &e.pixi_env, crate::cmd::init::host_platform())
+            .contains_key(&rest[0]);
+        if is_task || is_shell_string(&rest) {
+            let mut argv = pixi_run_argv(&e, false)?;
+            argv.extend(rest);
+            rest = argv;
         }
     }
     exec_in_container(&e, &rest, "exec")
+}
+
+/// `cvenv run "a && b"`: one argument that is a command line, not a program (pixi runs it
+/// with its deno_task_shell, as `pixi run "a && b"` does).
+fn is_shell_string(rest: &[String]) -> bool {
+    rest.len() == 1 && rest[0].contains(char::is_whitespace) && !Path::new(&rest[0]).exists()
+}
+
+/// The `pixi run` command (up to the task) that runs tasks of `e` from its image, and the
+/// variables it needs. `skip_deps`: run the task alone, its dependencies already ran.
+pub(crate) fn pixi_run_argv(e: &Env, skip_deps: bool) -> Result<Vec<String>> {
+    let mut argv = if e.backend() == Backend::Squashfuse {
+        // host pixi, pointed at the mounted env; --as-is: never install into the read-only image
+        std::env::set_var("PIXI_HOME", squash::task_pixi_home(e)?);
+        // host settings that would override that PIXI_HOME's config
+        std::env::remove_var("PIXI_CONFIG_FILE");
+        std::env::remove_var("PIXI_NO_CONFIG");
+        vec![
+            find_pixi()?.display().to_string(),
+            "run".into(),
+            "--as-is".into(),
+        ]
+    } else {
+        // --as-is (= --frozen --no-install): never sync into the read-only image
+        vec![IMG_PIXI.to_string(), "run".into(), "--as-is".into()]
+    };
+    if skip_deps {
+        argv.push("--skip-deps".into());
+    }
+    let manifest = if e.backend() == Backend::Squashfuse {
+        e.manifest.clone()
+    } else {
+        e.container_manifest()
+    };
+    argv.extend([
+        "--manifest-path".into(),
+        manifest.display().to_string(),
+        "-e".into(),
+        e.pixi_env.clone(),
+    ]);
+    // pixi re-checks [system-requirements] cuda; CPU-only nodes have no __cuda
+    if std::env::var_os("CONDA_OVERRIDE_CUDA").is_none() {
+        if let Some(c) = env::cuda_requirement(e) {
+            std::env::set_var("CONDA_OVERRIDE_CUDA", c);
+        }
+    }
+    // pixi may touch its repodata cache: keep it on node-local disk, not $HOME
+    if std::env::var_os("PIXI_CACHE_DIR").is_none() {
+        std::env::set_var(
+            "PIXI_CACHE_DIR",
+            build::build_tmp_root()?.join("pixi-run-cache"),
+        );
+    }
+    Ok(argv)
 }
 
 pub(crate) fn cmd_shell(argv: &[String]) -> Result<()> {
@@ -315,6 +334,17 @@ mod tests {
         // only the first `--` is the separator
         let (_, r) = split_env_opt(&s(&["--", "--", "foo"]), true).unwrap();
         assert_eq!(r, s(&["--", "foo"]));
+    }
+
+    #[test]
+    fn shell_strings_go_to_pixi() {
+        assert!(is_shell_string(&s(&["echo a && echo b"])));
+        assert!(!is_shell_string(&s(&["python"])));
+        assert!(!is_shell_string(&s(&["echo", "a b"]))); // a program and its arguments
+        let d = std::env::temp_dir().join(format!("cvenv-test-sh {}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        assert!(!is_shell_string(&s(&[&d.display().to_string()]))); // a path with a space
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
