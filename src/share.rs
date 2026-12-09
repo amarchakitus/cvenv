@@ -52,7 +52,8 @@ pub fn is_stub(replaced: bool, ip: &Path) -> bool {
 pub fn targets(e: &Env) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let meta = e.meta();
     let mut targets = vec![e.path.clone()];
-    if e.is_pixi() && !e.manifest_inside() {
+    // (a companion env's manifest is its env's, shared with that)
+    if e.is_pixi() && !e.manifest_inside() && e.companion_of.is_none() {
         targets.push(e.manifest_dir()); // others read the manifest (settings, staleness)
     }
     if let Some(m) = &meta {
@@ -247,7 +248,7 @@ pub fn make_private(e: &Env) -> Result<()> {
         }
     }
     e.set_share(None)?;
-    if e.is_pixi() && !e.manifest_inside() {
+    if e.is_pixi() && !e.manifest_inside() && e.companion_of.is_none() {
         let md = e.manifest_dir();
         warn_hint(
             &format!(

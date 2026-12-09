@@ -11,6 +11,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `cvenv run "a && b"`: a single quoted command line runs in pixi's task shell, as with
   `pixi run` (pixi envs; `cvenv exec` still runs its arguments as they are).
+- pixi tasks across pixi environments: a task may depend on a task of another environment
+  (`depends-on = [{ task = "x", environment = "other" }]`), and `cvenv run TASK` runs a task
+  of another environment in its `default-environment`. An image holds one pixi environment,
+  so `cvenv rebuild` also builds an image for each other environment the tasks use, in
+  `<env>/.cvenv/companions/` (and removes it once no task does); they move, share and delete
+  with the env, and `cvenv info` lists them. A separately registered env for that manifest
+  and environment is used instead.
 
 ### Changed
 
@@ -23,6 +30,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `cvenv run NAME` treated tasks of `[target.*]` tables for other platforms (e.g. an
   `osx-arm64`-only task on Linux) as tasks; only the targets that apply here count now.
+- pixi tasks with dependencies, `inputs` or `outputs` ran, then failed ("Function not
+  implemented" or "Read-only file system"): pixi writes its task cache next to the env, in the
+  read-only image. Images now leave room for it, and `cvenv run` gives pixi the project's
+  `.pixi/task-cache-v0` (or, if that isn't writable, node-local scratch). Such tasks need a
+  rebuild of images built by earlier versions; `cvenv run` says so.
 
 ## [0.6.3] - 2026-12-07
 

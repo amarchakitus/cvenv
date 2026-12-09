@@ -198,6 +198,12 @@ fn make_deffile(
         format!("    _run_clean() {{ {} \"$@\"; }}", envi),
         "    _run_clean bash --noprofile --norc \"$OUT/capture.sh\"".to_string(),
         "    PREFIX=\"$(cat \"$OUT/prefix\")\"".to_string(),
+        // pixi's task cache goes next to the env (<detached>/<workspace>/): a directory that
+        // `cvenv run` binds a writable one over
+        format!(
+            "    mkdir -p \"$(dirname \"$(dirname \"$PREFIX\")\")/{}\"",
+            crate::runtime::TASK_CACHE_DIR
+        ),
         format!("    ln -sfn \"$PREFIX\" {}/env", IMG_ROOT),
         "    cp \"$OUT/activate.sh\" /.singularity.d/env/91-cvenv.sh".to_string(),
         "    chmod 644 /.singularity.d/env/91-cvenv.sh".to_string(),
@@ -722,6 +728,7 @@ pub fn build_env(
     };
     let meta = Meta {
         kind: Kind::Pixi,
+        task_cache: prefix.is_some(),
         prefix: prefix.clone(),
         exec_paths: exec_paths.clone(),
         build_cfg: Some(base_hash.clone()),
@@ -906,7 +913,11 @@ pub fn rebuild(env: &Env, o: &RebuildOpts) -> Result<()> {
         o.keep_build_dir,
         o.incremental,
         o.backend,
-    )
+    )?;
+    // the other pixi environments its tasks run in (each its own image)
+    crate::companion::build_required(env, o)?;
+    crate::companion::remove_unused(env);
+    Ok(())
 }
 
 /// Submit `cvenv rebuild --local` for `env` as a Slurm batch job.

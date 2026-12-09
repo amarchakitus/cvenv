@@ -886,7 +886,9 @@ pub fn mount_point(env: &Env) -> Result<Option<PathBuf>> {
 // ---------------------------------------------------------------------------
 
 /// Replace the current process with `args` running from the env's mounted image.
-pub fn exec(env: &Env, args: &[String], mode: &str) -> Result<()> {
+/// The command that runs `args` (mode "exec") or an interactive bash ("shell") with the
+/// mounted image of `env`.
+pub fn command(env: &Env, args: &[String], mode: &str) -> Result<Command> {
     let depth: u32 = std::env::var(DEPTH_VAR)
         .ok()
         .and_then(|v| v.parse().ok())
@@ -1033,12 +1035,9 @@ pub fn exec(env: &Env, args: &[String], mode: &str) -> Result<()> {
             argv.iter().map(|a| q(a)).collect::<Vec<_>>().join(" ")
         ));
     }
-    let err = Command::new(&argv[0])
-        .args(&argv[1..])
-        .env_clear()
-        .envs(&penv)
-        .exec();
-    Err(err).with_context(|| format!("failed to run {}", argv[0]))
+    let mut c = Command::new(&argv[0]);
+    c.args(&argv[1..]).env_clear().envs(&penv);
+    Ok(c)
 }
 
 /// A PIXI_HOME whose config.toml (the user's global pixi config plus
@@ -1398,6 +1397,18 @@ pub fn build(
         .stdin(Stdio::null())
         .output()?;
         // provenance inside the image, like /opt/cvenv/src in apptainer images
+        // pixi's task cache goes next to the env, which is read-only once squashed: a link to
+        // the directory `cvenv run` opens on TASK_CACHE_FD
+        let workspace_dir = prefix.parent().and_then(Path::parent).unwrap_or(&mnt);
+        let tc = workspace_dir.join(crate::runtime::TASK_CACHE_DIR);
+        if fs::symlink_metadata(&tc).is_ok() {
+            remove_tree(&tc);
+            let _ = fs::remove_file(&tc);
+        }
+        std::os::unix::fs::symlink(
+            format!("/proc/self/fd/{}", crate::runtime::TASK_CACHE_FD),
+            &tc,
+        )?;
         let src = stage.join(".cvenv-src");
         fs::create_dir_all(&src)?;
         fs::copy(
@@ -1440,6 +1451,7 @@ pub fn build(
             Meta {
                 kind: Kind::Pixi,
                 backend: Backend::Squashfuse,
+                task_cache: true,
                 name: env.name.clone(),
                 pixi_env: env.pixi_env.clone(),
                 manifest: env.manifest.clone(),

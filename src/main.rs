@@ -11,6 +11,7 @@
 
 mod build;
 mod cmd;
+mod companion;
 mod config;
 mod env;
 mod runtime;

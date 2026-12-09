@@ -250,6 +250,7 @@ pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> 
             }
         }
         // squashfuse: the mount point stays (jobs may still use it) and is removed later
+        crate::companion::retire(&e);
         squash::retire_image(e.meta().as_ref());
         for t in targets {
             if t.exists() {
@@ -324,7 +325,8 @@ pub(crate) fn cmd_share(sel: &str, world: bool, group: Option<&str>, private: bo
         );
     }
     if private {
-        return share::make_private(&e);
+        share::make_private(&e)?;
+        return crate::companion::share(&e, None);
     }
     let who = if world { "everyone" } else { "your group" };
     let spec = env::ShareSpec {
@@ -333,7 +335,8 @@ pub(crate) fn cmd_share(sel: &str, world: bool, group: Option<&str>, private: bo
     };
     share::apply(&e, &spec, true)?;
     // re-applied after every rebuild (new image, mount point, shims) until --private
-    e.set_share(Some(spec))?;
+    e.set_share(Some(spec.clone()))?;
+    crate::companion::share(&e, Some(&spec))?;
     let (targets, mount_points) = share::targets(&e);
     if !mount_points.is_empty() {
         warn("squashfuse mounts belong to one user: two users can't use this env on the same node at once");

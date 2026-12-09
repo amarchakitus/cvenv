@@ -596,7 +596,27 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
 
 /// Replace the current process with the command running in the env: `apptainer <mode>
 /// ... image args`, or (squashfuse backend) the command itself from the mounted image.
+/// pixi's task cache directory (`<detached-environments>/<workspace>/task-cache-v0`).
+pub const TASK_CACHE_DIR: &str = "task-cache-v0";
+/// squashfuse images link `TASK_CACHE_DIR` to `/proc/self/fd/TASK_CACHE_FD`: the writable
+/// directory `cvenv run` opens there for pixi.
+pub const TASK_CACHE_FD: i32 = 87;
+
+/// Replace this process with `args` (mode "exec") or an interactive bash ("shell") in `env`.
 pub fn exec_in_container(env: &Env, args: &[String], mode: &str) -> Result<()> {
+    let mut c = command_in_container(env, args, mode)?;
+    let err = c.exec();
+    Err(err).with_context(|| format!("failed to run {}", c.get_program().to_string_lossy()))
+}
+
+/// Run `args` in `env` and wait for it.
+pub fn run_in_container(env: &Env, args: &[String]) -> Result<std::process::ExitStatus> {
+    let mut c = command_in_container(env, args, "exec")?;
+    c.status()
+        .with_context(|| format!("failed to run {}", c.get_program().to_string_lossy()))
+}
+
+fn command_in_container(env: &Env, args: &[String], mode: &str) -> Result<Command> {
     if !env.built() {
         bail!(
             "env '{}' has not been built yet - run `{}`",
@@ -605,7 +625,7 @@ pub fn exec_in_container(env: &Env, args: &[String], mode: &str) -> Result<()> {
         );
     }
     if env.backend() == Backend::Squashfuse {
-        return crate::squash::exec(env, args, mode);
+        return crate::squash::command(env, args, mode);
     }
     let cc = container_command(env, args, mode)?;
     if std::env::var_os("CVENV_DEBUG").is_some() {
@@ -614,12 +634,9 @@ pub fn exec_in_container(env: &Env, args: &[String], mode: &str) -> Result<()> {
             cc.argv.iter().map(|a| q(a)).collect::<Vec<_>>().join(" ")
         ));
     }
-    let err = Command::new(&cc.argv[0])
-        .args(&cc.argv[1..])
-        .env_clear()
-        .envs(&cc.env)
-        .exec();
-    Err(err).with_context(|| format!("failed to run {}", cc.argv[0]))
+    let mut c = Command::new(&cc.argv[0]);
+    c.args(&cc.argv[1..]).env_clear().envs(&cc.env);
+    Ok(c)
 }
 
 // ---------------------------------------------------------------------------

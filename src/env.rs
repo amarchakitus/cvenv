@@ -210,6 +210,11 @@ pub struct Meta {
     /// resolved). Absent for images built by cvenv <= 0.6.1, which used `manifest` as is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container_manifest: Option<PathBuf>,
+    /// pixi envs: the image has a `task-cache-v0` entry next to the env (pixi writes its task
+    /// cache there, in the read-only image otherwise): squashfuse a link to
+    /// `/proc/self/fd/TASK_CACHE_FD`, apptainer an empty directory to bind over. False for
+    /// images built by cvenv <= 0.6.3.
+    pub task_cache: bool,
 }
 
 /// How `cvenv share` opened an env to others (re-applied after every build).
@@ -294,7 +299,17 @@ pub struct Env {
     pub kind: Kind,
     /// found via its directory (env.json), not this user's registry
     pub unregistered: bool,
+    /// a companion env (`companion.rs`): the env it belongs to
+    pub companion_of: Option<CompanionOf>,
     data: OnceCell<toml::Table>,
+}
+
+/// The env a companion env belongs to.
+#[derive(Clone, Debug)]
+pub struct CompanionOf {
+    pub name: String,
+    /// rebuilding that env rebuilds its companions
+    pub rebuild_hint: String,
 }
 
 impl Env {
@@ -306,6 +321,7 @@ impl Env {
             pixi_env: rec.pixi_env.clone(),
             kind: rec.kind,
             unregistered: false,
+            companion_of: None,
             data: OnceCell::new(),
         }
     }
@@ -619,6 +635,9 @@ impl Env {
     }
     /// `cvenv rebuild` or `cvenv rebuild --env NAME`, depending on what is active.
     pub fn rebuild_hint(&self) -> String {
+        if let Some(c) = &self.companion_of {
+            return c.rebuild_hint.clone();
+        }
         if self.is_active() {
             "cvenv rebuild".into()
         } else {
@@ -1032,7 +1051,22 @@ pub struct Staleness {
     pub moved: bool,
 }
 
+/// Whether the env's image (and the images of the companion envs its tasks need) match the
+/// manifest.
 pub fn staleness(env: &Env) -> Staleness {
+    let mut s = image_staleness(env);
+    if !s.not_built {
+        let more = crate::companion::issues(env);
+        if !more.is_empty() {
+            s.changed = true;
+            s.reasons.extend(more);
+        }
+    }
+    s
+}
+
+/// Whether the env's own image matches the manifest.
+pub fn image_staleness(env: &Env) -> Staleness {
     let mut s = Staleness::default();
     if !env.built() {
         s.not_built = true;
@@ -1159,6 +1193,8 @@ pub struct TaskDef {
     pub has_cmd: bool,
     pub depends_on: Vec<TaskDep>,
     pub default_environment: Option<String>,
+    /// pixi records it in its task cache (dependencies, inputs or outputs)
+    pub writes_cache: bool,
 }
 
 /// One `depends-on` entry: `"name"` or `{ task = "name", args = [...], environment = "env" }`.
@@ -1190,6 +1226,9 @@ impl TaskDef {
         };
         TaskDef {
             has_cmd: t.contains_key("cmd"),
+            writes_cache: !depends_on.is_empty()
+                || t.contains_key("inputs")
+                || t.contains_key("outputs"),
             depends_on,
             default_environment: t
                 .get("default-environment")
