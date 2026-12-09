@@ -20,6 +20,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `cvenv activate NAME` without `eval` in a batch script printed shell code into the job log and
   reported success, activating nothing; it is refused there as in a terminal, with the `eval`
   form. `cvenv deactivate` says how to set up the shell hook.
+- `cvenv init` always suggested `cvenv add python numpy`, also after packages were given or a
+  manifest adopted. Its next steps now fit the env, use `eval "$(cvenv activate NAME)"` where
+  the shell hook isn't set up, and go to stderr (as do those of `cvenv wrap`).
 
 ## [0.7.0] - 2026-12-09
 

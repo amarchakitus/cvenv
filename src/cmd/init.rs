@@ -286,11 +286,43 @@ pub(crate) fn cmd_init(
         ));
     }
     info(&format!("created env '{}' in {}", name, path.display()));
-    println!(
-        "Next steps:\n  cvenv activate {}\n  cvenv add python numpy   # edits the manifest\n  cvenv rebuild            # builds the image",
-        name
+    // status, so stderr; a new manifest without packages needs some first
+    let empty = created && packages.is_empty() && import.is_none();
+    eprint!(
+        "{}",
+        next_steps(name, empty, std::env::var_os("CVENV_SHELL_HOOK").is_some())
     );
     Ok(())
+}
+
+/// How to activate env `name` in this shell: `cvenv activate` needs the shell hook.
+pub(crate) fn activate_cmd(name: &str, hooked: bool) -> String {
+    if hooked {
+        format!("cvenv activate {}", name)
+    } else {
+        format!("eval \"$(cvenv activate {})\"", name)
+    }
+}
+
+/// What to do after `cvenv init NAME`: add packages (only to a new, empty manifest), build,
+/// activate (`eval` without the shell hook).
+fn next_steps(name: &str, empty: bool, hooked: bool) -> String {
+    let activate = activate_cmd(name, hooked);
+    let mut steps = vec![];
+    if empty {
+        steps.push((
+            format!("cvenv add --env {} python numpy", name),
+            "add packages to the manifest",
+        ));
+    }
+    steps.push((format!("cvenv rebuild --env {}", name), "build the image"));
+    steps.push((activate, "put its commands on PATH"));
+    let w = steps.iter().map(|(c, _)| c.len()).max().unwrap_or(0);
+    let mut out = String::from("Next steps:\n");
+    for (c, what) in steps {
+        out.push_str(&format!("  {:<w$}   # {}\n", c, what, w = w));
+    }
+    out
 }
 
 /// The conda platform of this machine (new manifests default to it; an aarch64 cluster
@@ -509,6 +541,19 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn next_steps_fit_the_env() {
+        let new = next_steps("e", true, true);
+        assert!(new.contains("cvenv add --env e python numpy"), "{new}");
+        assert!(new.contains("cvenv activate e "), "{new}");
+        // packages given, imported or an adopted manifest: straight to the build
+        let full = next_steps("e", false, false);
+        assert!(!full.contains("cvenv add"), "{full}");
+        let build = full.find("cvenv rebuild --env e").unwrap();
+        let activate = full.find("eval \"$(cvenv activate e)\"").unwrap(); // no shell hook
+        assert!(build < activate, "{full}");
     }
 
     #[test]
