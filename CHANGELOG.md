@@ -23,6 +23,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `cvenv init` always suggested `cvenv add python numpy`, also after packages were given or a
   manifest adopted. Its next steps now fit the env, use `eval "$(cvenv activate NAME)"` where
   the shell hook isn't set up, and go to stderr (as do those of `cvenv wrap`).
+- installation.sh added the shell setup to ~/.bashrc for tcsh, csh or fish users, whose shell
+  never reads it; it now leaves the rc alone and shows how to put cvenv on PATH, and
+  `cvenv shell-init fish` is refused instead of printing bash code.
+- Without Apptainer, where squashfuse can't be fetched (anything but Debian/Ubuntu), the
+  installer and the "no backend" errors now point to `pixi global install squashfuse` or
+  `module load apptainer`, instead of to the installer.
 
 ## [0.7.0] - 2026-12-09
 
