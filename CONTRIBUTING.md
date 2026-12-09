@@ -30,7 +30,8 @@ CI runs lint, tests, the release build and `scripts/e2e.sh` (both backends) on x
 aarch64 for every pull request, plus shellcheck on `installation.sh` and `scripts/*.sh`. All
 checks must pass before merging. A pull request that only changes documentation (Markdown,
 `docs/` except `docs/AGENTS.md`, which is built into the binary) runs none of them. Since
-`main` only takes up-to-date pull requests, a push to `main` skips the end-to-end tests.
+`main` only takes up-to-date pull requests, a push to `main` skips the end-to-end tests (it runs
+them only to refresh their package and image caches).
 
 ## Pull requests
 
