@@ -1145,32 +1145,127 @@ pub fn warn_if_stale(env: &Env) {
     }
 }
 
-/// Task names defined anywhere in the manifest (top level, targets, features).
-pub fn task_names(env: &Env) -> Vec<String> {
-    fn collect(t: &toml::Table, out: &mut Vec<String>) {
-        if let Some(tasks) = t.get("tasks").and_then(|v| v.as_table()) {
-            out.extend(tasks.keys().cloned());
+/// A pixi task, as far as cvenv needs it: its name, what it depends on, and where it runs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TaskDef {
+    /// false for an alias (`{ depends-on = [...] }` without a command)
+    pub has_cmd: bool,
+    pub depends_on: Vec<TaskDep>,
+    pub default_environment: Option<String>,
+}
+
+/// One `depends-on` entry: `"name"` or `{ task = "name", args = [...], environment = "env" }`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TaskDep {
+    pub task: String,
+    pub args: Vec<String>,
+    pub environment: Option<String>,
+}
+
+impl TaskDef {
+    fn parse(v: &toml::Value) -> TaskDef {
+        let t = match v {
+            // `name = "cmd"` or `name = ["cmd", "args"]`
+            toml::Value::String(_) | toml::Value::Array(_) => {
+                return TaskDef {
+                    has_cmd: true,
+                    ..Default::default()
+                }
+            }
+            toml::Value::Table(t) => t,
+            _ => return TaskDef::default(),
+        };
+        let deps = t.get("depends-on").or_else(|| t.get("depends_on"));
+        let depends_on = match deps {
+            Some(toml::Value::String(s)) => vec![TaskDep::named(s)],
+            Some(toml::Value::Array(a)) => a.iter().filter_map(TaskDep::parse).collect(),
+            _ => vec![],
+        };
+        TaskDef {
+            has_cmd: t.contains_key("cmd"),
+            depends_on,
+            default_environment: t
+                .get("default-environment")
+                .and_then(|v| v.as_str())
+                .map(String::from),
         }
+    }
+}
+
+impl TaskDep {
+    fn named(s: &str) -> TaskDep {
+        TaskDep {
+            task: s.to_string(),
+            args: vec![],
+            environment: None,
+        }
+    }
+
+    fn parse(v: &toml::Value) -> Option<TaskDep> {
+        match v {
+            toml::Value::String(s) => Some(TaskDep::named(s)),
+            toml::Value::Table(t) => Some(TaskDep {
+                task: t.get("task")?.as_str()?.to_string(),
+                // positional (`["a"]`) or named (`[{ name = "a" }]`): pixi passes them in order
+                args: t
+                    .get("args")
+                    .and_then(|a| a.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .flat_map(|x| match x {
+                                toml::Value::Table(n) => n.values().map(toml_to_string).collect(),
+                                other => vec![toml_to_string(other)],
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                environment: t
+                    .get("environment")
+                    .and_then(|e| e.as_str())
+                    .map(String::from),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the `[target.SEL]` table applies on `platform` (pixi's selectors: a platform, or
+/// `linux`, `osx`, `win`, `unix`).
+fn target_applies(sel: &str, platform: &str) -> bool {
+    let os = platform.split('-').next().unwrap_or("");
+    sel == platform || sel == os || (sel == "unix" && (os == "linux" || os == "osx"))
+}
+
+/// The tasks of pixi environment `pixi_env` on `platform`: its features' tasks plus those of the
+/// targets that apply there (which win over the plain ones, as in pixi).
+pub fn tasks_for(env: &Env, pixi_env: &str, platform: &str) -> BTreeMap<String, TaskDef> {
+    fn collect(t: &toml::Table, platform: &str, out: &mut BTreeMap<String, TaskDef>) {
+        let mut add = |t: &toml::Table| {
+            if let Some(tasks) = t.get("tasks").and_then(|v| v.as_table()) {
+                for (name, v) in tasks {
+                    out.insert(name.clone(), TaskDef::parse(v));
+                }
+            }
+        };
+        add(t);
         if let Some(targets) = t.get("target").and_then(|v| v.as_table()) {
-            for tv in targets.values() {
-                if let Some(tt) = tv.as_table() {
-                    if let Some(tasks) = tt.get("tasks").and_then(|v| v.as_table()) {
-                        out.extend(tasks.keys().cloned());
-                    }
+            for (sel, tv) in targets {
+                if let Some(tt) = tv.as_table().filter(|_| target_applies(sel, platform)) {
+                    add(tt);
                 }
             }
         }
     }
     let pix = env.pixi_table();
-    let (features, with_default) = env_features(&pix, &env.pixi_env);
-    let mut out = vec![];
+    let (features, with_default) = env_features(&pix, pixi_env);
+    let mut out = BTreeMap::new();
     if with_default {
-        collect(&pix, &mut out); // the default feature: top-level tasks
+        collect(&pix, platform, &mut out); // the default feature: top-level tasks
     }
     if let Some(table) = pix.get("feature").and_then(|v| v.as_table()) {
         for f in &features {
             if let Some(ft) = table.get(f).and_then(|v| v.as_table()) {
-                collect(ft, &mut out);
+                collect(ft, platform, &mut out);
             }
         }
     }
@@ -1448,12 +1543,10 @@ mod tests {
             )
             .unwrap();
         };
-        let tasks = |pixi_env: &str| {
-            let mut r = rec(&d);
-            r.pixi_env = pixi_env.into();
-            let mut t = task_names(&Env::new("t", &r));
-            t.sort();
-            t
+        let tasks = |pixi_env: &str| -> Vec<String> {
+            tasks_for(&Env::new("t", &rec(&d)), pixi_env, "linux-64")
+                .into_keys()
+                .collect()
         };
         write("[environments]\ncuda = [\"gpu\"]\nci = { features = [\"lint\"], no-default-feature = true }\n");
         assert_eq!(tasks("default"), ["top"]); // other environments' features don't count
@@ -1462,6 +1555,64 @@ mod tests {
         write("[environments]\ndefault = [\"gpu\"]\n");
         assert_eq!(tasks("default"), ["top", "train"]); // an explicit `default` counts
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn tasks_of_this_platform_only() {
+        let d = std::env::temp_dir().join(format!("cvenv-test-tplat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(
+            d.join("pixi.toml"),
+            "[workspace]\nname = \"t\"\n[tasks]\ntop = \"echo\"\n\
+             [target.linux-64.tasks]\nx86 = \"echo\"\n\
+             [target.linux-aarch64.tasks]\narm = \"echo\"\n\
+             [target.osx-arm64.tasks]\nmac = \"echo\"\n\
+             [target.unix.tasks]\nposix = \"echo\"\n\
+             [target.win.tasks]\nwindows = \"echo\"\n\
+             [feature.f.target.linux.tasks]\nflinux = \"echo\"\n\
+             [environments]\nf = [\"f\"]\n",
+        )
+        .unwrap();
+        let e = Env::new("t", &rec(&d));
+        let names = |env: &str, plat: &str| -> Vec<String> {
+            tasks_for(&e, env, plat).into_keys().collect()
+        };
+        assert_eq!(names("default", "linux-64"), ["posix", "top", "x86"]);
+        assert_eq!(names("default", "linux-aarch64"), ["arm", "posix", "top"]);
+        assert_eq!(names("f", "linux-64"), ["flinux", "posix", "top", "x86"]);
+        assert_eq!(names("f", "osx-arm64"), ["mac", "posix", "top"]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn task_dependency_forms() {
+        let v: toml::Table = toml::from_str(
+            "plain = \"echo\"\n\
+             list = [\"echo\", \"hi\"]\n\
+             alias = { depends-on = [\"a\", { task = \"b\", args = [\"x\", { n = \"y\" }], environment = \"other\" }] }\n\
+             one = { cmd = \"echo\", depends-on = \"a\", default-environment = \"gpu\" }\n\
+             legacy = { cmd = \"echo\", depends_on = [\"a\"] }\n",
+        )
+        .unwrap();
+        let t = |n: &str| TaskDef::parse(&v[n]);
+        assert!(t("plain").has_cmd && t("list").has_cmd && t("plain").depends_on.is_empty());
+        let alias = t("alias");
+        assert!(!alias.has_cmd);
+        assert_eq!(
+            alias.depends_on,
+            [
+                TaskDep::named("a"),
+                TaskDep {
+                    task: "b".into(),
+                    args: vec!["x".into(), "y".into()],
+                    environment: Some("other".into()),
+                },
+            ]
+        );
+        assert_eq!(t("one").depends_on, [TaskDep::named("a")]);
+        assert_eq!(t("one").default_environment.as_deref(), Some("gpu"));
+        assert_eq!(t("legacy").depends_on, [TaskDep::named("a")]);
     }
 
     #[test]

@@ -7,6 +7,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `cvenv run NAME` treated tasks of `[target.*]` tables for other platforms (e.g. an
+  `osx-arm64`-only task on Linux) as tasks; only the targets that apply here count now.
+
 ## [0.6.3] - 2026-12-07
 
 ### Fixed
