@@ -297,8 +297,10 @@ pub fn cmd_wrap(name: &str, source: &str, path: Option<String>, opts: WrapOpts) 
         return Err(e);
     }
     register(&env)?;
-    println!(
-        "Next steps:\n  cvenv activate {n}    # or: cvenv run --env {n} CMD\n  settings: {cfg}",
+    // status, so stderr
+    eprintln!(
+        "Next steps:\n  {act}    # or: cvenv run --env {n} CMD\n  settings: {cfg}",
+        act = crate::cmd::init::activate_cmd(name, std::env::var_os("CVENV_SHELL_HOOK").is_some()),
         n = name,
         cfg = env.manifest.display()
     );
