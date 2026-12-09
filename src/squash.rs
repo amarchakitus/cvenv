@@ -96,8 +96,8 @@ pub fn find_squashfuse() -> Result<PathBuf> {
         }
     }
     crate::bail_hint!(
-        "install it (installation.sh can fetch it; conda-forge has it too), or \
-         `cvenv config set squashfuse PATH`",
+        "install it (`pixi global install squashfuse`; installation.sh fetches it on \
+         Debian/Ubuntu), or `cvenv config set squashfuse PATH`",
         "squashfuse not found"
     )
 }

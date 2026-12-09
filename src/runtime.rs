@@ -160,8 +160,9 @@ pub fn select_backend(
         return Ok(Backend::Squashfuse);
     }
     crate::bail_hint!(
-        "install one (installation.sh can fetch squashfuse), or `cvenv config set apptainer PATH` \
-         (or `squashfuse PATH`)",
+        "load or install Apptainer (e.g. `module load apptainer`), or squashfuse \
+         (`pixi global install squashfuse`; installation.sh fetches it on Debian/Ubuntu); \
+         if one is installed elsewhere: `cvenv config set apptainer PATH` (or `squashfuse PATH`)",
         "neither apptainer nor squashfuse found"
     )
 }

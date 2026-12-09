@@ -257,8 +257,14 @@ if [ "$F_SLURM_SET" = 1 ]; then SLURM_ARGS="$F_SLURM"; else SLURM_ARGS="$(cfg_ge
 RCFILE="$(expand_path "${F_RCFILE:-$HOME/.bashrc}")"
 [ -z "$F_RCFILE" ] && [ "${SHELL##*/}" = zsh ] && RCFILE="$HOME/.zshrc"
 RC_HAS_BLOCK=0; grep -qF "# >>> cvenv >>>" "$RCFILE" 2>/dev/null && RC_HAS_BLOCK=1
+# the shell integration is for bash and zsh: other login shells (tcsh, fish, ...) never read ~/.bashrc
+LOGIN_SHELL="${SHELL##*/}"
+case "$LOGIN_SHELL" in ""|bash|zsh) OTHER_SHELL="" ;; *) OTHER_SHELL="$LOGIN_SHELL" ;; esac
 # with --yes, a block added earlier is kept up to date (it may point at an old location)
-if [ -n "$F_RC" ]; then MODIFY_RC="$F_RC"; elif [ "$YES" = 1 ]; then MODIFY_RC=$([ "$RC_HAS_BLOCK" = 1 ] && echo yes || echo no); else MODIFY_RC=ask; fi
+if [ -n "$F_RC" ]; then MODIFY_RC="$F_RC"
+elif [ -n "$OTHER_SHELL" ] && [ -z "$F_RCFILE" ]; then MODIFY_RC=no
+elif [ "$YES" = 1 ]; then MODIFY_RC=$([ "$RC_HAS_BLOCK" = 1 ] && echo yes || echo no)
+else MODIFY_RC=ask; fi
 
 INSTALL_PIXI=0
 if [ -z "$PIXI" ]; then
@@ -303,7 +309,16 @@ if [ "$HAS_SLURM" = 1 ]; then found Slurm "$(command -v sbatch)"; fi
 case "$USES" in
     apptainer) found backend "apptainer$([ "$BACKEND" = auto ] && echo " (auto)")" ;;
     squashfuse) found backend "squashfuse$([ "$BACKEND" = auto ] && echo " (auto: no Apptainer)")" ;;
-    none) warn "no backend: install Apptainer, or squashfuse with FUSE, to build envs" ;;
+    none) warn "no backend: install Apptainer, or squashfuse with FUSE, to build envs"
+          if ! fuse_ok; then
+              warn "squashfuse needs FUSE (/dev/fuse and fusermount), which this machine lacks: ask your admins for Apptainer"
+          else
+              if [ "$SQFS_INSTALL" = 1 ]; then
+                  warn "squashfuse is only fetched automatically on Debian/Ubuntu (apt)"
+              fi
+              warn "get it with \`pixi global install squashfuse\` (or load Apptainer, e.g. \`module load apptainer\`),"
+              warn "then run this installer again"
+          fi ;;
 esac
 [ -n "$INSTALLED" ] && found installed "$(tildify "$PREFIX/bin/cvenv") ($INSTALLED)"
 
@@ -339,8 +354,9 @@ if [ "$HAS_SLURM" = 1 ] || [ "$MODE" = slurm ] || [ -n "$SLURM_ARGS" ]; then
 fi
 case "$MODIFY_RC" in
     yes) row "shell rc" "$([ "$RC_HAS_BLOCK" = 1 ] && echo update || echo add to) $(tildify "$RCFILE")" ;;
-    *) row "shell rc" "leave alone" ;;
+    *) row "shell rc" "leave alone$([ -n "$OTHER_SHELL" ] && echo " (login shell $OTHER_SHELL: the integration is for bash and zsh)")" ;;
 esac
+[ -n "$OTHER_SHELL" ] && [ "$MODIFY_RC" = yes ] && [ -z "$F_RCFILE" ] && warn "your login shell is $OTHER_SHELL, which doesn't read $(tildify "$RCFILE")"
 case "$(stat -f -c %T "$BUILD_TMP" 2>/dev/null || echo '?')" in
     nfs*|gpfs|lustre|beegfs*|ceph*) warn "$BUILD_TMP is a shared filesystem: builds will be slow there (--build-tmpdir DIR)" ;;
 esac
@@ -550,8 +566,23 @@ fi
 
 # ---------------------------------------------------------------- done
 printf '\n%s%s is installed.%s\n\n' "$B" "$("$CVENV" --version)" "$R" >&2
+if [ "$USES" = none ]; then
+    printf '  %sNo backend yet:%s envs can only be built once Apptainer or squashfuse is available\n' "$B" "$R" >&2
+    printf '  (see the warnings above).\n\n' >&2
+fi
 if [ "$MODIFY_RC" = yes ]; then
     printf '  Open a new shell (or run: source %s), then:\n' "$(tildify "$RCFILE")" >&2
+elif [ -n "$OTHER_SHELL" ]; then
+    case "$OTHER_SHELL" in
+        fish) path_line="fish_add_path $PREFIX/bin" ;;
+        tcsh|csh) path_line="set path = ($PREFIX/bin \$path)   # in ~/.${OTHER_SHELL}rc" ;;
+        *) path_line="put $PREFIX/bin on PATH" ;;
+    esac
+    printf '  Your login shell is %s. Put cvenv on PATH:\n\n    %s\n\n' "$OTHER_SHELL" "$path_line" >&2
+    cat >&2 <<'EOF2'
+  `cvenv run` and the shims work in any shell; `cvenv activate` needs bash or zsh
+  (in bash: eval "$(cvenv shell-init)"). Then:
+EOF2
 else
     printf '  Add this to your shell rc to use cvenv:\n\n%s\n\n  Then:\n' "$(printf '%s\n' "$block" | sed 's/^/    /')" >&2
 fi

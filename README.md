@@ -18,7 +18,10 @@ or from a checkout: `git clone https://github.com/amarchakitus/cvenv && cd cvenv
 
 Requires Linux with Apptainer, or with FUSE for the squashfuse backend. The installer detects
 what's available, asks where envs should be stored (plus sbatch arguments on Slurm clusters and
-whether to set up your shell), and installs any missing tools into your home directory.
+whether to set up your shell), and installs pixi into your home directory if it is missing, and
+squashfuse on Debian/Ubuntu (elsewhere, without Apptainer: `pixi global install squashfuse`).
+The shell setup (`cvenv activate`) is for bash and zsh; `cvenv run` and the shims work from
+any shell.
 
 For a non-interactive install:
 

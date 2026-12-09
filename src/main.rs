@@ -87,7 +87,7 @@ Setup
                           update cvenv to the latest release (or VER); with
                           --verify-attestation also check its signed build provenance
                           (needs the GitHub CLI, logged in: `gh auth login`)
-  shell-init              print shell code for ~/.bashrc:  eval \"$(cvenv shell-init)\"
+  shell-init              print shell code (bash, zsh) for ~/.bashrc:  eval \"$(cvenv shell-init)\"
   agent-guide             print the usage guide for AI agents (rules, recipes, troubleshooting)
 
 Backends: apptainer (.sif image, commands run in a container) or squashfuse (SquashFS image
@@ -283,7 +283,7 @@ enum Cmd {
         #[arg(allow_hyphen_values = true)]
         value: Option<String>,
     },
-    /// Print shell integration code
+    /// Print shell integration code (bash, zsh)
     ShellInit { shell: Option<String> },
     /// Update cvenv to the latest release (also: `cvenv self update`)
     SelfUpdate {
@@ -472,7 +472,19 @@ fn dispatch(argv: &[String]) -> Result<()> {
             force,
             verify_attestation,
         } => update::self_update(check, version, force, verify_attestation),
-        Cmd::ShellInit { .. } => {
+        Cmd::ShellInit { shell } => {
+            // bash/zsh code: `cvenv shell-init fish | source` would fail on every line
+            if let Some(sh) = shell.as_deref() {
+                let name = sh.rsplit('/').next().unwrap_or(sh);
+                if !matches!(name, "bash" | "zsh") {
+                    crate::bail_hint!(
+                        "`cvenv run` and the shims (<env>/.cvenv/bin) work from any shell; \
+                         start bash for `cvenv activate`",
+                        "the shell integration supports bash and zsh, not {}",
+                        name
+                    );
+                }
+            }
             print!("{}", runtime::shell_init());
             Ok(())
         }
