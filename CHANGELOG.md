@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
 ### Changed
 
 - `cvenv --help` is laid out like uv's: the commands grouped with one line each, then the
@@ -387,7 +389,8 @@ First release.
 - Static x86_64 and aarch64 Linux binaries attached to each GitHub release, with sha256
   checksums.
 
-[Unreleased]: https://github.com/amarchakitus/cvenv/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/amarchakitus/cvenv/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/amarchakitus/cvenv/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/amarchakitus/cvenv/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/amarchakitus/cvenv/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/amarchakitus/cvenv/compare/v0.6.1...v0.6.2
