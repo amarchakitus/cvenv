@@ -30,7 +30,6 @@ use cmd::shim::shim_main;
 use cmd::status::{cmd_envs, cmd_info};
 use cmd::work::{cmd_add_remove, cmd_list, cmd_run, cmd_shell, cmd_task};
 use env::{resolve_env, Backend};
-use util::info;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Usage guide for AI agents, compiled into the binary (`cvenv agent-guide`).
@@ -443,29 +442,20 @@ fn dispatch(argv: &[String]) -> Result<()> {
             keep_build_dir,
         } => {
             let e = resolve_env(env.as_deref(), true, true)?;
-            let mode_slurm = config::value("rebuild-mode")
-                .map(|m| m.trim().eq_ignore_ascii_case("slurm"))
-                .unwrap_or(false);
-            // inside a Slurm job (e.g. the submitted build itself) always build locally
-            let in_job = std::env::var_os("SLURM_JOB_ID").is_some();
-            if slurm || (mode_slurm && !local && !in_job) {
-                build::submit_slurm(
-                    &e,
+            build::rebuild(
+                &e,
+                &build::RebuildOpts {
                     update,
                     no_cache,
+                    slurm,
+                    local,
+                    slurm_args,
+                    wait,
                     incremental,
                     backend,
-                    slurm_args.as_deref(),
-                    wait,
-                )
-            } else {
-                // a tip until the user has chosen where builds run
-                let mode_set = config::value("rebuild-mode").is_some();
-                if !in_job && !local && !mode_set && util::which("sbatch").is_some() {
-                    info("building on this node (`--slurm` builds in a job; set the default with `cvenv config set rebuild-mode`)");
-                }
-                build::build_env(&e, update, no_cache, keep_build_dir, incremental, backend)
-            }
+                    keep_build_dir,
+                },
+            )
         }
         Cmd::Activate { name } => cmd_activate(name.as_deref()),
         Cmd::Deactivate => cmd_deactivate(),

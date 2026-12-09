@@ -130,10 +130,23 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
     }
     info(&format!("moved '{}' to {}", name, dest.display()));
     if e.is_pixi() && e.manifest_inside() && moved.built() {
-        info(&format!(
-            "pixi tasks and editable/path dependencies need `cvenv rebuild --env {}`",
-            name
-        ));
+        let has_tasks =
+            !env::tasks_for(&moved, &moved.pixi_env, super::init::host_platform()).is_empty();
+        if has_tasks {
+            // pixi finds the installed env by the manifest's path: no task runs until then
+            info("rebuilding: pixi tasks find the env by its manifest's path");
+            if let Err(err) = build::rebuild(&moved, &build::RebuildOpts::default()) {
+                warn(&format!(
+                    "the rebuild failed ({:#}); pixi tasks need `cvenv rebuild --env {}`",
+                    err, name
+                ));
+            }
+        } else {
+            info(&format!(
+                "editable/path dependencies need `cvenv rebuild --env {}`",
+                name
+            ));
+        }
     }
     if was_active {
         info(&format!(

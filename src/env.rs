@@ -1064,12 +1064,12 @@ pub fn staleness(env: &Env) -> Staleness {
             meta.pixi_env, env.pixi_env
         ));
     }
-    if !crate::util::same_path(&meta.manifest, &env.manifest) {
+    if let Some(old) = moved_from(env, &meta) {
         s.moved = true;
         s.reasons.push(format!(
             "env was moved since it was built (from {}); it still works, but pixi tasks and \
              editable/path dependencies need `{}`",
-            meta.manifest.parent().unwrap_or(Path::new("?")).display(),
+            old.parent().unwrap_or(Path::new("?")).display(),
             env.rebuild_hint()
         ));
     }
@@ -1126,6 +1126,13 @@ pub fn staleness(env: &Env) -> Staleness {
         }
     }
     s
+}
+
+/// The manifest path the image of pixi env `env` was built with, if the manifest has moved
+/// since: pixi finds an installed env by its manifest's (real) path.
+pub fn moved_from(env: &Env, meta: &Meta) -> Option<PathBuf> {
+    (env.is_pixi() && !crate::util::same_path(&meta.manifest, &env.manifest))
+        .then(|| meta.manifest.clone())
 }
 
 pub fn warn_if_stale(env: &Env) {
