@@ -1199,22 +1199,50 @@ pub fn moved_from(env: &Env, meta: &Meta) -> Option<PathBuf> {
 /// installed env by the manifest's path), companion envs (only there for tasks) and path or
 /// editable dependencies (installed by absolute path). Without a lock, assume it does.
 pub fn move_matters(env: &Env) -> bool {
+    let platform = crate::cmd::init::host_platform();
     env.companion_of.is_some()
-        || !tasks_for(env, &env.pixi_env, crate::cmd::init::host_platform()).is_empty()
-        || lock_has_path_deps(&env.lock_path()).unwrap_or(true)
+        || !tasks_for(env, &env.pixi_env, platform).is_empty()
+        || lock_has_path_deps(&env.lock_path(), &env.pixi_env, platform).unwrap_or(true)
 }
 
-/// Whether `pixi.lock` has a dependency installed from a local path (a pypi path or editable
-/// dependency, a conda source package): an entry `- pypi: X` / `- conda: X` with no URL.
-/// None if it can't be read.
-pub fn lock_has_path_deps(lock: &Path) -> Option<bool> {
+/// Whether pixi environment `pixi_env` on `platform` installs a dependency from a local path
+/// (a pypi path or editable dependency, a conda source package): an entry `- pypi: X` /
+/// `- conda: X` with no URL under `environments.<pixi_env>.packages.<platform>` in
+/// `pixi.lock` (anywhere in a lock without `environments`). None if it can't be read.
+pub fn lock_has_path_deps(lock: &Path, pixi_env: &str, platform: &str) -> Option<bool> {
     let s = fs::read_to_string(lock).ok()?;
-    Some(s.lines().any(|l| {
-        let l = l.trim_start();
-        l.strip_prefix("- pypi:")
-            .or_else(|| l.strip_prefix("- conda:"))
+    let is_path_dep = |item: &str| {
+        item.strip_prefix("- pypi:")
+            .or_else(|| item.strip_prefix("- conda:"))
             .is_some_and(|v| !v.contains("://"))
-    }))
+    };
+    if !s.lines().any(|l| l == "environments:") {
+        return Some(s.lines().any(|l| is_path_dep(l.trim_start())));
+    }
+    let want = ["environments", pixi_env, "packages", platform];
+    // the mapping keys leading to the current line, with their indentation
+    let mut keys: Vec<(usize, &str)> = vec![];
+    for line in s.lines() {
+        let t = line.trim_start();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - t.len();
+        if t.starts_with("- ") {
+            // a sequence under a key may be indented like the key itself
+            keys.retain(|(i, _)| *i <= indent);
+            let path: Vec<&str> = keys.iter().map(|(_, k)| *k).collect();
+            if path == want && is_path_dep(t) {
+                return Some(true);
+            }
+        } else if let Some(k) = t.strip_suffix(':') {
+            keys.retain(|(i, _)| *i < indent);
+            keys.push((indent, k.trim_matches(|c| c == '"' || c == '\'')));
+        } else {
+            keys.retain(|(i, _)| *i < indent);
+        }
+    }
+    Some(false)
 }
 
 pub fn warn_if_stale(env: &Env) {
@@ -1732,22 +1760,43 @@ mod tests {
         fs::write(d.join("pixi.toml"), "[workspace]\nname = \"t\"\n").unwrap();
         // no lock: can't tell
         assert!(move_matters(&e));
-        let lock = "version: 6\nenvironments:\n  default:\n    packages:\n      linux-64:\n      \
-                    - conda: https://conda.anaconda.org/conda-forge/linux-64/python-3.12.0-h0.conda\n      \
-                    - pypi: https://files.pythonhosted.org/packages/x/numpy-2.0-cp312.whl\n      \
-                    - pypi: git+https://github.com/a/b.git?rev=1#abc\n";
-        fs::write(d.join("pixi.lock"), lock).unwrap();
-        assert_eq!(lock_has_path_deps(&d.join("pixi.lock")), Some(false));
+        let plat = crate::cmd::init::host_platform();
+        let other = if plat == "linux-64" {
+            "linux-aarch64"
+        } else {
+            "linux-64"
+        };
+        // `default` only has URLs; `dev` (and `default` on another platform) a path dependency
+        let lock = |extra: &str| {
+            format!(
+                "version: 6\nenvironments:\n  default:\n    channels:\n    - url: https://conda.anaconda.org/conda-forge/\n    \
+                 packages:\n      {plat}:\n      \
+                 - conda: https://conda.anaconda.org/conda-forge/linux-64/python-3.12.0-h0.conda\n      \
+                 - pypi: https://files.pythonhosted.org/packages/x/numpy-2.0-cp312.whl\n      \
+                 - pypi: git+https://github.com/a/b.git?rev=1#abc\n{extra}      \
+                 {other}:\n      - pypi: ./\n  \
+                 dev:\n    packages:\n      {plat}:\n      - pypi: ./\n\
+                 packages:\n- pypi: ./\n  name: t\n  editable: true\n"
+            )
+        };
+        let path = d.join("pixi.lock");
+        fs::write(&path, lock("")).unwrap();
+        assert_eq!(lock_has_path_deps(&path, "default", plat), Some(false));
+        assert_eq!(lock_has_path_deps(&path, "dev", plat), Some(true));
+        assert_eq!(lock_has_path_deps(&path, "default", other), Some(true));
         assert!(!move_matters(&e));
-        for path_dep in [
+        for dep in [
             "      - pypi: ./\n",
             "      - pypi: /src/pkg\n",
             "      - conda: .\n",
         ] {
-            fs::write(d.join("pixi.lock"), format!("{}{}", lock, path_dep)).unwrap();
-            assert!(move_matters(&e), "{path_dep}");
+            fs::write(&path, lock(dep)).unwrap();
+            assert!(move_matters(&e), "{dep}");
         }
-        fs::write(d.join("pixi.lock"), lock).unwrap();
+        // an old lock without `environments`: any path entry counts
+        fs::write(&path, "version: 3\npackages:\n- kind: pypi\n- pypi: ./\n").unwrap();
+        assert!(move_matters(&e));
+        fs::write(&path, lock("")).unwrap();
         fs::write(
             d.join("pixi.toml"),
             "[workspace]\nname = \"t\"\n[tasks]\ntrain = \"python train.py\"\n",
