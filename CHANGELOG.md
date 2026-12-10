@@ -11,6 +11,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `cvenv move` to another filesystem failed where ACLs aren't supported (some Lustre mounts):
   the copy no longer preserves ACLs, and a shared env's sharing is re-applied after the move.
+- A moved or copied env warned "env was moved since it was built" on every command, even
+  without pixi tasks or editable/path dependencies, the only things a move breaks. It now
+  warns only when it has them.
 
 ## [0.8.1] - 2026-12-09
 
