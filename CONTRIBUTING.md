@@ -14,24 +14,26 @@ pixi is the only prerequisite.
 ```bash
 git clone https://github.com/amarchakitus/cvenv && cd cvenv
 pixi run build    # static binary in bin/cvenv
-pixi run test     # unit tests
+pixi run test     # unit and CLI integration tests (forwards extra args to cargo test)
 pixi run lint     # rustfmt --check and clippy -D warnings
 pixi run fmt      # apply rustfmt
 ```
 
-End-to-end tests: `pixi run e2e`.
+End-to-end runtime smoke tests: `pixi run e2e`.
 
 `./installation.sh --from-source` builds `bin/cvenv` the same way and installs it, which is the
 easiest way to try a change on a cluster. Cargo's registry and target directories are kept on
 node-local scratch (`/tmp` by default, `CVENV_BUILD_TMPDIR` to change), so builds add no files to
 quota'd filesystems.
 
-CI runs lint, tests, the release build and `scripts/e2e.sh` (both backends) on x86_64 and
-aarch64 for every pull request, plus shellcheck on `installation.sh` and `scripts/*.sh`. All
-checks must pass before merging. A pull request that only changes documentation (Markdown,
-`docs/` except `docs/AGENTS.md`, which is built into the binary) runs none of them. Since
-`main` only takes up-to-date pull requests, a push to `main` skips the end-to-end tests (it runs
-them only to refresh their package and image caches).
+CI runs lint, MSRV checks, unit + CLI integration tests, static release builds, and the
+`scripts/e2e.sh` runtime smoke suite (both backends on x86_64 and aarch64, plus SingularityCE)
+for pull requests that touch runtime code, plus shellcheck on `installation.sh` and `scripts/*.sh`.
+All checks must pass before merging. Pull requests that only touch documentation (Markdown, `docs/`
+except `docs/AGENTS.md`, which is built into the binary) run no jobs; `installation.sh`-only PRs
+run lint only; `tests/`-only and version-bump-only release PRs skip `e2e`. Since `main` only takes
+up-to-date rebased pull requests, pushes to `main` only run jobs needed to refresh caches
+(dependency lockfile updates or missing e2e caches).
 
 ## Pull requests
 

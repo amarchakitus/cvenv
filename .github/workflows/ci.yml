@@ -1,12 +1,17 @@
 # Test and build static Linux binaries (x86_64 + aarch64) on every push and PR.
 # Pushing a tag like v0.5.0 also attaches the binaries to a GitHub release, with
-# build provenance attestations; running it manually just produces the artifacts.
+# build provenance attestations; running it manually runs the full matrix.
 #
-# What runs (see `changes`): a pull request that only touches documentation runs no jobs. main
-# only takes up-to-date pull requests, rebased, so a push to main is a tree its pull request
-# already tested: it runs lint, msrv and the binaries (which save the caches pull requests
-# restore), and e2e only to save e2e's caches when they are missing. A tag is a commit of main:
-# it builds, checks and publishes the binaries.
+# What runs (see `changes`):
+# - Docs-only changes (Markdown, docs/ except docs/AGENTS.md) run no jobs.
+# - `installation.sh`-only PRs run `lint` (shellcheck) only.
+# - `tests/`-only and version-bump-only release PRs run `lint`, `msrv`, and `binaries`
+#   (full unit + integration tests on x86_64 and aarch64), skipping `e2e`.
+# - Runtime-code PRs run everything including the 5-way `e2e` smoke matrix.
+# - `main` only takes strictly rebased, tested PRs: pushes to `main` act as cache warmers
+#   (`lint`/`msrv`/`binaries` when Cargo/pixi files change; `e2e` only when an e2e cache
+#   key is missing on `main`, checked once via the GitHub Actions cache API).
+# - Tags (`v*`) build, check the version, and publish the release binaries with SLSA provenance.
 name: ci
 on:
   push:
@@ -24,14 +29,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Whether the change touches more than documentation (`code`).
+  # Classify what changed (and on main, whether e2e caches exist) so downstream jobs only
+  # run when needed.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      code: ${{ steps.diff.outputs.code }}
+      lint: ${{ steps.diff.outputs.lint }}
+      msrv: ${{ steps.diff.outputs.msrv }}
+      binaries: ${{ steps.diff.outputs.binaries }}
+      run_tests: ${{ steps.diff.outputs.run_tests }}
+      upload: ${{ steps.diff.outputs.upload }}
+      e2e: ${{ steps.diff.outputs.e2e }}
     steps:
       - uses: actions/checkout@v7
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch' }}
         with:
           fetch-depth: 0
       - id: diff
@@ -39,31 +54,143 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          emit() {
+            {
+              echo "lint=$1"
+              echo "msrv=$2"
+              echo "binaries=$3"
+              echo "run_tests=$4"
+              echo "upload=$5"
+              echo "e2e=$6"
+            } | tee -a "$GITHUB_OUTPUT"
+          }
+
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "tag release: build and publish binaries"
+            emit false false true false true false
+            exit 0
+          fi
+          if [ "$EVENT" = workflow_dispatch ]; then
+            echo "manual dispatch: running full suite"
+            emit true true true true true true
+            exit 0
+          fi
+
           case "$EVENT:$GITHUB_REF" in
             pull_request:*) from="$BASE" ;;
             push:refs/heads/*) from="$BEFORE" ;;
-            *) from="" ;;   # tags and manual runs: everything
+            *) from="" ;;
           esac
           if [ -z "$from" ] || ! files="$(git diff --name-only --no-renames "$from" "$GITHUB_SHA")"; then
-            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "could not compute diff; running full suite"
+            emit true true true true true true
             exit 0
           fi
-          code=false
+          printf 'changed files:\n%s\n' "$files"
+
+          # True when `f` (Cargo.toml / Cargo.lock) only changed a single `version = "..."` line.
+          is_version_only() {
+            local diff_lines count=0 line
+            diff_lines="$(git diff -U0 "$from" "$GITHUB_SHA" -- "$1" | grep -E '^[+-]' | grep -Ev '^(\+\+\+|---)' || true)"
+            [ -n "$diff_lines" ] || return 1
+            while IFS= read -r line; do
+              case "$line" in
+                [-+]version\ =\ \"[0-9]*\") count=$((count + 1)) ;;
+                *) return 1 ;;
+              esac
+            done <<<"$diff_lines"
+            [ "$count" -eq 2 ]
+          }
+
+          if [ "$EVENT" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            deps_changed=false
+            while IFS= read -r f; do
+              case "$f" in
+                Cargo.toml | Cargo.lock | pixi.toml | pixi.lock) deps_changed=true ;;
+              esac
+            done <<<"$files"
+
+            # Check once whether all 5 e2e cache keys already exist on main.
+            e2e_missing=true
+            base="$(sed -n 's/^pub const DEFAULT_BASE_IMAGE: &str = "\(.*\)";/\1/p' src/build.rs)"
+            if [ -n "$base" ]; then
+              month="$(date -u +%Y-%m)"
+              base_key="${base//[^A-Za-z0-9._-]/_}"
+              if keys="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&per_page=100" --jq '.actions_caches[].key' 2>/dev/null)"; then
+                e2e_missing=false
+                for need in \
+                  "e2e-pixi-x86_64-${month}" \
+                  "e2e-pixi-aarch64-${month}" \
+                  "e2e-image-apptainer-x86_64-${base_key}" \
+                  "e2e-image-apptainer-aarch64-${base_key}" \
+                  "e2e-image-singularity-x86_64-${base_key}"; do
+                  if ! grep -qxF "$need" <<<"$keys"; then
+                    echo "missing e2e cache key on main: $need"
+                    e2e_missing=true
+                  fi
+                done
+              else
+                echo "could not query Actions caches; falling back to e2e cache check"
+              fi
+            fi
+
+            binaries=false
+            if [ "$deps_changed" = true ] || [ "$e2e_missing" = true ]; then
+              binaries=true
+            fi
+            emit "$deps_changed" "$deps_changed" "$binaries" "$deps_changed" "$e2e_missing" "$e2e_missing"
+            exit 0
+          fi
+
+          # Pull requests: classify changed files precisely.
+          has_shell=false
+          has_e2e_script=false
+          has_tests=false
+          has_version_bump=false
+          has_runtime=false
           while IFS= read -r f; do
             case "$f" in
               "") ;;
-              docs/AGENTS.md) code=true ;;   # compiled into the binary (`cvenv agent-guide`)
+              docs/AGENTS.md) has_runtime=true ;;   # compiled into the binary (`cvenv agent-guide`)
               *.md | docs/* | LICENSE | .github/ISSUE_TEMPLATE/* | .github/dependabot.yml) ;;
-              *) code=true ;;
+              installation.sh) has_shell=true ;;
+              scripts/e2e.sh)
+                has_shell=true
+                has_e2e_script=true
+                ;;
+              tests/*) has_tests=true ;;
+              Cargo.toml | Cargo.lock)
+                if is_version_only "$f"; then
+                  has_version_bump=true
+                else
+                  has_runtime=true
+                fi
+                ;;
+              *) has_runtime=true ;;
             esac
           done <<<"$files"
-          printf 'changed files:\n%s\n' "$files"
-          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
+          if [ "$has_runtime" = true ]; then
+            emit true true true true true true
+          elif [ "$has_e2e_script" = true ]; then
+            if [ "$has_tests" = true ] || [ "$has_version_bump" = true ]; then
+              emit true true true true true true
+            else
+              emit true false true false true true
+            fi
+          elif [ "$has_tests" = true ] || [ "$has_version_bump" = true ]; then
+            emit true true true true false false
+          elif [ "$has_shell" = true ]; then
+            emit true false false false false false
+          else
+            emit false false false false false false
+          fi
 
   lint:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && !startsWith(github.ref, 'refs/tags/')
+    if: needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -86,12 +213,12 @@ jobs:
       - name: shellcheck   # pinned: the runner's preinstalled version differs
         run: pixi exec --spec shellcheck==0.11.0 shellcheck installation.sh scripts/*.sh
 
-  # The oldest Rust that builds the locked dependencies: Cargo.toml's rust-version.
+  # The oldest Rust that builds and tests the locked dependencies: Cargo.toml's rust-version.
   # A dependency bump that needs a newer Rust fails here (raise rust-version, and
   # the lower bound in pixi.toml, deliberately).
   msrv:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && !startsWith(github.ref, 'refs/tags/')
+    if: needs.changes.outputs.msrv == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -108,13 +235,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo check --locked --all-targets
-      - run: cargo test --locked
+      - run: cargo test --locked --all-targets
 
   binaries:
     name: binary (${{ matrix.triple }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.binaries == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -140,7 +266,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: pixi run test
+      - name: Run unit + integration tests
+        if: needs.changes.outputs.run_tests == 'true'
+        run: pixi run test
       - name: Build (static, same script as `pixi run build`)
         run: pixi run build
       - name: Check the binary is static and runs
@@ -160,24 +288,26 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME but binary reports '$got' (bump Cargo.toml)"; exit 1
           fi
       - name: Package
+        if: needs.changes.outputs.upload == 'true'
         run: |
           mkdir -p dist
           cp bin/cvenv dist/cvenv-${{ matrix.triple }}
           (cd dist && sha256sum cvenv-${{ matrix.triple }} > cvenv-${{ matrix.triple }}.sha256)
       - uses: actions/upload-artifact@v7
+        if: needs.changes.outputs.upload == 'true'
         with:
           name: cvenv-${{ matrix.triple }}
           path: dist/*
           retention-days: 7
 
-  # The real workflows (scripts/e2e.sh) with the release binaries built above: both backends
-  # on x86_64 and aarch64 (catches x86-only assumptions, e.g. linux-64 manifests). The conda
-  # packages (monthly key) and Apptainer's base image (keyed on it) are cached; each run still
-  # uses a fresh store and configuration.
+  # The real runtime smoke suite (scripts/e2e.sh) with the release binaries built above:
+  # both backends on x86_64 and aarch64, plus SingularityCE on x86_64. The conda packages
+  # (monthly key) and Apptainer's base image (keyed on it) are cached; each run still uses
+  # a fresh store and configuration.
   e2e:
     name: e2e (${{ matrix.backend }}, ${{ matrix.arch }}${{ matrix.runtime && format(', {0}', matrix.runtime) || '' }})
     needs: [changes, binaries]
-    if: needs.changes.outputs.code == 'true' && !startsWith(github.ref, 'refs/tags/')
+    if: needs.changes.outputs.e2e == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -234,12 +364,11 @@ jobs:
           PKGS_HIT: ${{ steps.pkgs.outputs.cache-hit }}
           IMAGE_HIT: ${{ matrix.backend != 'apptainer' || steps.image.outputs.cache-hit == 'true' }}
         run: |
-          # a push to main tests a tree its pull request already tested: run only to save a
-          # missing cache
+          # on main, even when one leg's cache is missing, legs whose caches exist skip
           run=true
           if [ "$EVENT" = push ] && [ "$PKGS_HIT" = true ] && [ "$IMAGE_HIT" = true ]; then
             run=false
-            echo "the pull request tested this tree, and the caches exist: nothing to do"
+            echo "the pull request tested this tree, and this leg's caches exist: nothing to do"
           fi
           echo "RUN_E2E=$run" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v8
@@ -352,9 +481,7 @@ jobs:
           key: e2e-image-${{ matrix.runtime || 'apptainer' }}-${{ matrix.arch }}-${{ steps.keys.outputs.base }}
 
   # The `build` check is required on main (repository ruleset); it passes only if every job
-  # that had to run passed, so new jobs don't need a ruleset change. Jobs skipped on purpose
-  # (documentation-only changes, tags: see the top) are fine; a job skipped because a job it
-  # needs failed shows up as that failure.
+  # that `changes` required passed, so new jobs don't need a ruleset change.
   build:
     needs: [changes, lint, msrv, binaries, e2e]
     if: ${{ !cancelled() }}
@@ -363,30 +490,24 @@ jobs:
     steps:
       - env:
           NEEDS: ${{ toJSON(needs) }}
-          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
         run: |
           result() { jq -r --arg j "$1" '.[$j].result' <<<"$NEEDS"; }
+          need_out() { jq -r --arg k "$1" '.changes.outputs[$k]' <<<"$NEEDS"; }
           fail() { echo "::error::$*"; exit 1; }
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
           if jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' <<<"$NEEDS" >/dev/null; then
             fail "a required job did not pass"
           fi
           [ "$(result changes)" = success ] || fail "the changes job did not run"
-          code="$(jq -r '.changes.outputs.code' <<<"$NEEDS")"
-          case "$code" in
-            false) echo "documentation only: nothing else to check"; exit 0 ;;
-            true) ;;
-            *) fail "the changes job gave no answer ('$code')" ;;
-          esac
-          if [ "$IS_TAG" = true ]; then
-            required="binaries"
-          else
-            required="lint msrv binaries e2e"
-          fi
-          for j in $required; do
-            [ "$(result "$j")" = success ] || fail "$j did not run"
+          for j in lint msrv binaries e2e; do
+            want="$(need_out "$j")"
+            case "$want" in
+              true) [ "$(result "$j")" = success ] || fail "$j was required but did not run" ;;
+              false) ;;
+              *) fail "changes gave no answer for $j ('$want')" ;;
+            esac
           done
-          echo "all jobs passed"
+          echo "all required jobs passed"
 
   release:
     needs: build
