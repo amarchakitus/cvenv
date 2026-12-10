@@ -236,16 +236,25 @@ pub fn issues(e: &Env) -> Vec<String> {
 /// env that serves as one is left to its own rebuild (it has its own backend, maybe its owner).
 pub fn build_required(primary: &Env, o: &RebuildOpts) -> Result<()> {
     let force = o.companions || o.no_cache;
-    let required = if primary.companion_of.is_some() || primary.kind != Kind::Pixi {
-        BTreeSet::new()
-    } else {
-        required_envs(primary)
+    let note = |why: &str| {
+        if o.companions {
+            info(&format!(
+                "env '{}' {}: --companions has nothing more to build",
+                primary.name, why
+            ));
+        }
     };
-    if o.companions && required.is_empty() {
-        info(&format!(
-            "env '{}' uses no other pixi environments: --companions has nothing more to build",
-            primary.name
-        ));
+    if primary.kind != Kind::Pixi {
+        note("is not a pixi env (it has no companions)");
+        return Ok(());
+    }
+    if primary.companion_of.is_some() {
+        note("is itself a companion");
+        return Ok(());
+    }
+    let required = required_envs(primary);
+    if required.is_empty() {
+        note("uses no other pixi environments");
     }
     for env in required {
         let c = companion(primary, &env);
