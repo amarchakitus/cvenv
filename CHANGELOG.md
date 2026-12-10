@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-10
+
 ### Added
 
 - `cvenv cache dir|size|prune|clean` shows, prunes or empties the package cache of builds; like
@@ -21,8 +23,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- `cvenv rebuild --no-cache` rebuilds those images too, so it takes longer for envs whose tasks
-  use other pixi environments.
+- `cvenv rebuild --no-cache` implies `--companions`, so it takes longer for envs whose tasks use
+  other pixi environments.
 
 ## [0.9.3] - 2026-12-10
 
@@ -467,7 +469,8 @@ First release.
 - Static x86_64 and aarch64 Linux binaries attached to each GitHub release, with sha256
   checksums.
 
-[Unreleased]: https://github.com/amarchakitus/cvenv/compare/v0.9.3...HEAD
+[Unreleased]: https://github.com/amarchakitus/cvenv/compare/v0.9.4...HEAD
+[0.9.4]: https://github.com/amarchakitus/cvenv/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/amarchakitus/cvenv/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/amarchakitus/cvenv/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/amarchakitus/cvenv/compare/v0.9.0...v0.9.1
