@@ -228,9 +228,20 @@ pub fn build_tmp_root() -> Result<PathBuf> {
     let base = config::value("build-tmpdir")
         .map(|v| expand(&v))
         .unwrap_or_else(|| PathBuf::from("/tmp"));
+    scratch_dir(&base)
+}
+
+/// `<base>/cvenv-$USER`, created private.
+fn scratch_dir(base: &Path) -> Result<PathBuf> {
     let d = base.join(format!("cvenv-{}", username()));
     if !d.is_dir() {
-        fs::create_dir_all(&d).with_context(|| format!("creating {}", d.display()))?;
+        if let Err(e) = fs::create_dir_all(&d) {
+            return Err(crate::util::hinted(
+                format!("can't create the scratch directory {}: {}", d.display(), e),
+                "`cvenv config set build-tmpdir DIR` with a node-local directory you can write \
+                 (not shared storage)",
+            ));
+        }
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&d, fs::Permissions::from_mode(0o700))?;
     }
@@ -531,6 +542,66 @@ fn require_owner(env: &Env) -> Result<()> {
     Ok(())
 }
 
+/// Builds with less free scratch space than this get a warning.
+const LOW_SCRATCH_SPACE: u64 = 5 << 30;
+
+/// How a build ran out of disk: a full filesystem or a quota.
+#[derive(Debug, PartialEq)]
+enum DiskFull {
+    NoSpace,
+    Quota,
+}
+
+/// Whether a failed build ran out of disk space or quota: its error says so, or the log it
+/// wrote.
+fn disk_full(e: &anyhow::Error, log: Option<&str>) -> Option<DiskFull> {
+    let says = |text: &str, errno: i32, words: &str| {
+        e.chain().any(|c| {
+            c.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.raw_os_error() == Some(errno))
+                || c.to_string().contains(words)
+        }) || text.contains(words)
+    };
+    let log = log.unwrap_or("");
+    if says(log, libc::ENOSPC, "No space left on device") {
+        Some(DiskFull::NoSpace)
+    } else if says(log, libc::EDQUOT, "Disk quota exceeded") {
+        Some(DiskFull::Quota)
+    } else {
+        None
+    }
+}
+
+/// `path`'s text if it was written since `since`, give or take a minute (a build's own log, not
+/// an older one's; the log may be on a file server whose clock differs from this node's).
+fn written_since(path: &Path, since: std::time::SystemTime) -> Option<String> {
+    let since = since - std::time::Duration::from_secs(60);
+    let modified = fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    (modified >= since).then(|| fs::read_to_string(path).ok())?
+}
+
+/// Warn (once per process: a rebuild also builds the companions) if the scratch directory is
+/// short of space.
+fn warn_if_low_scratch_space() {
+    static CHECKED: std::sync::Once = std::sync::Once::new();
+    CHECKED.call_once(|| {
+        let Ok(tmp) = build_tmp_root() else { return };
+        if let Some(free) = crate::util::free_space(&tmp).filter(|f| *f < LOW_SCRATCH_SPACE) {
+            crate::util::warn_hint(
+                &format!(
+                    "only {} free in {}, where the build puts its files",
+                    human_size(free),
+                    crate::util::tilde(&tmp)
+                ),
+                "a large env may not fit: `cvenv config set build-tmpdir DIR` builds in another \
+                 node-local directory",
+            );
+        }
+    });
+}
+
+/// Build `env`'s image (or refresh a wrap); a failure that ran out of disk space or quota says
+/// where to look.
 pub fn build_env(
     env: &Env,
     update: bool,
@@ -539,7 +610,52 @@ pub fn build_env(
     incremental: bool,
     backend: Option<Backend>,
 ) -> Result<()> {
+    let started = std::time::SystemTime::now();
+    build_env_here(
+        env,
+        update,
+        fresh_cache,
+        keep_build_dir,
+        incremental,
+        backend,
+    )
+    .map_err(|e| {
+        if e.downcast_ref::<crate::util::Hinted>().is_some() {
+            return e;
+        }
+        let log = written_since(&env.art().join("build.log"), started);
+        let tmp = build_tmp_root().map_or("build-tmpdir".into(), |t| qp(&t));
+        let hint = match disk_full(&e, log.as_deref()) {
+            None => return e,
+            Some(DiskFull::NoSpace) => format!(
+                "a disk filled up: `df -h {} {}` shows which; `cvenv config set build-tmpdir DIR` \
+                 builds in another node-local directory",
+                tmp,
+                qp(&env.path)
+            ),
+            Some(DiskFull::Quota) => format!(
+                "you are over a disk quota, where the env lives ({}) or in {} (your site's \
+                 quota command shows which); `cvenv move` moves the env elsewhere",
+                qp(&env.path),
+                tmp
+            ),
+        };
+        crate::util::hinted(format!("{:#}", e), hint)
+    })
+}
+
+fn build_env_here(
+    env: &Env,
+    update: bool,
+    fresh_cache: bool,
+    keep_build_dir: bool,
+    incremental: bool,
+    backend: Option<Backend>,
+) -> Result<()> {
     require_owner(env)?;
+    if env.kind != Kind::Wrap {
+        warn_if_low_scratch_space();
+    }
     match env.kind {
         Kind::Wrap => return crate::wrap::refresh_wrap(env),
         Kind::WrapInstall => return crate::wrap::refresh_install(env, backend),
@@ -1046,6 +1162,57 @@ pub fn submit_slurm(env: &Env, o: &RebuildOpts) -> Result<()> {
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
+
+    #[test]
+    fn scratch_dir_failure_points_at_build_tmpdir() {
+        let d = TempDir::new("scratch");
+        let file = d.join("not-a-dir");
+        fs::write(&file, "").unwrap();
+        let e = scratch_dir(&file).unwrap_err();
+        let h = e.downcast_ref::<crate::util::Hinted>().unwrap();
+        assert!(
+            h.msg.starts_with("can't create the scratch directory"),
+            "{}",
+            h.msg
+        );
+        assert!(h.hint.contains("build-tmpdir"));
+        assert!(scratch_dir(d.path()).unwrap().is_dir());
+    }
+
+    #[test]
+    fn running_out_of_space_or_quota_is_recognized() {
+        let io = |errno| {
+            anyhow::Error::new(std::io::Error::from_raw_os_error(errno))
+                .context("writing the image")
+        };
+        assert_eq!(disk_full(&io(libc::ENOSPC), None), Some(DiskFull::NoSpace));
+        assert_eq!(disk_full(&io(libc::EDQUOT), None), Some(DiskFull::Quota));
+        let other = anyhow::anyhow!("`pixi install` failed");
+        assert_eq!(disk_full(&other, None), None);
+        assert_eq!(
+            disk_full(
+                &other,
+                Some("FATAL: write /tmp/x: No space left on device\n")
+            ),
+            Some(DiskFull::NoSpace)
+        );
+        assert_eq!(
+            disk_full(&other, Some("error: Disk quota exceeded (os error 122)\n")),
+            Some(DiskFull::Quota)
+        );
+        assert_eq!(disk_full(&other, Some("FATAL: something else\n")), None);
+
+        let d = TempDir::new("logage");
+        let log = d.join("build.log");
+        fs::write(&log, "No space left on device").unwrap();
+        assert!(written_since(&log, std::time::UNIX_EPOCH).is_some());
+        // a file server's clock a little behind this node's
+        let soon = std::time::SystemTime::now() + std::time::Duration::from_secs(20);
+        assert!(written_since(&log, soon).is_some());
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        assert!(written_since(&log, later).is_none());
+        assert!(written_since(&d.join("missing"), std::time::UNIX_EPOCH).is_none());
+    }
 
     #[test]
     fn deffile_quotes_paths_and_extends_path() {

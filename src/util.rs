@@ -312,6 +312,17 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{:02x}", x)).collect()
 }
 
+/// Bytes free for unprivileged users on the filesystem holding `p`.
+pub fn free_space(p: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        return None;
+    }
+    Some((s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
+}
+
 pub fn human_size(n: u64) -> String {
     let mut v = n as f64;
     for unit in ["B", "K", "M", "G", "T"] {
@@ -924,6 +935,12 @@ mod tests {
         assert_eq!(human_size(1024 * 1024), "1.0M");
         assert_eq!(human_size(2 * 1024 * 1024 * 1024), "2.0G");
         assert_eq!(human_size(3 * 1024u64.pow(4)), "3.0T");
+    }
+
+    #[test]
+    fn free_space_of_existing_and_missing_paths() {
+        assert!(free_space(Path::new("/")).is_some());
+        assert!(free_space(Path::new("/no/such/dir")).is_none());
     }
 
     #[test]
