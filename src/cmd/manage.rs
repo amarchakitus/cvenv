@@ -348,6 +348,9 @@ pub(crate) fn cmd_share(
     share::apply(&e, &spec, true)?;
     // re-applied after every rebuild (new image, mount point, shims) until --private
     e.set_share(Some(spec.clone()))?;
+    // once recorded as shared: to the `shared-install` copy, if there is one
+    runtime::write_shim_link(&e)?;
+    runtime::write_activate_script(&e)?;
     crate::companion::share(&e, Some(&spec))?;
     let (targets, mount_points) = share::targets(&e);
     if !mount_points.is_empty() {
@@ -355,8 +358,8 @@ pub(crate) fn cmd_share(
     }
     // every parent directory needs the x bit for others to reach the env
     let bit = if world { 0o001 } else { 0o010 };
-    let mut blocked = vec![];
-    let mut check = |p: &Path| {
+    let mut blocked: Vec<PathBuf> = vec![];
+    let check = |p: &Path, blocked: &mut Vec<PathBuf>| {
         let mut cur = p.parent();
         while let Some(d) = cur {
             if d == Path::new("/") {
@@ -371,19 +374,37 @@ pub(crate) fn cmd_share(
         }
     };
     for t in targets.iter().chain(mount_points.iter()) {
-        check(t);
+        check(t, &mut blocked);
         // and along its real path (an env registered through a link)
         let real = util::canonical(t);
         if real != *t {
-            check(&real);
+            check(&real, &mut blocked);
         }
     }
-    // the shims run this cvenv binary, so it must be reachable too
-    let exe = config::exe_path();
-    check(&exe);
-    let exe_ok = fs::metadata(&exe)
-        .map(|m| m.permissions().mode() & (bit * 5) == bit * 5)
-        .unwrap_or(false);
+    // a squashfuse mount point under a blocked directory can't move: its path is in the image
+    let mount_blocked = blocked
+        .iter()
+        .any(|b| mount_points.iter().any(|m| m.starts_with(b)));
+    // the shims run this cvenv (or the `shared-install` copy), and mount with squashfuse
+    let runnable = |p: &Path| {
+        fs::metadata(p)
+            .map(|m| m.permissions().mode() & (bit * 5) == bit * 5)
+            .unwrap_or(false)
+    };
+    let exe = runtime::shim_exe(&e);
+    check(&exe, &mut blocked);
+    let exe_ok = runnable(&exe);
+    let squashfuse = if mount_points.is_empty() {
+        None
+    } else {
+        share::shared_install()
+            .and_then(|s| s.squashfuse)
+            .or_else(|| squash::find_squashfuse().ok())
+    };
+    if let Some(sq) = &squashfuse {
+        check(sq, &mut blocked);
+    }
+    let sq_ok = squashfuse.as_deref().is_none_or(runnable);
     if !blocked.is_empty() {
         warn(&format!(
             "{} cannot enter these parent directories (missing x permission):",
@@ -402,12 +423,42 @@ pub(crate) fn cmd_share(
                 .join(" ")
         );
     }
+    if mount_blocked {
+        util::hint(&format!(
+            "or mount it elsewhere: `cvenv config set mount-root DIR` (a directory they can \
+             enter), then `cvenv rebuild --env {}`",
+            e.selector()
+        ));
+    }
+    let copy_hint = format!(
+        "`cvenv config set shared-install DIR` (a directory they can read) keeps a copy there \
+         for them; then `cvenv share {}` again",
+        e.selector()
+    );
+    let has_copy = config::value("shared-install").is_some();
     if !exe_ok {
-        warn(&format!(
+        let msg = format!(
             "{} cannot run the cvenv binary {} that the shims use",
             who,
             exe.display()
-        ));
+        );
+        if has_copy {
+            warn(&msg);
+        } else {
+            util::warn_hint(&msg, &copy_hint);
+        }
+    }
+    if let Some(sq) = squashfuse.as_ref().filter(|_| !sq_ok) {
+        let msg = format!("{} cannot run squashfuse {}", who, sq.display());
+        if has_copy {
+            util::warn_hint(
+                &msg,
+                "they need their own squashfuse on PATH, or `cvenv config set squashfuse PATH` \
+                 to one they can run",
+            );
+        } else {
+            util::warn_hint(&msg, &copy_hint);
+        }
     }
     println!(
         "Others can use it with:\n  cvenv register {p}   # once; then `cvenv activate {n}`\n  cvenv run --env {p} CMD\n  {p}/.cvenv/bin/python ...",

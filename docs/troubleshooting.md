@@ -180,6 +180,20 @@ to their default locations in `$HOME`.
 `TORCHINDUCTOR_CACHE_DIR`, `HF_HOME`, `NUMBA_CACHE_DIR`, `MPLCONFIGDIR`, under
 `[tool.cvenv] env` in the manifest or in the job script.
 
+## Colleagues can't run a shared env
+
+**Symptom:** for others, the shims or `cvenv activate` fail with `Permission denied` or
+`No such file or directory`, or the mount fails.
+
+**Cause:** the shims run the owner's cvenv binary and mount at the owner's `mount-root`; in a home
+directory others can't enter, neither is reachable. `cvenv share` warns about this.
+
+**Fix:** as the owner, `cvenv config set shared-install DIR` (a directory they can read) and
+`cvenv share NAME` again. If the mount point is in the private directory too, also
+`cvenv config set mount-root DIR` (a directory they can enter) and `cvenv rebuild --env NAME`.
+Others with their own cvenv can also use `cvenv run --env PATH CMD`, which runs their binary
+(but mounts at the same mount point).
+
 ## "is mounted by another user on this node"
 
 **Cause:** FUSE mounts belong to the user who made them; another user has this shared squashfuse

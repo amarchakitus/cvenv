@@ -674,11 +674,20 @@ fn shim_excluded(name: &str, env: &Env) -> bool {
 
 /// `<shim_dir>/.cvenv-shim` -> the cvenv binary. Every shim is a relative symlink
 /// to it, so re-pointing this one link updates them all.
+/// The cvenv binary the env's shims and activate script run: the `shared-install` copy for a
+/// shared env (others may not reach this one), else this one.
+pub fn shim_exe(env: &Env) -> PathBuf {
+    env.share()
+        .and_then(|_| crate::share::shared_install())
+        .map(|s| s.exe)
+        .unwrap_or_else(exe_path)
+}
+
 pub fn write_shim_link(env: &Env) -> Result<()> {
     let d = env.shim_dir();
     fs::create_dir_all(&d).with_context(|| format!("creating {}", d.display()))?;
     let link = d.join(SHIM_LINK);
-    let exe = exe_path();
+    let exe = shim_exe(env);
     if fs::read_link(&link).map(|t| t == exe).unwrap_or(false) {
         return Ok(());
     }
@@ -698,7 +707,7 @@ pub fn write_activate_script(env: &Env) -> Result<()> {
          eval \"$({exe} activate {qname})\"\n",
         name = env.name,
         path = p.display(),
-        exe = qp(&exe_path()),
+        exe = qp(&shim_exe(env)),
         qname = qp(&env.path)
     );
     // keep the mode (a private env's script stays private, a shared one readable), but never

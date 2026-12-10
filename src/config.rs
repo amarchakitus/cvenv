@@ -90,6 +90,11 @@ pub const KEYS: &[(&str, &str, &str)] = &[
         "sbatch arguments for `cvenv rebuild --slurm`",
     ),
     (
+        "shared-install",
+        "CVENV_SHARED_INSTALL",
+        "dir others can read: shared envs' shims run a copy of cvenv kept there",
+    ),
+    (
         "repo",
         "CVENV_REPO",
         "GitHub repo that `cvenv self-update` installs releases from",
@@ -105,6 +110,7 @@ pub const PATH_KEYS: &[&str] = &[
     "pixi",
     "build-tmpdir",
     "pixi-cache",
+    "shared-install",
 ];
 
 /// The `Keys:` section of `cvenv config --help`, from `KEYS`.

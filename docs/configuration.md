@@ -23,6 +23,7 @@ holds `registry.json` (your envs) and `runtimes.json`, where cvenv remembers whe
 | `mount-timeout` | Seconds before an unused squashfuse mount is unmounted (default 600) |
 | `mount-mode` | squashfuse mounts: `auto` (systemd user unit when available), `systemd` or `direct` |
 | `mount-root` | Where squashfuse images are mounted (default `<store>/.cvenv-mnt`, so it follows `store`; envs already built keep their mount points). Users you share envs with must be able to enter it |
+| `shared-install` | A directory others can read, where `cvenv share` keeps a copy of cvenv for shared envs' shims (see [Sharing](#sharing)) |
 | `mount-retention` | Days an old build's mount point is kept before removal (default 14) |
 
 Every key can also be set for a single command with an environment variable:
@@ -76,6 +77,16 @@ permissions as they are. The setting is kept in `<env>/.cvenv/env.json` and re-a
 every rebuild, so new files get the same permissions. `cvenv share NAME --private` undoes it. A
 project directory outside the env stays readable, and its write permissions are never changed;
 cvenv prints the command to close it.
+
+For others to run a shared env, they must be able to reach three things: the env directory, the
+cvenv binary its shims run (yours) and, on squashfuse, its mount point under your `mount-root`
+(and the squashfuse cvenv mounts with). If your cvenv sits in a home directory others can't
+enter, set `shared-install` to a directory they can read (`cvenv config set shared-install
+/project/lab/cvenv`): `cvenv share` then keeps a copy of cvenv there (and of the squashfuse that
+installation.sh installed), points the shared envs' shims and activate script at it, and
+`cvenv self-update` updates it. The mount point can't move after a build (packages record its
+path): with `mount-root` in such a home, set it to a directory others can enter and rebuild.
+`cvenv share` warns about anything they can't reach.
 
 Only the env's owner can rebuild, move, delete or share it, even if others can write to it: a
 build points the env's commands at the builder's own cvenv and, on squashfuse, mounts it under
