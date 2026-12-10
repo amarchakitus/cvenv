@@ -131,13 +131,33 @@ jobs:
               esac
             done <<<"$files"
 
-            # Check once whether all 5 e2e cache keys already exist on main.
+            # Check once whether the build/lint/msrv/e2e caches already exist on main.
+            # Keep the e2e cache list in sync with the `e2e` job matrix below.
+            run_lint="$deps_changed"
+            run_msrv="$deps_changed"
+            run_binaries="$deps_changed"
+            run_tests="$deps_changed"
             e2e_missing=true
             base="$(sed -n 's/^pub const DEFAULT_BASE_IMAGE: &str = "\(.*\)";/\1/p' src/build.rs)"
-            if [ -n "$base" ]; then
-              month="$(date -u +%Y-%m)"
-              base_key="${base//[^A-Za-z0-9._-]/_}"
-              if keys="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&per_page=100" --jq '.actions_caches[].key' 2>/dev/null)"; then
+            if keys="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&per_page=100" --jq '.actions_caches[].key' 2>/dev/null)"; then
+              has_prefix() { grep -q "^$1" <<<"$keys"; }
+              if ! has_prefix "v0-rust-lint-Linux-x64-" || ! has_prefix "pixi-linux-64-"; then
+                echo "missing lint or pixi-x64 cache on main"
+                run_lint=true
+              fi
+              if ! has_prefix "v0-rust-msrv-Linux-x64-"; then
+                echo "missing msrv rust-cache on main"
+                run_msrv=true
+              fi
+              if ! has_prefix "v0-rust-binaries-Linux-x64-" || ! has_prefix "v0-rust-binaries-Linux-arm64-" \
+                || ! has_prefix "pixi-linux-64-" || ! has_prefix "pixi-linux-aarch64-"; then
+                echo "missing binaries or pixi cache on main"
+                run_binaries=true
+                run_tests=true
+              fi
+              if [ -n "$base" ]; then
+                month="$(date -u +%Y-%m)"
+                base_key="${base//[^A-Za-z0-9._-]/_}"
                 e2e_missing=false
                 for need in \
                   "e2e-pixi-x86_64-${month}" \
@@ -150,16 +170,19 @@ jobs:
                     e2e_missing=true
                   fi
                 done
-              else
-                echo "could not query Actions caches; falling back to e2e cache check"
               fi
+            else
+              echo "could not query Actions caches; falling back to refilling all caches"
+              run_lint=true
+              run_msrv=true
+              run_binaries=true
+              run_tests=true
             fi
 
-            binaries=false
-            if [ "$deps_changed" = true ] || [ "$e2e_missing" = true ]; then
-              binaries=true
+            if [ "$e2e_missing" = true ]; then
+              run_binaries=true
             fi
-            emit "$deps_changed" "$deps_changed" "$binaries" "$deps_changed" "$e2e_missing" "$e2e_missing"
+            emit "$run_lint" "$run_msrv" "$run_binaries" "$run_tests" "$e2e_missing" "$e2e_missing"
             exit 0
           fi
 
@@ -263,6 +286,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Keep this matrix in sync with the e2e cache-key list in the `changes` job above.
         include:
           - runner: ubuntu-24.04
             triple: x86_64-unknown-linux-gnu
@@ -330,6 +354,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Keep this matrix in sync with the e2e cache-key list in the `changes` job above.
         include:
           - { backend: squashfuse, arch: x86_64, runner: ubuntu-24.04 }
           - { backend: apptainer, arch: x86_64, runner: ubuntu-24.04 }
