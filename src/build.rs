@@ -874,6 +874,8 @@ pub fn build_lock_held(env: &Env) -> bool {
 pub struct RebuildOpts {
     pub update: bool,
     pub no_cache: bool,
+    /// rebuild the companion envs even if they are up to date (implied by `no_cache`)
+    pub companions: bool,
     pub slurm: bool,
     pub local: bool,
     pub slurm_args: Option<String>,
@@ -892,15 +894,7 @@ pub fn rebuild(env: &Env, o: &RebuildOpts) -> Result<()> {
     // inside a Slurm job (e.g. the submitted build itself) always build locally
     let in_job = std::env::var_os("SLURM_JOB_ID").is_some();
     if o.slurm || (mode_slurm && !o.local && !in_job) {
-        return submit_slurm(
-            env,
-            o.update,
-            o.no_cache,
-            o.incremental,
-            o.backend,
-            o.slurm_args.as_deref(),
-            o.wait,
-        );
+        return submit_slurm(env, o);
     }
     // a tip until the user has chosen where builds run
     let mode_set = config::value("rebuild-mode").is_some();
@@ -921,16 +915,10 @@ pub fn rebuild(env: &Env, o: &RebuildOpts) -> Result<()> {
     Ok(())
 }
 
-/// Submit `cvenv rebuild --local` for `env` as a Slurm batch job.
-pub fn submit_slurm(
-    env: &Env,
-    update: bool,
-    fresh_cache: bool,
-    incremental: bool,
-    backend: Option<Backend>,
-    extra: Option<&str>,
-    wait: bool,
-) -> Result<()> {
+/// Submit `cvenv rebuild --local` for `env` as a Slurm batch job, with the options `o` that
+/// apply to the build itself.
+pub fn submit_slurm(env: &Env, o: &RebuildOpts) -> Result<()> {
+    let wait = o.wait;
     let sbatch = crate::util::which("sbatch")
         .ok_or_else(|| anyhow::anyhow!("sbatch not found: Slurm builds need a Slurm cluster"))?;
     if let Some((job, state)) = slurm_build_state(env) {
@@ -952,16 +940,19 @@ pub fn submit_slurm(
     env.ensure_art()?;
     let exe = crate::config::exe_path();
     let mut cmd_line = format!("{} rebuild --local --env {}", qp(&exe), q(&env.name));
-    if update {
+    if o.update {
         cmd_line.push_str(" --update");
     }
-    if fresh_cache {
+    if o.no_cache {
         cmd_line.push_str(" --no-cache");
     }
-    if incremental {
+    if o.companions {
+        cmd_line.push_str(" --companions");
+    }
+    if o.incremental {
         cmd_line.push_str(" --incremental");
     }
-    if let Some(b) = backend {
+    if let Some(b) = o.backend {
         cmd_line.push_str(&format!(" --backend {}", b.label()));
     }
     let script = env.art().join("build-job.sh");
@@ -993,7 +984,7 @@ pub fn submit_slurm(
     if let Some(a) = crate::config::value("slurm-args") {
         args.extend(split_shell_words(&a));
     }
-    if let Some(a) = extra {
+    if let Some(a) = o.slurm_args.as_deref() {
         args.extend(split_shell_words(a));
     }
     if wait {

@@ -372,10 +372,15 @@ cv share My-Project --group "$(id -gn)"
 assert_group_bits "$STORE_ENV" r x
 assert_group_bits "$STORE_ENV/.cvenv/image.json" r
 [ "$BACKEND" != squashfuse ] || assert_group_bits "$(mount_point_of My-Project)" r w x
-# Rebuilt under strict umask 077: sharing is re-applied and image/metadata stay group-readable
-(umask 077 && cv rebuild --env My-Project)
+# Rebuilt under strict umask 077: sharing is re-applied and image/metadata stay group-readable.
+# --companions rebuilds the up-to-date `old` companion too, shared like the env.
+cp "$companion_meta" "$T/old-image.json"
+(umask 077 && cv rebuild --env My-Project --companions)
 assert_group_bits "$STORE_ENV/.cvenv/image.json" r
 assert_group_bits "$STORE_ENV/.cvenv/env.json" r
+! cmp -s "$companion_meta" "$T/old-image.json" ||
+    fail "rebuild --companions left the up-to-date 'old' companion as it was"
+assert_group_bits "$companion_meta" r
 if [ "$BACKEND" = squashfuse ]; then
     assert_group_bits "$(mount_point_of My-Project)" r w x
     sqfs="$STORE_ENV/.cvenv/$(sed -n 's/^ *"squash_image": "\(.*\)",*$/\1/p' "$STORE_ENV/.cvenv/image.json")"

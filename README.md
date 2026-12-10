@@ -71,7 +71,7 @@ to change), and keeps its images in `<store>/NAME`, away from the project.
 | `cvenv wrap-install NAME DIR` | Packs an existing installation, such as a conda env, into one file |
 | `cvenv activate [NAME]`, `cvenv deactivate` | Puts the env's commands on `PATH`, or removes them |
 | `cvenv add …`, `cvenv remove …` | Changes dependencies (pixi syntax); takes effect on rebuild |
-| `cvenv rebuild` | Builds the image (`--slurm`, `--incremental`, `--update`, `--backend`) |
+| `cvenv rebuild` | Builds the image (`--slurm`, `--incremental`, `--update`, `--backend`, `--companions`) |
 | `cvenv run CMD…` | Runs a command, a pixi task or a quoted command line (`"a && b"`) in the env |
 | `cvenv shell` | Starts an interactive shell in the env |
 | `cvenv envs` | Lists envs and their status (`--json` for scripts) |
@@ -151,7 +151,8 @@ cvenv share myenv --private           # undo
 - pixi tasks work as with `pixi run`, including dependencies on tasks of other pixi
   environments: an image holds one pixi environment, so `cvenv rebuild` also builds one for
   each other environment the tasks use (in `<env>/.cvenv/companions/`). Dependency changes
-  in other environments of the manifest don't make it stale. Moving an env with tasks
+  in other environments of the manifest don't make it stale; `cvenv rebuild --companions`
+  (or `--no-cache`) rebuilds them all. Moving an env with tasks
   rebuilds it, because pixi finds installed envs by the manifest's path.
 - Settings, per-env options and environment variables are documented in
   [configuration](docs/configuration.md).

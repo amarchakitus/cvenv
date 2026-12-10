@@ -241,9 +241,13 @@ enum Cmd {
         /// Re-solve dependencies (`pixi update`) before installing
         #[arg(long)]
         update: bool,
-        /// Use a fresh, temporary package cache
+        /// Use a fresh, temporary package cache (implies --companions)
         #[arg(long)]
         no_cache: bool,
+        /// Also rebuild the images of the other pixi environments the env's tasks use, even if
+        /// they are up to date
+        #[arg(long)]
+        companions: bool,
         /// Build in a Slurm batch job (default when `rebuild-mode = slurm`)
         #[arg(long, conflicts_with = "local")]
         slurm: bool,
@@ -446,6 +450,7 @@ fn dispatch(argv: &[String]) -> Result<()> {
             env,
             update,
             no_cache,
+            companions,
             slurm,
             local,
             slurm_args,
@@ -460,6 +465,7 @@ fn dispatch(argv: &[String]) -> Result<()> {
                 &build::RebuildOpts {
                     update,
                     no_cache,
+                    companions,
                     slurm,
                     local,
                     slurm_args,
