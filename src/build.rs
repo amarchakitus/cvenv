@@ -852,7 +852,8 @@ pub fn build_lock_held(env: &Env) -> bool {
     if !p.exists() {
         return false;
     }
-    match fs::OpenOptions::new().append(true).open(&p) {
+    // read-only: others with a read-only share can't open it for writing (flock doesn't care)
+    match fs::File::open(&p) {
         Ok(f) => {
             use std::os::unix::io::AsRawFd;
             // shared: two probes don't conflict (a build's lock_file retries briefly)
@@ -1125,6 +1126,32 @@ mod tests {
         assert_eq!(s["SINGULARITY_CACHEDIR"].as_deref(), Some(cache.as_str()));
         assert_eq!(s["APPTAINER_CACHEDIR"], None);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn build_lock_seen_without_write_access() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("cvenv-test-blk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join(crate::env::ART_DIR)).unwrap();
+        let env = Env::new(
+            "p",
+            &crate::env::Record {
+                path: d.clone(),
+                manifest: d.join("pixi.toml"),
+                kind: Kind::Pixi,
+                pixi_env: "default".into(),
+                created: None,
+            },
+        );
+        let lock = env.art().join(".build.lock");
+        let held = crate::util::lock_file(&lock, false, "test").unwrap();
+        // as a reader of a read-only share sees it
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(build_lock_held(&env));
+        drop(held);
+        assert!(!build_lock_held(&env));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
