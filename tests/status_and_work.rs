@@ -166,6 +166,8 @@ fn add_remove_task_forward_to_pixi_and_refuse_wrapped_envs() {
 #[test]
 fn run_exec_shell_and_rebuild_preflight_guards() {
     let ctx = TestCtx::new("work-preflight");
+    ctx.install_fake_pixi();
+    ctx.fake_tool("apptainer", "#!/bin/sh\nexit 0\n");
     let dir = ctx.seed_env(SeedEnv::pixi("unbuilt"));
 
     // run/exec/shell refuse unbuilt env with hint
@@ -197,18 +199,20 @@ fn run_exec_shell_and_rebuild_preflight_guards() {
     assert!(reb.stderr.contains("hint:"), "{}", reb.stderr);
     fs::remove_file(dir.join(".pixi/config.toml")).unwrap();
 
-    // pre-0.6.4 image (task_cache = false) refuses running a pixi task with a rebuild hint
+    // pre-0.6.4 image (task_cache = false) refuses running a cached pixi task with a rebuild hint
     let mut old = SeedEnv::pixi("oldimg");
     old.built = true;
     old.task_cache = false;
     old.manifest_body = Some(
         "[workspace]\nname = \"old\"\nchannels = [\"conda-forge\"]\nplatforms = [\"linux-64\"]\n\
-         [tasks]\nhello = \"echo hi\"\n",
+         [tasks]\nprep = \"echo prep\"\n\
+         hello = { cmd = \"echo hi\", depends-on = [\"prep\"] }\n",
     );
     ctx.seed_env(old);
     let old_run = ctx.run(&["run", "--env", "oldimg", "hello"]);
     old_run.assert_fail();
-    assert!(old_run.stderr.contains("rebuild"), "{}", old_run.stderr);
+    assert!(old_run.stderr.contains("task cache"), "{}", old_run.stderr);
+    assert!(old_run.stderr.contains("hint:"), "{}", old_run.stderr);
 }
 
 #[test]
