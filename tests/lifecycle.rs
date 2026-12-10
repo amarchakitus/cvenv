@@ -3,7 +3,7 @@ mod common;
 use common::{mode_of, CmdResult, SeedEnv, TestCtx, CVENV_BIN};
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 #[test]
 fn register_and_unregister_workflows_and_safety_guards() {
@@ -181,9 +181,10 @@ fn share_group_world_private_and_strict_umask_in_subprocess() {
     let env_json = fs::read_to_string(dir.join(".cvenv/env.json")).unwrap();
     assert!(env_json.contains("\"share\": null"), "{env_json}");
 
-    // verify strict umask 0077 in a child shell still produces shared-install readable modes
+    // verify strict umask 0077 in an isolated child shell still opens shared-install and its subdirs
     let shared_inst = ctx.work.join("shared-inst");
-    let out = Command::new("/bin/sh")
+    let out = ctx
+        .cmd_bin("/bin/sh")
         .args([
             "-c",
             "umask 077; \"$1\" config set shared-install \"$2\" && \"$1\" share team --world",
@@ -191,13 +192,18 @@ fn share_group_world_private_and_strict_umask_in_subprocess() {
             CVENV_BIN,
             shared_inst.to_str().unwrap(),
         ])
-        .env("CVENV_CONFIG_DIR", &ctx.config)
-        .env("CVENV_STORE", &ctx.store)
-        .env("HOME", &ctx.home)
         .output()
         .unwrap();
     CmdResult::new("umask 077 share", out).assert_ok();
-    assert_ne!(mode_of(&shared_inst) & 0o005, 0);
+    assert_eq!(mode_of(&shared_inst) & 0o555, 0o555);
+    let user_dir = fs::read_dir(&shared_inst)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.is_dir())
+        .expect("expected <shared-install>/<user> directory");
+    assert_eq!(mode_of(&user_dir), 0o755);
+    assert_eq!(mode_of(&user_dir.join("bin")), 0o755);
+    assert_eq!(mode_of(&user_dir.join("bin/cvenv")), 0o755);
 }
 
 #[test]
@@ -247,12 +253,9 @@ fn activate_and_deactivate_guard_file_stdout_and_work_in_bash() {
          [ \"$PATH\" = \"$orig\" ] && [ -z \"${{CVENV_ACTIVE-}}\" ] && echo \"restored=ok\"\n",
         bin = CVENV_BIN
     );
-    let out = Command::new("bash")
+    let out = ctx
+        .cmd_bin("bash")
         .args(["--noprofile", "--norc", "-c", &script])
-        .env("CVENV_CONFIG_DIR", &ctx.config)
-        .env("CVENV_STORE", &ctx.store)
-        .env("CVENV_NO_PROMPT", "1")
-        .env("HOME", &ctx.home)
         .output()
         .unwrap();
     let r = CmdResult::new("bash activate+deactivate", out);

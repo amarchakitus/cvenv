@@ -1,8 +1,8 @@
 mod common;
 
-use common::{write_executable, CmdResult, SeedEnv, TestCtx, CVENV_BIN};
+use common::{copy_executable, write_executable, CmdResult, SeedEnv, TestCtx, CVENV_BIN};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::Command;
 
 #[test]
@@ -242,11 +242,9 @@ fn self_update_cli_checks_and_atomic_upgrade_via_file_url() {
         bad.stderr
     );
 
-    // copy the real cvenv binary into a standalone temp dir (not a git checkout)
+    // copy the real cvenv binary into a standalone temp dir via child process (no ETXTBSY)
     let standalone = ctx.work.join("install/bin/cvenv");
-    fs::create_dir_all(standalone.parent().unwrap()).unwrap();
-    fs::copy(CVENV_BIN, &standalone).unwrap();
-    fs::set_permissions(&standalone, fs::Permissions::from_mode(0o755)).unwrap();
+    copy_executable(Path::new(CVENV_BIN), &standalone);
 
     // publish a fake v99.0.0 release matching host triple
     let triple = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
@@ -290,8 +288,7 @@ fn self_update_cli_checks_and_atomic_upgrade_via_file_url() {
         "[package]\nname=\"cvenv\"\n",
     )
     .unwrap();
-    fs::copy(CVENV_BIN, &checkout_bin).unwrap();
-    fs::set_permissions(&checkout_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    copy_executable(Path::new(CVENV_BIN), &checkout_bin);
     let refused = CmdResult::new(
         "self-update in checkout",
         ctx.cmd_bin(&checkout_bin)

@@ -1,7 +1,6 @@
 mod common;
 
 use common::{CmdResult, TestCtx, CVENV_BIN};
-use std::process::Command;
 
 #[test]
 fn top_level_help_version_and_agent_guide() {
@@ -102,7 +101,8 @@ fn shell_init_validates_shell_and_skips_eval_on_help() {
     assert!(bad.stderr.contains("hint:"));
 
     // Real bash executing `eval "$(cvenv shell-init)"` must not eval help text
-    let out = Command::new("bash")
+    let out = ctx
+        .cmd_bin("bash")
         .args([
             "--noprofile",
             "--norc",
@@ -111,8 +111,6 @@ fn shell_init_validates_shell_and_skips_eval_on_help() {
             "sh",
             CVENV_BIN,
         ])
-        .env("CVENV_CONFIG_DIR", &ctx.config)
-        .env("CVENV_STORE", &ctx.store)
         .output()
         .unwrap();
     let r = CmdResult::new("bash shell-init help", out);
