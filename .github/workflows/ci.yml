@@ -4,14 +4,15 @@
 #
 # What runs (see `changes`):
 # - Docs-only changes (Markdown, docs/ except docs/AGENTS.md) run no jobs.
-# - `installation.sh`-only PRs run `lint` (shellcheck) only.
-# - `tests/`-only and version-bump-only release PRs run `lint`, `msrv`, and `binaries`
-#   (full unit + integration tests on x86_64 and aarch64), skipping `e2e`.
+# - `installation.sh`-only and version-bump-only release PRs run `lint` only
+#   (`cargo clippy --locked` verifies Cargo.toml/Cargo.lock stay in sync).
+# - `tests/`-only PRs run `lint`, `msrv`, and `binaries` (unit + integration tests on
+#   x86_64 and aarch64), skipping `e2e`.
 # - Runtime-code PRs run everything including the 5-way `e2e` smoke matrix.
 # - `main` only takes strictly rebased, tested PRs: pushes to `main` act as cache warmers
-#   (`lint`/`msrv`/`binaries` when Cargo/pixi files change; `e2e` only when an e2e cache
-#   key is missing on `main`, checked once via the GitHub Actions cache API).
-# - Tags (`v*`) build, check the version, and publish the release binaries with SLSA provenance.
+#   (`lint`/`msrv`/`binaries` when dependencies change or a Rust/pixi cache was evicted;
+#   `e2e` only when an e2e cache key is missing on `main`, checked via the Actions cache API).
+# - Tags (`v*`) run tests, build, check the version, and publish release binaries with SLSA provenance.
 name: ci
 on:
   push:
@@ -127,7 +128,12 @@ jobs:
             deps_changed=false
             while IFS= read -r f; do
               case "$f" in
-                Cargo.toml | Cargo.lock | pixi.toml | pixi.lock) deps_changed=true ;;
+                pixi.toml | pixi.lock) deps_changed=true ;;
+                Cargo.toml | Cargo.lock)
+                  if ! is_version_only "$f"; then
+                    deps_changed=true
+                  fi
+                  ;;
               esac
             done <<<"$files"
 
@@ -217,14 +223,14 @@ jobs:
           if [ "$has_runtime" = true ]; then
             emit true true true true true true
           elif [ "$has_e2e_script" = true ]; then
-            if [ "$has_tests" = true ] || [ "$has_version_bump" = true ]; then
+            if [ "$has_tests" = true ]; then
               emit true true true true true true
             else
               emit true false true false true true
             fi
-          elif [ "$has_tests" = true ] || [ "$has_version_bump" = true ]; then
+          elif [ "$has_tests" = true ]; then
             emit true true true true false false
-          elif [ "$has_shell" = true ]; then
+          elif [ "$has_shell" = true ] || [ "$has_version_bump" = true ]; then
             emit true false false false false false
           else
             emit false false false false false false
