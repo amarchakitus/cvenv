@@ -285,9 +285,11 @@ fn same_stamp(a: &fs::Metadata, b: &Path) -> bool {
     fs::metadata(b).is_ok_and(|m| m.len() == a.len() && m.mtime() == a.mtime())
 }
 
-/// Create `d` (and its parents) and let everyone enter and read it, if it is ours, and the
-/// parents this creates (e.g. a new `shared-install` directory: with a umask of 077 others
-/// couldn't enter it). Parents that exist keep their mode.
+/// Create `d` (and its parents), a directory of the shared copy: everyone may enter and read
+/// it, no one else may write to it (they could replace the binary the shims run), whatever the
+/// umask. Parents this creates (e.g. a new `shared-install` directory) are opened for reading
+/// only: their write bits are the umask's (a lab directory other owners add their copy to).
+/// Parents that exist keep their mode.
 fn open_dir(d: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let created: Vec<PathBuf> = d
@@ -297,18 +299,18 @@ fn open_dir(d: &Path) -> Result<()> {
         .map(Path::to_path_buf)
         .collect();
     fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
-    let open = |p: &Path| -> Result<()> {
+    let set = |p: &Path, f: &dyn Fn(u32) -> u32| -> Result<()> {
         let mode = fs::metadata(p)?.permissions().mode() & 0o7777;
-        if mode & 0o555 != 0o555 {
-            fs::set_permissions(p, fs::Permissions::from_mode(mode | 0o555))?;
+        if f(mode) != mode {
+            fs::set_permissions(p, fs::Permissions::from_mode(f(mode)))?;
         }
         Ok(())
     };
     for p in &created {
-        open(p)?;
+        set(p, &|m| m | 0o555)?;
     }
     if crate::util::owned_by_me(d) == Some(true) {
-        open(d)?;
+        set(d, &|m| (m | 0o555) & !0o022)?;
     }
     Ok(())
 }
@@ -372,10 +374,12 @@ fn sync_shared_install(
                 let name = top.as_os_str().to_string_lossy().to_string();
                 let tmp = unique_tmp(&d, &name);
                 let res = crate::util::copy_tree(&opt.join(top), &tmp).and_then(|_| {
-                    if tree_cmd(&tmp, &[], &["chmod", "a+rX"])? {
+                    // readable for all, writable for no one else (its group-writable source
+                    // under a umask of 0002 included)
+                    if tree_cmd(&tmp, &[], &["chmod", "a+rX,go-w"])? {
                         Ok(())
                     } else {
-                        bail!("chmod -R a+rX {} failed", tmp.display())
+                        bail!("chmod -R a+rX,go-w {} failed", tmp.display())
                     }
                 });
                 if let Err(e) = res {
@@ -568,7 +572,8 @@ mod tests {
         fs::create_dir_all(repo.join("bin")).unwrap();
         fs::create_dir_all(repo.join("etc")).unwrap();
         fs::write(&sq, "sq").unwrap();
-        fs::set_permissions(&sq, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&sq, fs::Permissions::from_mode(0o775)).unwrap();
+        fs::set_permissions(sq.parent().unwrap(), fs::Permissions::from_mode(0o775)).unwrap();
         let exe = repo.join("bin/cvenv");
         fs::write(&exe, "v1").unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
@@ -594,9 +599,14 @@ mod tests {
         unsafe { libc::umask(old_umask) };
         assert!(s.changed);
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        // (the umask is per process: another test may have changed it meanwhile)
+        // a new base directory: others can enter it (its write bits are the umask's, which
+        // is per process: another test may have changed it meanwhile)
         assert_eq!(mode(&lab.join("new")) & 0o555, 0o555, "others can enter it");
-        assert_eq!(mode(&shared) & 0o555, 0o555);
+        // the copy's own directories: readable, and writable for no one else, whatever the
+        // umask
+        assert_eq!(mode(&shared), 0o755);
+        assert_eq!(mode(&shared.join("bin")), 0o755);
+        assert_eq!(mode(&shared.join("opt/squashfuse/usr/bin")), 0o755);
         assert_eq!(s.exe, shared.join("bin/cvenv"));
         assert_eq!(fs::read_to_string(&s.exe).unwrap(), "v1");
         let shared_sq = shared.join("opt/squashfuse/usr/bin/squashfuse_ll");
