@@ -107,6 +107,21 @@ pub const PATH_KEYS: &[&str] = &[
     "pixi-cache",
 ];
 
+/// The `Keys:` section of `cvenv config --help`, from `KEYS`.
+pub fn keys_help() -> String {
+    let w = KEYS.iter().map(|k| k.0.len()).max().unwrap_or(0);
+    let mut s = String::from("Keys:\n");
+    for (k, _, desc) in KEYS {
+        s.push_str(&format!("  {:<w$}  {}\n", k, desc, w = w));
+    }
+    s.push_str(
+        "\nAn environment variable CVENV_<KEY> (e.g. CVENV_STORE) takes precedence over \
+         the config file.\n\nExamples:\n  cvenv config\n  cvenv config get store\n  \
+         cvenv config set slurm-args \"-p general --mem=32G\"\n  cvenv config unset mount-root",
+    );
+    crate::style::help(crate::style::enabled(1), &s)
+}
+
 pub fn key_env(key: &str) -> Option<&'static str> {
     KEYS.iter().find(|k| k.0 == key).map(|k| k.1)
 }

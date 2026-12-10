@@ -4,6 +4,23 @@ use crate::config;
 use crate::util::{expand, info, stdout_is_tty};
 use anyhow::{bail, Result};
 
+#[derive(clap::Subcommand)]
+pub(crate) enum ConfigAction {
+    /// Show every setting, its value and where it comes from (the default)
+    #[command(alias = "show")]
+    List,
+    /// Print the value of a setting
+    Get { key: String },
+    /// Change a setting (saved in the config file)
+    Set {
+        key: String,
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
+    /// Remove a setting from the config file (back to its default)
+    Unset { key: String },
+}
+
 /// What an unset key means.
 fn default_of(key: &str) -> String {
     match key {
@@ -63,13 +80,9 @@ fn validate(key: &str, v: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn cmd_config(
-    action: Option<&str>,
-    key: Option<&str>,
-    value: Option<&str>,
-) -> Result<()> {
-    match action {
-        None | Some("list") | Some("show") => {
+pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
+    let key = match &action {
+        None | Some(ConfigAction::List) => {
             println!("config file : {}", config::config_path().display());
             println!("registry    : {}", config::registry_path().display());
             for (k, _, desc) in config::KEYS {
@@ -81,70 +94,73 @@ pub(crate) fn cmd_config(
                 };
                 println!("{:<14} = {:<50} [{}]  # {}", k, val, src, desc);
             }
-            Ok(())
+            return Ok(());
         }
-        Some(a @ ("get" | "set" | "unset")) => {
-            let key = key.ok_or_else(|| {
-                anyhow::anyhow!(
-                    "usage: cvenv config {} KEY{}",
-                    a,
-                    if a == "set" { " VALUE" } else { "" }
-                )
-            })?;
-            if config::key_env(key).is_none() {
-                bail!(
-                    "unknown key '{}'. Keys: {}",
-                    key,
-                    config::KEYS
-                        .iter()
-                        .map(|k| k.0)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                );
-            }
-            match a {
-                "get" => {
-                    let v = if key == "store" {
-                        Some(config::store_dir().display().to_string())
-                    } else {
-                        config::value(key)
-                    };
-                    match v {
-                        Some(v) => println!("{}", v),
-                        // scripts get an empty line for an unset key, people the default
-                        None if stdout_is_tty() => println!("(not set: {})", default_of(key)),
-                        None => println!(),
-                    }
-                }
-                "set" => {
-                    let v = value
-                        .ok_or_else(|| anyhow::anyhow!("usage: cvenv config set KEY VALUE"))?;
-                    validate(key, v)?;
-                    let v = if config::PATH_KEYS.contains(&key) {
-                        expand(v).display().to_string()
-                    } else {
-                        v.to_string()
-                    };
-                    config::set_value(key, Some(&v))?;
-                    info(&format!("{} = {}", key, v));
-                    if key == "store" {
-                        info(&format!("new envs will be created in {} (existing envs stay put; use `cvenv move`)", v));
-                    }
-                }
-                _ => {
-                    config::set_value(key, None)?;
-                    info(&format!("unset {}", key));
-                }
-            }
-            Ok(())
-        }
-        Some(other) => bail!("unknown config action '{}' (list, get, set, unset)", other),
+        Some(ConfigAction::Get { key })
+        | Some(ConfigAction::Set { key, .. })
+        | Some(ConfigAction::Unset { key }) => key.as_str(),
+    };
+    if config::key_env(key).is_none() {
+        crate::bail_hint!(
+            "`cvenv config --help` lists the keys",
+            "unknown key '{}'",
+            key
+        );
     }
+    match action {
+        Some(ConfigAction::Get { .. }) => {
+            let v = if key == "store" {
+                Some(config::store_dir().display().to_string())
+            } else {
+                config::value(key)
+            };
+            match v {
+                Some(v) => println!("{}", v),
+                // scripts get an empty line for an unset key, people the default
+                None if stdout_is_tty() => println!("(not set: {})", default_of(key)),
+                None => println!(),
+            }
+        }
+        Some(ConfigAction::Set { ref value, .. }) => {
+            validate(key, value)?;
+            let v = if config::PATH_KEYS.contains(&key) {
+                expand(value).display().to_string()
+            } else {
+                value.to_string()
+            };
+            config::set_value(key, Some(&v))?;
+            info(&format!("{} = {}", key, v));
+            if key == "store" {
+                info(&format!(
+                    "new envs will be created in {} (existing envs stay put; use `cvenv move`)",
+                    v
+                ));
+            }
+        }
+        _ => {
+            config::set_value(key, None)?;
+            info(&format!("unset {}", key));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_lists_every_key() {
+        let h = config::keys_help();
+        for (k, env, _) in config::KEYS {
+            assert!(h.contains(&format!("  {} ", k)), "{k}");
+            // the CVENV_<KEY> rule in the help holds for every key
+            assert_eq!(
+                *env,
+                format!("CVENV_{}", k.to_uppercase().replace('-', "_"))
+            );
+        }
+    }
 
     #[test]
     fn config_values_are_checked() {

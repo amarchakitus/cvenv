@@ -282,11 +282,10 @@ enum Cmd {
         yes: bool,
     },
     /// Show or change settings
+    #[command(after_help = config::keys_help(), disable_help_subcommand = true)]
     Config {
-        action: Option<String>,
-        key: Option<String>,
-        #[arg(allow_hyphen_values = true)]
-        value: Option<String>,
+        #[command(subcommand)]
+        action: Option<cmd::config::ConfigAction>,
     },
     /// Print shell integration code (bash, zsh)
     ShellInit { shell: Option<String> },
@@ -469,9 +468,7 @@ fn dispatch(argv: &[String]) -> Result<()> {
         Cmd::Deactivate => cmd_deactivate(),
         Cmd::Move { name, dest } => cmd_move(&name, &dest),
         Cmd::Unregister { name, delete, yes } => cmd_unregister(&name, delete, yes),
-        Cmd::Config { action, key, value } => {
-            cmd_config(action.as_deref(), key.as_deref(), value.as_deref())
-        }
+        Cmd::Config { action } => cmd_config(action),
         Cmd::SelfUpdate {
             check,
             version,
