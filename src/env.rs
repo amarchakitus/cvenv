@@ -2,14 +2,13 @@
 
 use crate::config::{config_dir, registry_path};
 use crate::util::{
-    absolute, info, is_under, lock_file, read_json, realpath, sha256_bytes, sha256_file, warn,
-    write_json,
+    absolute, info, is_under, lock_file, read_json, realpath, sha256_bytes, warn, write_json,
 };
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as J};
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -161,6 +160,17 @@ pub fn update_registry<F: FnOnce(&mut Registry) -> Result<()>>(f: F) -> Result<(
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Fingerprint {
+    pub deps: String,
+    pub lock: Option<String>,
+    /// The same for the env's pixi environment alone, which changes to other environments of
+    /// the manifest leave as they are. Absent in images built before it existed and for a lock
+    /// cvenv can't read: then `deps` and `lock` decide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<EnvFingerprint>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct EnvFingerprint {
     pub deps: String,
     pub lock: Option<String>,
 }
@@ -1048,17 +1058,193 @@ pub fn deps_view(env: &Env) -> Result<J> {
     Ok(view)
 }
 
+/// Default-feature tables that only matter to environments that include the default feature.
+const DEFAULT_FEATURE_DEP_KEYS: &[&str] = &[
+    "dependencies",
+    "pypi-dependencies",
+    "host-dependencies",
+    "build-dependencies",
+    "target",
+];
+
+/// The pixi environments solved together with `name` (its `solve-group`), `name` first.
+fn solve_group(pix: &toml::Table, name: &str) -> Vec<String> {
+    let envs = pix.get("environments").and_then(|e| e.as_table());
+    let group_of = |n: &str| {
+        envs.and_then(|e| e.get(n))
+            .and_then(|v| v.get("solve-group"))
+            .and_then(|g| g.as_str())
+            .map(String::from)
+    };
+    let mut out = vec![name.to_string()];
+    if let (Some(g), Some(envs)) = (group_of(name), envs) {
+        out.extend(
+            envs.keys()
+                .filter(|n| *n != name && group_of(n).as_deref() == Some(g.as_str()))
+                .cloned(),
+        );
+    }
+    out
+}
+
+/// `deps_view` narrowed to pixi environment `env.pixi_env`: without the features and
+/// `[environments]` entries of environments not solved with it, and without the default
+/// feature's dependencies if none of those include it. Everything else stays, since a change
+/// there may matter (pyproject.toml's `[project]` tables, say).
+fn env_deps_view(env: &Env, mut view: J) -> J {
+    let pix_t = env.pixi_table();
+    let group = solve_group(&pix_t, &env.pixi_env);
+    let mut features = BTreeSet::new();
+    let mut with_default = false;
+    for n in &group {
+        let (f, d) = env_features(&pix_t, n);
+        features.extend(f);
+        with_default |= d;
+    }
+    let pix = if env.is_pyproject() {
+        view.get_mut("pixi")
+    } else {
+        Some(&mut view)
+    };
+    if let Some(J::Object(p)) = pix {
+        if let Some(J::Object(fs)) = p.get_mut("feature") {
+            fs.retain(|k, _| features.contains(k));
+        }
+        if let Some(J::Object(es)) = p.get_mut("environments") {
+            es.retain(|k, _| group.contains(k));
+        }
+        if !with_default {
+            for k in DEFAULT_FEATURE_DEP_KEYS {
+                p.remove(*k);
+            }
+        }
+    }
+    view
+}
+
+/// Lock formats whose `environments` entries refer to `packages` records by their first line
+/// (`- conda: URL`, `- pypi: URL`); earlier ones start records with `- kind: conda`.
+const ENV_LOCK_VERSIONS: &[&str] = &["6", "7"];
+
+/// A hash of what `pixi.lock` locks for pixi environment `pixi_env`: the top-level sections
+/// other than `environments` and `packages` (`version`, `platforms`), its
+/// `environments.<pixi_env>` entry, and the `packages` records that entry refers to. None
+/// (the whole lock decides) for a format not in `ENV_LOCK_VERSIONS`, without that entry, or
+/// when a package the entry refers to has no record cvenv can find.
+fn env_lock_hash(lock: &str, pixi_env: &str) -> Option<String> {
+    #[derive(PartialEq)]
+    enum Section {
+        Other,
+        Envs,
+        Packages,
+    }
+    let mut section = Section::Other;
+    let mut header = String::new();
+    let mut entry = String::new();
+    let mut found = false;
+    let mut in_entry = false;
+    let mut child_indent = None;
+    // `packages` records: their first line without `- ` (`conda: URL`) and their text
+    let mut records: Vec<(String, String)> = vec![];
+    for line in lock.lines() {
+        let t = line.trim_start();
+        if t.is_empty() {
+            continue;
+        }
+        let indent = line.len() - t.len();
+        if indent == 0 && !t.starts_with("- ") {
+            section = match t {
+                "environments:" => Section::Envs,
+                "packages:" => Section::Packages,
+                _ => Section::Other,
+            };
+            if section == Section::Other {
+                header.push_str(line);
+                header.push('\n');
+            }
+            continue;
+        }
+        match section {
+            Section::Other => {
+                header.push_str(line);
+                header.push('\n');
+            }
+            Section::Envs => {
+                let ci = *child_indent.get_or_insert(indent);
+                if indent == ci {
+                    let name = t.strip_suffix(':').unwrap_or(t);
+                    in_entry = name.trim_matches(|c| c == '"' || c == '\'') == pixi_env;
+                    found |= in_entry;
+                } else if in_entry {
+                    entry.push_str(line);
+                    entry.push('\n');
+                }
+            }
+            Section::Packages => {
+                if indent == 0 {
+                    records.push((t[2..].to_string(), String::new()));
+                }
+                if let Some((_, text)) = records.last_mut() {
+                    text.push_str(line);
+                    text.push('\n');
+                }
+            }
+        }
+    }
+    let version = header
+        .lines()
+        .find_map(|l| l.strip_prefix("version:"))
+        .map(|v| v.trim().trim_matches(|c| c == '"' || c == '\''));
+    if !found || !version.is_some_and(|v| ENV_LOCK_VERSIONS.contains(&v)) {
+        return None;
+    }
+    // packages, not the channel (`- url: ...`) and index (`- https://...`) lines
+    let refs: BTreeSet<&str> = entry
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("- "))
+        .filter(|r| r.starts_with("conda: ") || r.starts_with("pypi: "))
+        .collect();
+    let mut blob = format!("{header}\0{entry}\0");
+    let mut matched = BTreeSet::new();
+    for (key, text) in &records {
+        if let Some(r) = refs.get(key.as_str()) {
+            matched.insert(*r);
+            blob.push_str(text);
+        }
+    }
+    // a record missed (laid out differently) would let its changes go unnoticed
+    if matched.len() != refs.len() {
+        return None;
+    }
+    Some(sha256_bytes(blob.as_bytes()))
+}
+
 pub fn compute_fingerprint(env: &Env) -> Result<Fingerprint> {
     // serde_json maps are ordered (BTreeMap), so this serialisation is canonical.
-    let blob = serde_json::to_string(&deps_view(env)?)?;
-    let lock = env.lock_path();
+    let view = deps_view(env)?;
+    let blob = serde_json::to_string(&view)?;
+    let env_blob = serde_json::to_string(&env_deps_view(env, view))?;
+    let lock_path = env.lock_path();
+    let lock = if lock_path.is_file() {
+        Some(fs::read(&lock_path).with_context(|| format!("reading {}", lock_path.display()))?)
+    } else {
+        None
+    };
+    // no lock: the env's deps alone; an unreadable one: the whole lock decides
+    let env_lock = match &lock {
+        None => Some(None),
+        Some(b) => std::str::from_utf8(b)
+            .ok()
+            .and_then(|s| env_lock_hash(s, &env.pixi_env))
+            .map(Some),
+    };
     Ok(Fingerprint {
         deps: sha256_bytes(blob.as_bytes()),
-        lock: if lock.is_file() {
-            Some(sha256_file(&lock)?)
-        } else {
-            None
-        },
+        lock: lock.as_deref().map(sha256_bytes),
+        env: env_lock.map(|lock| EnvFingerprint {
+            deps: sha256_bytes(env_blob.as_bytes()),
+            lock,
+        }),
     })
 }
 
@@ -1175,13 +1361,21 @@ pub fn image_staleness(env: &Env) -> Staleness {
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
-    if fp.deps != meta.fingerprint.deps {
+    // what the env's own pixi environment is made of, if the image recorded it
+    let (deps_same, lock_same) = match (&meta.fingerprint.env, &fp.env) {
+        (Some(m), Some(f)) => (m.deps == f.deps, m.lock == f.lock),
+        _ => (
+            fp.deps == meta.fingerprint.deps,
+            fp.lock == meta.fingerprint.lock,
+        ),
+    };
+    if !deps_same {
         s.changed = true;
         s.reasons.push(format!(
             "dependencies in {} changed since the image was built",
             manifest_name
         ));
-    } else if fp.lock != meta.fingerprint.lock {
+    } else if !lock_same {
         s.changed = true;
         s.reasons
             .push("pixi.lock changed since the image was built".into());
@@ -1699,6 +1893,7 @@ mod tests {
                 fingerprint: Fingerprint {
                     deps,
                     lock: meta.fingerprint.lock.clone(),
+                    env: meta.fingerprint.env.clone(),
                 },
                 stat: stat_sig(&env),
                 move_ok: None,
@@ -2005,6 +2200,174 @@ mod tests {
         let fp_lock = compute_fingerprint(&Env::new("p", &rec(&d))).unwrap();
         assert_eq!(fp_lock.deps, fp1.deps);
         assert!(fp_lock.lock.is_some());
+    }
+
+    const TWO_ENV_LOCK: &str = "version: 6
+environments:
+  default:
+    channels:
+    - url: https://conda.anaconda.org/conda-forge/
+    packages:
+      linux-64:
+      - conda: https://x/python-3.12.conda
+      - conda: https://x/six-1.0.conda
+  old:
+    channels:
+    - url: https://conda.anaconda.org/conda-forge/
+    packages:
+      linux-64:
+      - conda: https://x/python-3.11.conda
+packages:
+- conda: https://x/python-3.11.conda
+  sha256: aaa
+- conda: https://x/python-3.12.conda
+  sha256: bbb
+- conda: https://x/six-1.0.conda
+  sha256: ccc
+";
+
+    #[test]
+    fn env_lock_hash_covers_only_its_environment() {
+        let h = |lock: &str, e: &str| env_lock_hash(lock, e);
+        let old = h(TWO_ENV_LOCK, "old").unwrap();
+        assert_ne!(Some(&old), h(TWO_ENV_LOCK, "default").as_ref());
+        assert_eq!(h(TWO_ENV_LOCK, "nope"), None);
+        // formats it can't read: the whole lock decides
+        assert_eq!(
+            h(&TWO_ENV_LOCK.replace("version: 6", "version: 5"), "old"),
+            None
+        );
+        assert_eq!(
+            h(&TWO_ENV_LOCK.replace("version: 6", "version: 8"), "old"),
+            None
+        );
+        assert_eq!(h(&TWO_ENV_LOCK.replace("version: 6\n", ""), "old"), None);
+        let v5 = "version: 5
+environments:
+  old:
+    channels:
+    - url: https://conda.anaconda.org/conda-forge/
+    packages:
+      linux-64:
+      - conda: https://x/python-3.11.conda
+packages:
+- kind: conda
+  name: python
+  url: https://x/python-3.11.conda
+  sha256: aaa
+";
+        assert_eq!(h(v5, "old"), None);
+        assert_eq!(h(&v5.replace("version: 5", "version: 6"), "old"), None);
+        // records laid out differently (indented), or one missing
+        let indented = TWO_ENV_LOCK
+            .replace("\n- conda:", "\n  - conda:")
+            .replace("\n  sha256", "\n    sha256");
+        assert_ne!(indented, TWO_ENV_LOCK);
+        assert_eq!(h(&indented, "old"), None);
+        let missing =
+            TWO_ENV_LOCK.replace("- conda: https://x/python-3.11.conda\n  sha256: aaa\n", "");
+        assert_ne!(missing, TWO_ENV_LOCK);
+        assert_eq!(h(&missing, "old"), None);
+        assert!(h(&missing, "default").is_some());
+        // another environment's packages and records
+        let other = TWO_ENV_LOCK
+            .replace("six-1.0.conda", "six-1.1.conda")
+            .replace("sha256: ccc", "sha256: ddd");
+        assert_eq!(h(&other, "old").unwrap(), old);
+        assert_ne!(h(&other, "default"), h(TWO_ENV_LOCK, "default"));
+        // its own record, its channels, the lock format
+        for changed in [
+            TWO_ENV_LOCK.replace("sha256: aaa", "sha256: eee"),
+            TWO_ENV_LOCK.replacen(
+                "    - url: https://conda.anaconda.org/conda-forge/\n    packages:\n      linux-64:\n      - conda: https://x/python-3.11",
+                "    - url: https://example.org/\n    packages:\n      linux-64:\n      - conda: https://x/python-3.11",
+                1,
+            ),
+            TWO_ENV_LOCK.replace("version: 6", "version: 7"),
+        ] {
+            assert_ne!(changed, TWO_ENV_LOCK);
+            assert_ne!(h(&changed, "old").unwrap(), old);
+        }
+    }
+
+    #[test]
+    fn image_staleness_is_per_pixi_environment() {
+        let d = TempDir::new("envstale");
+        fs::create_dir_all(d.join(ART_DIR)).unwrap();
+        let manifest = |default_deps: &str, old_deps: &str, group: &str| {
+            format!(
+                "[workspace]\nname = \"t\"\nchannels = [\"conda-forge\"]\nplatforms = [\"linux-64\"]\n\
+                 [dependencies]\npython = \"3.12.*\"\n{default_deps}\
+                 [feature.old.dependencies]\npython = \"3.11.*\"\n{old_deps}\
+                 [environments]\nold = {{ features = [\"old\"], no-default-feature = true{group} }}\n"
+            )
+        };
+        let base = manifest("", "", "");
+        let built = |pixi_env: &str| {
+            let mut r = rec(&d);
+            r.pixi_env = pixi_env.into();
+            let env = Env::new("t", &r);
+            fs::write(env.art().join(IMAGE_NAME), "").unwrap();
+            let meta = Meta {
+                pixi_env: pixi_env.into(),
+                manifest: env.manifest.clone(),
+                built_at: "2026-12-10T00:00:00+0000".into(),
+                fingerprint: compute_fingerprint(&env).unwrap(),
+                ..Default::default()
+            };
+            (env, meta)
+        };
+        let changed = |pixi_env: &str, meta: &Meta, toml: &str, lock: &str| {
+            let mut r = rec(&d);
+            r.pixi_env = pixi_env.into();
+            let env = Env::new("t", &r);
+            fs::write(&env.manifest, toml).unwrap();
+            fs::write(env.lock_path(), lock).unwrap();
+            let _ = fs::remove_file(env.art().join(STAT_CACHE));
+            write_json(&env.meta_path(), meta).unwrap();
+            image_staleness(&env).changed
+        };
+        fs::write(d.join("pixi.toml"), &base).unwrap();
+        fs::write(d.join("pixi.lock"), TWO_ENV_LOCK).unwrap();
+        let (_, old_meta) = built("old");
+        let (_, default_meta) = built("default");
+        assert!(old_meta.fingerprint.env.is_some());
+
+        // a dependency of the default feature, locked: only `default` is stale
+        let more = manifest("six = \"*\"\n", "", "");
+        let more_lock = TWO_ENV_LOCK
+            .replace("six-1.0.conda", "six-1.1.conda")
+            .replace("sha256: ccc", "sha256: ddd");
+        assert!(changed("default", &default_meta, &more, &more_lock));
+        assert!(!changed("old", &old_meta, &more, &more_lock));
+        // ... before the lock is updated too
+        assert!(!changed("old", &old_meta, &more, TWO_ENV_LOCK));
+        // an image from before per-environment fingerprints: any change counts
+        let mut legacy = old_meta.clone();
+        legacy.fingerprint.env = None;
+        assert!(changed("old", &legacy, &more, &more_lock));
+        // its own feature
+        let own = manifest("", "toolz = \"*\"\n", "");
+        assert!(changed("old", &old_meta, &own, TWO_ENV_LOCK));
+        assert!(!changed("default", &default_meta, &own, TWO_ENV_LOCK));
+
+        // solved together with `default`: its dependencies count
+        let grouped = |deps: &str| {
+            let m = manifest(deps, "", ", solve-group = \"g\"");
+            m.replace(
+                "[environments]\n",
+                "[environments]\ndefault = { solve-group = \"g\" }\n",
+            )
+        };
+        fs::write(d.join("pixi.toml"), grouped("")).unwrap();
+        fs::write(d.join("pixi.lock"), TWO_ENV_LOCK).unwrap();
+        let (_, old_meta) = built("old");
+        assert!(changed(
+            "old",
+            &old_meta,
+            &grouped("six = \"*\"\n"),
+            TWO_ENV_LOCK
+        ));
     }
 
     #[test]

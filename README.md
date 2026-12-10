@@ -150,8 +150,9 @@ cvenv share myenv --private           # undo
   shared env on the same node at the same time. See [backends](docs/backends.md) for details.
 - pixi tasks work as with `pixi run`, including dependencies on tasks of other pixi
   environments: an image holds one pixi environment, so `cvenv rebuild` also builds one for
-  each other environment the tasks use (in `<env>/.cvenv/companions/`). Moving an env with
-  tasks rebuilds it, because pixi finds installed envs by the manifest's path.
+  each other environment the tasks use (in `<env>/.cvenv/companions/`). Dependency changes
+  in other environments of the manifest don't make it stale. Moving an env with tasks
+  rebuilds it, because pixi finds installed envs by the manifest's path.
 - Settings, per-env options and environment variables are documented in
   [configuration](docs/configuration.md).
 

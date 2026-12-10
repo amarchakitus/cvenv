@@ -312,8 +312,13 @@ cv_out run --env My-Project answer
 assert_eq "$OUT" 42 "pixi task on a stale env"
 # A never-shared env rebuilt under umask 0002 gains no permissions and records no share
 before_mode="$(mode_of "$STORE_ENV")"
+companion_meta="$STORE_ENV/.cvenv/companions/old/.cvenv/image.json"
+cp "$companion_meta" "$T/old-image.json"
 (umask 002 && cv rebuild)
 assert_status My-Project ok pixi
+# toolz is in the default feature only: the `old` companion's image stays as it was
+cmp -s "$companion_meta" "$T/old-image.json" ||
+    fail "rebuild rebuilt the 'old' companion although only the default feature changed"
 assert_eq "$(mode_of "$STORE_ENV")" "$before_mode" "mode of a never-shared env after rebuild"
 if grep -q '"share"' "$STORE_ENV/.cvenv/env.json"; then
     fail "rebuild recorded sharing for a never-shared env"
