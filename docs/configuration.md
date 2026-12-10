@@ -85,7 +85,8 @@ enter, set `shared-install` to a directory they can read (`cvenv config set shar
 /project/lab/cvenv`): `cvenv share` then keeps a copy of cvenv in `DIR/<user>/` (and of the
 squashfuse that installation.sh installed), readable by everyone, points the shared envs' shims
 and activate script at it, and `cvenv self-update` updates it. Several people can use the same
-directory. The mount point can't move after a build (packages record its
+directory. If cvenv can't update the copy (permissions, quota), it warns, and the shims keep the
+copy they have; with no copy yet, they run your own cvenv. The mount point can't move after a build (packages record its
 path): with `mount-root` in such a home, set it to a directory others can enter and rebuild.
 `cvenv share` warns about anything they can't reach.
 
