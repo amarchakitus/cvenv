@@ -263,12 +263,11 @@ pub fn update_shared_install(
                     dir.display(),
                     err
                 ),
-                if keep {
-                    "shared envs' shims keep running the copy there (maybe an older cvenv)"
-                } else {
-                    "check `cvenv config get shared-install`; until then shared envs' shims run \
-                     your own cvenv"
-                },
+                &format!(
+                    "check that you can write to {} (permissions, quota), or use another \
+                     directory: `cvenv config set shared-install DIR`",
+                    crate::util::qp(&dir)
+                ),
             );
             keep.then_some(SharedInstall {
                 exe: bin,
@@ -286,15 +285,30 @@ fn same_stamp(a: &fs::Metadata, b: &Path) -> bool {
     fs::metadata(b).is_ok_and(|m| m.len() == a.len() && m.mtime() == a.mtime())
 }
 
-/// Create `d` (and its parents) and let everyone enter and read it, if it is ours.
+/// Create `d` (and its parents) and let everyone enter and read it, if it is ours, and the
+/// parents this creates (e.g. a new `shared-install` directory: with a umask of 077 others
+/// couldn't enter it). Parents that exist keep their mode.
 fn open_dir(d: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
+    let created: Vec<PathBuf> = d
+        .ancestors()
+        .skip(1)
+        .take_while(|p| !p.as_os_str().is_empty() && !p.exists())
+        .map(Path::to_path_buf)
+        .collect();
     fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
-    if crate::util::owned_by_me(d) == Some(true) {
-        let mode = fs::metadata(d)?.permissions().mode() & 0o7777;
+    let open = |p: &Path| -> Result<()> {
+        let mode = fs::metadata(p)?.permissions().mode() & 0o7777;
         if mode & 0o555 != 0o555 {
-            fs::set_permissions(d, fs::Permissions::from_mode(mode | 0o555))?;
+            fs::set_permissions(p, fs::Permissions::from_mode(mode | 0o555))?;
         }
+        Ok(())
+    };
+    for p in &created {
+        open(p)?;
+    }
+    if crate::util::owned_by_me(d) == Some(true) {
+        open(d)?;
     }
     Ok(())
 }
@@ -572,15 +586,20 @@ mod tests {
         fs::create_dir_all(&lab).unwrap();
         fs::write(lab.join("notes"), "private").unwrap();
         fs::set_permissions(lab.join("notes"), fs::Permissions::from_mode(0o600)).unwrap();
-        let shared = lab.join("me");
+        // a new shared-install directory, made with a private umask: opened all the same
+        let shared = lab.join("new/me");
+        let old_umask = unsafe { libc::umask(0o077) };
         let sync = |exe: &Path| sync_shared_install(&shared, exe, Some(&repo), Some(sq.clone()));
         let s = sync(&exe).unwrap();
+        unsafe { libc::umask(old_umask) };
         assert!(s.changed);
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&lab.join("new")), 0o755);
+        assert_eq!(mode(&shared), 0o755);
         assert_eq!(s.exe, shared.join("bin/cvenv"));
         assert_eq!(fs::read_to_string(&s.exe).unwrap(), "v1");
         let shared_sq = shared.join("opt/squashfuse/usr/bin/squashfuse_ll");
         assert_eq!(s.squashfuse.as_deref(), Some(shared_sq.as_path()));
-        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&s.exe), 0o755, "others can run the copy");
         assert_eq!(mode(&shared_sq), 0o755);
         assert_eq!(mode(&shared.join("etc/install.conf")), 0o644);
