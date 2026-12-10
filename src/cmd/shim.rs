@@ -10,7 +10,7 @@ pub(crate) fn is_pip(prog: &str) -> bool {
         || prog == "pip3"
         || prog
             .strip_prefix("pip3.")
-            .map(|v| v.chars().all(|c| c.is_ascii_digit()))
+            .map(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit()))
             .unwrap_or(false)
 }
 
@@ -174,7 +174,7 @@ mod tests {
     #[test]
     fn pip_detection() {
         assert!(is_pip("pip") && is_pip("pip3") && is_pip("pip3.12"));
-        assert!(!is_pip("pipx") && !is_pip("pip3.x"));
+        assert!(!is_pip("pipx") && !is_pip("pip3.x") && !is_pip("pip3."));
     }
 
     #[test]
@@ -186,5 +186,11 @@ mod tests {
         assert_eq!(pip_install_packages(&a), (vec!["rich"], false));
         let a = v("-r req.txt --target /t six");
         assert_eq!(pip_install_packages(&a), (vec!["six"], true));
+        let a = v("--requirement=req.txt -U --no-deps");
+        assert_eq!(pip_install_packages(&a), (Vec::<&str>::new(), true));
+        let a = v("-rreq.txt -e .");
+        assert_eq!(pip_install_packages(&a), (Vec::<&str>::new(), true));
+        let a = v("--editable . :ignored pytest");
+        assert_eq!(pip_install_packages(&a), (vec!["pytest"], false));
     }
 }
