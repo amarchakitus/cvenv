@@ -1483,10 +1483,20 @@ pub fn lock_has_path_deps(lock: &Path, pixi_env: &str, platform: &str) -> Option
             .or_else(|| item.strip_prefix("- conda:"))
             .is_some_and(|v| !v.contains("://"))
     };
+    Some(match lock_env_items(&s, pixi_env, platform) {
+        Some(items) => items.into_iter().any(is_path_dep),
+        None => s.lines().any(|l| is_path_dep(l.trim_start())),
+    })
+}
+
+/// The items (`- conda: URL`, `- pypi: URL`) under `environments.<pixi_env>.packages.<platform>`
+/// in the text of a `pixi.lock`, or None for a lock without `environments`.
+fn lock_env_items<'a>(s: &'a str, pixi_env: &str, platform: &str) -> Option<Vec<&'a str>> {
     if !s.lines().any(|l| l == "environments:") {
-        return Some(s.lines().any(|l| is_path_dep(l.trim_start())));
+        return None;
     }
     let want = ["environments", pixi_env, "packages", platform];
+    let mut out = vec![];
     // the mapping keys leading to the current line, with their indentation
     let mut keys: Vec<(usize, &str)> = vec![];
     for line in s.lines() {
@@ -1498,9 +1508,8 @@ pub fn lock_has_path_deps(lock: &Path, pixi_env: &str, platform: &str) -> Option
         if t.starts_with("- ") {
             // a sequence under a key may be indented like the key itself
             keys.retain(|(i, _)| *i <= indent);
-            let path: Vec<&str> = keys.iter().map(|(_, k)| *k).collect();
-            if path == want && is_path_dep(t) {
-                return Some(true);
+            if keys.iter().map(|(_, k)| *k).eq(want) {
+                out.push(t);
             }
         } else if let Some(k) = t.strip_suffix(':') {
             keys.retain(|(i, _)| *i < indent);
@@ -1509,7 +1518,7 @@ pub fn lock_has_path_deps(lock: &Path, pixi_env: &str, platform: &str) -> Option
             keys.retain(|(i, _)| *i < indent);
         }
     }
-    Some(false)
+    Some(out)
 }
 
 pub fn warn_if_stale(env: &Env) {
