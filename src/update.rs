@@ -503,11 +503,16 @@ pub fn self_update(
         (msg, false) => info(&msg),
         (msg, true) => warn(&msg),
     }
+    // for the `shared-install` copy: once replaced, the running binary can't be resolved
+    let repo = config::repo_dir();
+    let squashfuse = config::value("squashfuse").map(|v| crate::util::expand(&v));
     let new_version = install_release(&base, &tag, triple, &exe, verify_attestation)?;
     info(&format!("installed {} at {}", new_version, exe.display()));
     // shared envs' shims run the copy: keep it at the same version
-    if let Some(s) = crate::share::shared_install() {
-        info(&format!("updated the shared copy {}", s.exe.display()));
+    if let Some(s) = crate::share::update_shared_install(&exe, repo.as_deref(), squashfuse) {
+        if s.changed {
+            info(&format!("updated the shared copy {}", s.exe.display()));
+        }
     }
     info("pixi, squashfuse and your settings are unchanged (installation.sh updates them)");
     Ok(())

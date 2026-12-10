@@ -82,9 +82,10 @@ For others to run a shared env, they must be able to reach three things: the env
 cvenv binary its shims run (yours) and, on squashfuse, its mount point under your `mount-root`
 (and the squashfuse cvenv mounts with). If your cvenv sits in a home directory others can't
 enter, set `shared-install` to a directory they can read (`cvenv config set shared-install
-/project/lab/cvenv`): `cvenv share` then keeps a copy of cvenv there (and of the squashfuse that
-installation.sh installed), points the shared envs' shims and activate script at it, and
-`cvenv self-update` updates it. The mount point can't move after a build (packages record its
+/project/lab/cvenv`): `cvenv share` then keeps a copy of cvenv in `DIR/<user>/` (and of the
+squashfuse that installation.sh installed), readable by everyone, points the shared envs' shims
+and activate script at it, and `cvenv self-update` updates it. Several people can use the same
+directory. The mount point can't move after a build (packages record its
 path): with `mount-root` in such a home, set it to a directory others can enter and rebuild.
 `cvenv share` warns about anything they can't reach.
 

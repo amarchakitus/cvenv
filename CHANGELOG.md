@@ -13,9 +13,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   command and shim call of an env, so job scripts no longer need `unset LD_LIBRARY_PATH`. No
   rebuild needed.
 - `shared-install` setting: `cvenv share` keeps a copy of cvenv (and of installation.sh's
-  squashfuse) in a directory others can read and points shared envs' shims at it, so colleagues
-  can run envs shared from a private home; `cvenv self-update` keeps it current. `cvenv share`
-  also warns when they can't run squashfuse or reach the mount root.
+  squashfuse) in `DIR/<user>/`, a directory others can read, and points shared envs' shims at
+  it, so colleagues can run envs shared from a private home; `cvenv self-update` keeps it
+  current. `cvenv share` also warns when they can't run squashfuse or reach the mount root.
 
 ### Changed
 
