@@ -317,7 +317,8 @@ cv run --env My-Project python -c "import toolz"
 git -C "$PROJ" add -A
 git -C "$PROJ" commit -q -m "project env"
 cv_out list --env My-Project
-PKGS1="$OUT"
+PKGS1="$(printf '%s\n' "$OUT" | sed -n '/^Name[[:space:]]/,$p')"
+[ -n "$PKGS1" ] || fail "empty package list for original env"
 mkdir -p "$T/work2"
 git clone -q "$PROJ" "$T/work2/My Project"
 (
@@ -330,7 +331,8 @@ git clone -q "$PROJ" "$T/work2/My Project"
         fail "rebuild in clone changed pixi.lock/pixi.toml:"$'\n'"$(git diff HEAD | head -50)"
     cmp -s pixi.lock "$PROJ/pixi.lock" || fail "clone pixi.lock differs from original"
     cv_out list --env My-Project
-    assert_eq "$OUT" "$PKGS1" "packages between original and clone"
+    PKGS2="$(printf '%s\n' "$OUT" | sed -n '/^Name[[:space:]]/,$p')"
+    assert_eq "$PKGS2" "$PKGS1" "packages between original and clone"
     st="$(git status --porcelain --untracked-files=all)"
     [ -z "$st" ] || fail "clone work tree dirty after init + rebuild:"$'\n'"$st"
 )
