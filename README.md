@@ -137,7 +137,7 @@ re-squash with `cvenv rebuild --env oldenv` first.
 **Share an env with your group**
 
 ```bash
-cvenv share myenv                     # as the owner (re-applied after rebuilds)
+cvenv share myenv                     # as the owner: read-only for them, re-applied after rebuilds
 cvenv register /project/me/envs/myenv # as a group member, once
 cvenv share myenv --private           # undo
 ```

@@ -320,7 +320,13 @@ pub(crate) fn cmd_register(path: &str, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn cmd_share(sel: &str, world: bool, group: Option<&str>, private: bool) -> Result<()> {
+pub(crate) fn cmd_share(
+    sel: &str,
+    world: bool,
+    group: Option<&str>,
+    writable: bool,
+    private: bool,
+) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let e = resolve_env(Some(sel), false, false)?;
     if e.unregistered || !e.is_owner() {
@@ -337,6 +343,7 @@ pub(crate) fn cmd_share(sel: &str, world: bool, group: Option<&str>, private: bo
     let spec = env::ShareSpec {
         group: group.map(String::from),
         world,
+        read_only: !writable,
     };
     share::apply(&e, &spec, true)?;
     // re-applied after every rebuild (new image, mount point, shims) until --private

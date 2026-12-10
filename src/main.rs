@@ -209,8 +209,12 @@ enum Cmd {
         /// Change the group of the env's files first (chgrp -R)
         #[arg(long)]
         group: Option<String>,
+        /// Leave write permissions as they are (by default the group, and with --world
+        /// everyone else, can read and run the env but not change it)
+        #[arg(long)]
+        writable: bool,
         /// Undo sharing: make the env private again and stop re-applying it after rebuilds
-        #[arg(long, conflicts_with_all = ["world", "group"])]
+        #[arg(long, conflicts_with_all = ["world", "group", "writable"])]
         private: bool,
     },
     /// List registered envs
@@ -428,8 +432,9 @@ fn dispatch(argv: &[String]) -> Result<()> {
             env,
             world,
             group,
+            writable,
             private,
-        } => cmd_share(&env, world, group.as_deref(), private),
+        } => cmd_share(&env, world, group.as_deref(), writable, private),
         Cmd::Envs { json } => cmd_envs(json),
         Cmd::Info { env, json } => cmd_info(env.as_deref(), json),
         Cmd::Rebuild {
