@@ -23,6 +23,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   warns only when it has them.
 - `cvenv config --help` didn't list the actions (`list`, `get`, `set`, `unset`) or the keys;
   it now shows both, with examples.
+- Changing `store` silently moved the squashfuse mount root (`<store>/.cvenv-mnt` unless
+  `mount-root` is set); `cvenv config set store` now says so.
 
 ## [0.8.1] - 2026-12-09
 

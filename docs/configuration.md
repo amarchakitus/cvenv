@@ -22,7 +22,7 @@ holds `registry.json` (your envs) and `runtimes.json`, where cvenv remembers whe
 | `repo` | GitHub repo that `cvenv self-update` installs releases from (default `amarchakitus/cvenv`) |
 | `mount-timeout` | Seconds before an unused squashfuse mount is unmounted (default 600) |
 | `mount-mode` | squashfuse mounts: `auto` (systemd user unit when available), `systemd` or `direct` |
-| `mount-root` | Where squashfuse images are mounted (default `<store>/.cvenv-mnt`) |
+| `mount-root` | Where squashfuse images are mounted (default `<store>/.cvenv-mnt`, so it follows `store`; envs already built keep their mount points). Users you share envs with must be able to enter it |
 | `mount-retention` | Days an old build's mount point is kept before removal (default 14) |
 
 Every key can also be set for a single command with an environment variable:
