@@ -123,6 +123,31 @@ pub fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// `p` for people: under the caller's home directory (as `$HOME` or resolved) it starts with
+/// `~`; anyone else's home stays spelled out. Not for scripts or `--json`, which need the path.
+pub fn tilde(p: &Path) -> String {
+    let home = home();
+    let resolved = std::fs::canonicalize(&home).ok();
+    tilde_with(p, std::iter::once(home).chain(resolved))
+}
+
+fn tilde_with(p: &Path, homes: impl IntoIterator<Item = PathBuf>) -> String {
+    for h in homes {
+        // an unset or `/` home would make every path `~/...`
+        if !h.is_absolute() || h.parent().is_none() {
+            continue;
+        }
+        if let Ok(rest) = p.strip_prefix(&h) {
+            return if rest.as_os_str().is_empty() {
+                "~".into()
+            } else {
+                format!("~/{}", rest.display())
+            };
+        }
+    }
+    p.display().to_string()
+}
+
 /// Lexically normalise a path (no symlink resolution).
 pub fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -899,6 +924,22 @@ mod tests {
         assert_eq!(human_size(1024 * 1024), "1.0M");
         assert_eq!(human_size(2 * 1024 * 1024 * 1024), "2.0G");
         assert_eq!(human_size(3 * 1024u64.pow(4)), "3.0T");
+    }
+
+    #[test]
+    fn tilde_shortens_only_the_callers_home() {
+        let t = |p: &str, homes: &[&str]| tilde_with(Path::new(p), homes.iter().map(PathBuf::from));
+        assert_eq!(t("/home/me/.config/x", &["/home/me"]), "~/.config/x");
+        assert_eq!(t("/home/me", &["/home/me/"]), "~");
+        // another user's home, or a name that only starts the same
+        assert_eq!(t("/home/other/x", &["/home/me"]), "/home/other/x");
+        assert_eq!(t("/home/me2/x", &["/home/me"]), "/home/me2/x");
+        // the resolved home (`$HOME` a symlink)
+        assert_eq!(t("/gpfs/me/x", &["/home/me", "/gpfs/me"]), "~/x");
+        // no usable home
+        assert_eq!(t("/x/y", &["/"]), "/x/y");
+        assert_eq!(t("/x/y", &[""]), "/x/y");
+        assert_eq!(t("(none)", &["/home/me"]), "(none)");
     }
 
     #[test]

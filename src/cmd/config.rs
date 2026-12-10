@@ -3,9 +3,9 @@
 use crate::config;
 use crate::runtime::{apptainer_conf, locate_apptainer};
 use crate::squash::locate_squashfuse;
-use crate::util::{expand, info, is_executable, stdout_is_tty};
+use crate::util::{expand, info, is_executable, stdout_is_tty, tilde};
 use anyhow::{bail, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(clap::Subcommand)]
 pub(crate) enum ConfigAction {
@@ -57,6 +57,15 @@ fn default_of(key: &str) -> (String, bool) {
         "mount-root" => fixed(crate::squash::mount_root().display().to_string()),
         "repo" => fixed(crate::update::DEFAULT_REPO.into()),
         _ => fixed("(none)".into()),
+    }
+}
+
+/// A value as the listing shows it: paths with your home as `~`.
+fn show(key: &str, v: &str) -> String {
+    if config::PATH_KEYS.contains(&key) {
+        tilde(Path::new(v))
+    } else {
+        v.to_string()
     }
 }
 
@@ -174,13 +183,13 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
                                 && v.trim().eq_ignore_ascii_case("auto");
                             let v = if auto { default_of(k).0 } else { v };
                             match broken(k, &v) {
-                                Some(why) => (format!("{} ({})", v, why), src),
-                                None => (v, src),
+                                Some(why) => (format!("{} ({})", show(k, &v), why), src),
+                                None => (show(k, &v), src),
                             }
                         }
                         None => match default_of(k) {
-                            (v, true) => (v, "detected".into()),
-                            (v, false) => (v, "default".into()),
+                            (v, true) => (show(k, &v), "detected".into()),
+                            (v, false) => (show(k, &v), "default".into()),
                         },
                     };
                     (*k, src, val)
@@ -190,8 +199,8 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
                 "{}",
                 listing(
                     crate::style::enabled(1),
-                    &config::config_path().display().to_string(),
-                    &config::registry_path().display().to_string(),
+                    &tilde(&config::config_path()),
+                    &tilde(&config::registry_path()),
                     &rows
                 )
             );
