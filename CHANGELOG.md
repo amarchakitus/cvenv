@@ -9,6 +9,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `cvenv cache dir|size|prune|clean` shows, prunes or empties the package cache of builds; like
+  uv's cache, `prune` and `clean` wait for builds using it to finish (`--force` doesn't).
+- After `cvenv rebuild`, the default package cache drops packages no build has used for
+  `cache-retention` days (default 30).
 - `cvenv rebuild --companions` also rebuilds the images of the other pixi environments the env's
   tasks use, even if they are up to date.
 - A build warns when the scratch directory (`build-tmpdir`) has less than 5 GB free, and a build

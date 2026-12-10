@@ -54,6 +54,7 @@ fn default_of(key: &str) -> (String, bool) {
         "base-image" => fixed(crate::build::default_base_image()),
         "mount-timeout" => fixed(crate::squash::DEFAULT_MOUNT_TIMEOUT.to_string()),
         "mount-retention" => fixed(crate::squash::DEFAULT_MOUNT_RETENTION_DAYS.to_string()),
+        "cache-retention" => fixed(crate::cache::DEFAULT_RETENTION_DAYS.to_string()),
         "mount-root" => fixed(crate::squash::mount_root().display().to_string()),
         "repo" => fixed(crate::update::DEFAULT_REPO.into()),
         _ => fixed("(none)".into()),
@@ -94,12 +95,13 @@ fn broken(key: &str, v: &str) -> Option<&'static str> {
 /// empty path becomes the current directory).
 fn validate(key: &str, v: &str) -> Result<()> {
     let t = v.trim().to_lowercase();
-    const CHOICE_KEYS: [&str; 5] = [
+    const CHOICE_KEYS: [&str; 6] = [
         "backend",
         "rebuild-mode",
         "mount-mode",
         "mount-timeout",
         "mount-retention",
+        "cache-retention",
     ];
     if t.is_empty() && (config::PATH_KEYS.contains(&key) || CHOICE_KEYS.contains(&key)) {
         crate::bail_hint!(
@@ -114,7 +116,7 @@ fn validate(key: &str, v: &str) -> Result<()> {
         "mount-mode" => matches!(t.as_str(), "auto" | "systemd" | "direct"),
         "mount-timeout" => t.parse::<u64>().is_ok(),
         // days, as seconds
-        "mount-retention" => t
+        "mount-retention" | "cache-retention" => t
             .parse::<u64>()
             .is_ok_and(|d| d.checked_mul(86400).is_some()),
         _ => true,
@@ -367,6 +369,9 @@ mod tests {
         assert!(validate("mount-retention", "14").is_ok());
         assert!(validate("mount-retention", "-1").is_err());
         assert!(validate("mount-retention", &u64::MAX.to_string()).is_err());
+        assert!(validate("cache-retention", "0").is_ok());
+        assert!(validate("cache-retention", "30").is_ok());
+        assert!(validate("cache-retention", "a month").is_err());
         for k in [
             "store",
             "mount-root",

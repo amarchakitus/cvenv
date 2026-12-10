@@ -81,6 +81,7 @@ to change), and keeps its images in `<store>/NAME`, away from the project.
 | `cvenv share NAME`, `cvenv register PATH` | Shares an env with your group (`--private` undoes it), or adds a shared one |
 | `cvenv unregister NAME [--delete]` | Forgets an env, optionally deleting its files |
 | `cvenv config [get\|set\|unset KEY [VALUE]]` | Shows or changes settings |
+| `cvenv cache dir\|size\|prune\|clean` | Shows, prunes or empties the package cache of builds |
 | `cvenv self-update` | Updates cvenv to the latest release (`--check`, `--version VER`, `--verify-attestation`) |
 
 Commands act on the env given by `--env NAME` (or `--env /path/to/env`), otherwise on the env

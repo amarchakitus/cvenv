@@ -55,6 +55,11 @@ pub const KEYS: &[(&str, &str, &str)] = &[
         "days before an old build's mount directory is removed (default 14)",
     ),
     (
+        "cache-retention",
+        "CVENV_CACHE_RETENTION",
+        "days before packages no build used leave the package cache (default 30, 0: never)",
+    ),
+    (
         "pixi",
         "CVENV_PIXI",
         "pixi executable (also copied into images)",

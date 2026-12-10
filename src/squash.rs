@@ -1249,6 +1249,12 @@ pub fn build(
             .unwrap_or_else(|| tmp_root.join("pixi-cache"))
     };
     fs::create_dir_all(&cache)?;
+    // nothing is pruned from the cache while this build uses it
+    let _cache_lock = if fresh_cache {
+        None
+    } else {
+        Some(crate::cache::hold(&cache)?)
+    };
 
     let id = format!(
         "{}-{}",

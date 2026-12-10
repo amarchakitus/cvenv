@@ -15,7 +15,8 @@ holds `registry.json` (your envs) and `runtimes.json`, where cvenv remembers whe
 | `rebuild-mode` | Where `cvenv rebuild` builds by default: `local` or `slurm` |
 | `slurm-args` | sbatch arguments for Slurm builds, e.g. `-A myacct -p mypart` (shell words: `--comment="my build"` works) |
 | `build-tmpdir` | Node-local scratch directory for builds (default `/tmp`) |
-| `pixi-cache` | Persistent package cache for builds |
+| `pixi-cache` | Persistent package cache for builds, which you manage (default: one in `build-tmpdir`, see [Package cache](#package-cache)) |
+| `cache-retention` | Days before packages no build has used leave the default package cache (default 30; 0: never) |
 | `base-image` | Default base image for Apptainer builds (default: a pinned `ghcr.io/prefix-dev/pixi` image, updated with cvenv releases) |
 | `build-apptainer-args` | Extra `apptainer build` arguments, as shell words (e.g. `--fakeroot` where unprivileged user namespaces are disabled) |
 | `apptainer`, `squashfuse`, `pixi` | Tool paths (set by the installer) |
@@ -29,6 +30,32 @@ holds `registry.json` (your envs) and `runtimes.json`, where cvenv remembers whe
 
 Every key can also be set for a single command with an environment variable:
 `CVENV_` followed by the key in upper case with `-` replaced by `_` (for example `CVENV_STORE`).
+
+## Package cache
+
+Builds keep the conda packages, repodata and PyPI downloads they fetch in a package cache, so the
+next build on the same node doesn't download them again. By default it is
+`<build-tmpdir>/cvenv-$USER/pixi-cache`, on node-local scratch (never your quota'd filesystem);
+`pixi-cache` points builds at a cache of your own instead.
+
+Each build marks the packages it installed as used. After `cvenv rebuild`, packages and repodata
+of the default cache that no build has used for `cache-retention` days (30 by default) are
+removed; a `pixi-cache` you set is only pruned when you ask.
+
+| Command | Description |
+|---|---|
+| `cvenv cache dir` | Prints the cache's directory |
+| `cvenv cache size` | Prints how much space it takes |
+| `cvenv cache prune [--days N]` | Removes packages and repodata unused for `N` days (default `cache-retention`) |
+| `cvenv cache clean` | Removes everything from the cache |
+
+As with uv's cache, builds hold a shared lock on the cache while they use it, and `prune` and
+`clean` wait (up to 5 minutes) until no build on the node does; `--force` doesn't wait, at the
+risk of failing a running build. The pruning after a build skips a cache another build is using.
+On a filesystem without file locks (some NFS setups, for a `pixi-cache` there) cvenv can't tell
+whether a build uses the cache: nothing is pruned after builds, and `prune` and `clean` need
+`--force`. With `cache-retention` 0, `prune` needs `--days`. `cvenv rebuild --no-cache` uses a
+temporary cache instead and leaves this one alone.
 
 ## Per-env options
 

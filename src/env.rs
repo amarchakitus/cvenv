@@ -1521,6 +1521,25 @@ fn lock_env_items<'a>(s: &'a str, pixi_env: &str, platform: &str) -> Option<Vec<
     Some(out)
 }
 
+/// The conda packages pixi environment `pixi_env` installs on `platform`, as named in the
+/// package cache (`python-3.12.0-h0` for `.../python-3.12.0-h0.conda`).
+pub fn lock_conda_packages(lock: &Path, pixi_env: &str, platform: &str) -> Vec<String> {
+    let Ok(s) = fs::read_to_string(lock) else {
+        return vec![];
+    };
+    lock_env_items(&s, pixi_env, platform)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|i| i.strip_prefix("- conda:"))
+        .filter_map(|url| url.trim().rsplit('/').next())
+        .filter_map(|f| {
+            f.strip_suffix(".conda")
+                .or_else(|| f.strip_suffix(".tar.bz2"))
+        })
+        .map(String::from)
+        .collect()
+}
+
 pub fn warn_if_stale(env: &Env) {
     if std::env::var_os("CVENV_NO_STALE_WARNING").is_some() {
         return;

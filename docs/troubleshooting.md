@@ -167,7 +167,7 @@ everyone else.
 | Killed / out of memory / very slow on a login node | `cvenv rebuild --env NAME --slurm --wait` |
 | `sbatch failed` / account errors | `cvenv config get slurm-args`; pass `--slurm-args "-A ACCT -p PART"` |
 | Change not picked up | `cvenv info` shows `stale`: rebuild after every manifest edit |
-| `No space left on device`, or "only ... free in /tmp/cvenv-USER" | builds unpack into `build-tmpdir` (default `/tmp`), which also holds the package cache (`pixi-cache` in it): free space there, or `cvenv config set build-tmpdir DIR` with another node-local directory |
+| `No space left on device`, or "only ... free in /tmp/cvenv-USER" | builds unpack into `build-tmpdir` (default `/tmp`), which also holds the package cache: `cvenv cache prune` (or `clean`) frees space there, or `cvenv config set build-tmpdir DIR` builds in another node-local directory |
 | `Disk quota exceeded` | you are over a quota where the env lives or in `build-tmpdir`: free space there, or `cvenv move` the env to a filesystem with room |
 | "can't create the scratch directory" | the node has no writable `/tmp`: `cvenv config set build-tmpdir DIR` with a node-local directory (not shared storage: squashfuse mounts keep their locks there) |
 
