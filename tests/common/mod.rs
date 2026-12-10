@@ -81,7 +81,7 @@ impl TestCtx {
                 c.env_remove(&k);
             }
         }
-        let base_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+        // Keep PATH minimal so tests never depend on host-installed pixi/apptainer/squashfuse.
         c.env("CVENV_CONFIG_DIR", &self.config)
             .env("CVENV_STORE", &self.store)
             .env("CVENV_BUILD_TMPDIR", &self.tmp)
@@ -93,7 +93,7 @@ impl TestCtx {
             .env("GIT_AUTHOR_EMAIL", "test@cvenv.invalid")
             .env("GIT_COMMITTER_NAME", "cvenv test")
             .env("GIT_COMMITTER_EMAIL", "test@cvenv.invalid")
-            .env("PATH", format!("{}:{}", self.fake_bin.display(), base_path))
+            .env("PATH", format!("{}:/usr/bin:/bin", self.fake_bin.display()))
             .current_dir(&self.work)
             .stdin(Stdio::null());
         c
