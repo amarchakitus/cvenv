@@ -196,21 +196,27 @@ pub fn is_shim(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// The apptainer cvenv runs: the configured one if it is executable, else the first of
+/// `apptainer` and `singularity` on PATH. Quiet; `find_apptainer` warns and fails.
+pub(crate) fn locate_apptainer() -> Option<PathBuf> {
+    config::value("apptainer")
+        .map(|v| expand(&v))
+        .filter(|p| is_executable(p))
+        .or_else(|| ["apptainer", "singularity"].into_iter().find_map(which))
+}
+
 pub fn find_apptainer() -> Result<PathBuf> {
     if let Some(v) = config::value("apptainer") {
         let p = expand(&v);
-        if is_executable(&p) {
-            return Ok(p);
+        if !is_executable(&p) {
+            warn(&format!(
+                "configured apptainer {} is not executable; searching PATH",
+                p.display()
+            ));
         }
-        warn(&format!(
-            "configured apptainer {} is not executable; searching PATH",
-            p.display()
-        ));
     }
-    for n in ["apptainer", "singularity"] {
-        if let Some(p) = which(n) {
-            return Ok(p);
-        }
+    if let Some(p) = locate_apptainer() {
+        return Ok(p);
     }
     crate::bail_hint!(
         "load it (e.g. `module load apptainer`) or `cvenv config set apptainer PATH`",
@@ -303,7 +309,7 @@ pub fn pixi_version(pixi: &Path) -> Option<String> {
         .map(|w| w.to_string())
 }
 
-fn apptainer_conf(app: &Path) -> Option<PathBuf> {
+pub(crate) fn apptainer_conf(app: &Path) -> Option<PathBuf> {
     if let Some(v) = config::value("apptainer-conf") {
         let p = expand(&v);
         if p.is_file() {

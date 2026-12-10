@@ -92,7 +92,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     (
         "shared-install",
         "CVENV_SHARED_INSTALL",
-        "dir others can read: shared envs' shims run a copy of cvenv kept there",
+        "a directory others can read, for the cvenv copy that shared envs' shims run",
     ),
     (
         "repo",
