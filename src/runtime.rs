@@ -95,6 +95,13 @@ fn unset_script(names: &[String]) -> String {
     s
 }
 
+/// The interactive shell of `cvenv shell` run through `exec`: bash if the image has it.
+const INTERACTIVE_SHELL: &str = "[ -x /bin/bash ] && exec /bin/bash --norc; exec /bin/sh";
+
+fn s_vec(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
 fn valid_env_name(k: &str) -> bool {
     !k.is_empty()
         && !k.starts_with(|c: char| c.is_ascii_digit())
@@ -433,11 +440,13 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
     // (and to unset `unset-env` variables in the container, which needs a command)
     let host: BTreeMap<String, String> = std::env::vars().collect();
     let unsets = container_unsets(env, &host);
-    let shell_exec = mode == "shell"
-        && (!args.is_empty()
-            || (env.kind == Kind::WrapInstall && meta.conda)
-            || !unsets.is_empty());
-    let args: Vec<String> = if shell_exec {
+    let conda_tree = env.kind == Kind::WrapInstall && meta.conda;
+    let shell_exec = mode == "shell" && (!args.is_empty() || conda_tree || !unsets.is_empty());
+    let args: Vec<String> = if shell_exec && args.is_empty() && !conda_tree {
+        // only for `unset-env`: any shell the image has, like `apptainer shell` (e.g. alpine
+        // has no bash)
+        s_vec(&["/bin/sh", "-c", INTERACTIVE_SHELL])
+    } else if shell_exec {
         let mut v = vec!["/bin/bash".to_string(), "--norc".into()];
         v.extend(args.iter().cloned());
         v
@@ -1047,6 +1056,33 @@ mod tests {
         no_ld.remove("LD_LIBRARY_PATH");
         assert!(container_unsets(&env, &no_ld).is_empty());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn interactive_shell_falls_back_to_sh() {
+        // (non-interactive here: both just run what stdin says)
+        let run = |bash: &str| {
+            let script = INTERACTIVE_SHELL.replace("/bin/bash", bash);
+            let mut c = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            use std::io::Write;
+            c.stdin
+                .take()
+                .unwrap()
+                .write_all(b"[ -n \"$BASH_VERSION\" ] && echo bash || echo sh\n")
+                .unwrap();
+            String::from_utf8_lossy(&c.wait_with_output().unwrap().stdout)
+                .trim()
+                .to_string()
+        };
+        if Path::new("/bin/bash").exists() {
+            assert_eq!(run("/bin/bash"), "bash");
+        }
+        assert_eq!(run("/no/such/bash"), "sh");
     }
 
     #[test]
