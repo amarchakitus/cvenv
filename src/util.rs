@@ -477,7 +477,17 @@ pub fn write_json<T: serde::Serialize>(path: &Path, v: &T) -> Result<()> {
 
 /// An exclusive `flock`, released on drop.
 pub struct FileLock {
-    _f: File,
+    f: File,
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // Explicit LOCK_UN releases the lock immediately even if a concurrent thread's
+        // forked child briefly holds a duplicate fd before execve closes O_CLOEXEC fds.
+        unsafe {
+            libc::flock(self.f.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
 }
 
 pub fn lock_file(path: &Path, blocking: bool, what: &str) -> Result<FileLock> {
@@ -517,7 +527,7 @@ pub fn lock_file(path: &Path, blocking: bool, what: &str) -> Result<FileLock> {
             _ => {}
         }
     }
-    Ok(FileLock { _f: f })
+    Ok(FileLock { f })
 }
 
 /// Remove a directory tree, fixing permissions on the way (fakeroot builds can
