@@ -271,6 +271,9 @@ pub fn share(primary: &Env, spec: Option<&ShareSpec>) -> Result<()> {
             Some(spec) => {
                 crate::share::apply(&c, spec, true)?;
                 c.set_share(Some(spec.clone()))?;
+                // (to a `shared-install` copy, once recorded as shared)
+                crate::runtime::write_shim_link(&c)?;
+                crate::runtime::write_activate_script(&c)?;
             }
             None => crate::share::make_private(&c)?,
         }

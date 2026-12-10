@@ -35,6 +35,7 @@ fn default_of(key: &str) -> String {
         "mount-root" => crate::squash::mount_root().display().to_string(),
         "repo" => crate::update::DEFAULT_REPO.into(),
         "apptainer" | "apptainer-conf" | "squashfuse" | "pixi" => "(found automatically)".into(),
+        "shared-install" => "(none: shared envs' shims run your own cvenv)".into(),
         _ => "(none)".into(),
     }
 }

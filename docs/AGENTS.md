@@ -182,7 +182,8 @@ apptainer backend).
 `rebuild-mode` (`local`|`slurm` default for `rebuild`), `slurm-args` (sbatch args, e.g. account and
 partition), `build-tmpdir` (node-local scratch for builds), `backend` (`auto`|`apptainer`|`squashfuse`),
 `mount-timeout`, `mount-mode`, `mount-root`, `mount-retention` (squashfuse mounts),
-`base-image`, `build-apptainer-args` (e.g. `--fakeroot`). Change with
+`base-image`, `build-apptainer-args` (e.g. `--fakeroot`), `shared-install` (a directory others can
+read, for the cvenv copy that shared envs' shims run). Change with
 `cvenv config set KEY VALUE`. Ask the user before changing global settings.
 
 ## Troubleshooting

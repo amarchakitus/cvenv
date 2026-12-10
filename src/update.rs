@@ -505,6 +505,10 @@ pub fn self_update(
     }
     let new_version = install_release(&base, &tag, triple, &exe, verify_attestation)?;
     info(&format!("installed {} at {}", new_version, exe.display()));
+    // shared envs' shims run the copy: keep it at the same version
+    if let Some(s) = crate::share::shared_install() {
+        info(&format!("updated the shared copy {}", s.exe.display()));
+    }
     info("pixi, squashfuse and your settings are unchanged (installation.sh updates them)");
     Ok(())
 }

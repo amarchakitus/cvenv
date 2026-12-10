@@ -4,8 +4,9 @@
 
 use crate::env::{Backend, Env, Kind, ShareSpec};
 use crate::squash::{self, MountState};
-use crate::util::{info, warn, warn_hint};
-use anyhow::{bail, Result};
+use crate::util::{info, q, same_path, unique_tmp, warn, warn_hint};
+use anyhow::{bail, Context, Result};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -207,6 +208,139 @@ pub fn open_file(f: &Path, spec: &ShareSpec) -> bool {
     run("chmod", &[if spec.world { "g+r,o+r" } else { "g+r" }], f)
 }
 
+/// The `shared-install` directory, for those you share envs with when they can't reach your
+/// own cvenv (e.g. in a private home): a copy of cvenv that shared envs' shims run, a copy of
+/// the squashfuse installation.sh unpacked, and an install.conf pointing at it.
+pub struct SharedInstall {
+    pub exe: PathBuf,
+    /// The squashfuse others get (None: they find their own)
+    pub squashfuse: Option<PathBuf>,
+}
+
+/// The `shared-install` directory, brought up to date with the running cvenv. None if the
+/// setting is unset or the update failed (with a warning).
+pub fn shared_install() -> Option<SharedInstall> {
+    let dir = crate::util::expand(&crate::config::value("shared-install")?);
+    let squashfuse = crate::config::value("squashfuse").map(|v| crate::util::expand(&v));
+    let exe = crate::config::exe_path();
+    match sync_shared_install(&dir, &exe, crate::config::repo_dir().as_deref(), squashfuse) {
+        Ok(s) => Some(s),
+        Err(err) => {
+            warn_hint(
+                &format!(
+                    "could not update the shared install {}: {:#}",
+                    dir.display(),
+                    err
+                ),
+                "check `cvenv config get shared-install`; until then shared envs' shims run your \
+                 own cvenv",
+            );
+            None
+        }
+    }
+}
+
+/// Bring `dir` up to date with the cvenv binary `exe` (from the installation `repo`, whose
+/// squashfuse setting is `squashfuse`).
+fn sync_shared_install(
+    dir: &Path,
+    exe: &Path,
+    repo: Option<&Path>,
+    squashfuse: Option<PathBuf>,
+) -> Result<SharedInstall> {
+    use std::os::unix::fs::MetadataExt;
+    let bin = dir.join("bin").join("cvenv");
+    if same_path(exe, &bin) {
+        // the copy itself runs (a shared env's shim): it is current, its install.conf too
+        return Ok(SharedInstall {
+            exe: bin,
+            squashfuse,
+        });
+    }
+    let mut changed = false;
+    let src = fs::metadata(exe).with_context(|| format!("reading {}", exe.display()))?;
+    // size and mtime: `cvenv activate` checks this every time
+    let current =
+        fs::metadata(&bin).is_ok_and(|m| m.len() == src.len() && m.mtime() == src.mtime());
+    if !current {
+        let d = dir.join("bin");
+        fs::create_dir_all(&d).with_context(|| format!("creating {}", d.display()))?;
+        let tmp = unique_tmp(&d, "cvenv");
+        let res = (|| -> Result<()> {
+            fs::copy(exe, &tmp)?;
+            fs::File::options()
+                .write(true)
+                .open(&tmp)?
+                .set_modified(src.modified()?)?;
+            fs::rename(&tmp, &bin)?;
+            Ok(())
+        })();
+        if let Err(e) = res {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.context(format!("copying cvenv to {}", bin.display())));
+        }
+        changed = true;
+    }
+    // a squashfuse unpacked by installation.sh (<repo>/opt/<dir>/...): copied once
+    let mut shared_sq = None;
+    if let (Some(repo), Some(sq)) = (repo, &squashfuse) {
+        let opt = repo.join("opt");
+        if let Some(top) = sq
+            .strip_prefix(&opt)
+            .ok()
+            .and_then(|rel| rel.components().next())
+        {
+            let dst = dir.join("opt").join(top);
+            if !dst.exists() {
+                let d = dir.join("opt");
+                fs::create_dir_all(&d).with_context(|| format!("creating {}", d.display()))?;
+                let tmp = unique_tmp(&d, &top.as_os_str().to_string_lossy());
+                if let Err(e) = crate::util::copy_tree(&opt.join(top), &tmp) {
+                    crate::util::remove_tree(&tmp);
+                    return Err(e);
+                }
+                if fs::rename(&tmp, &dst).is_err() {
+                    crate::util::remove_tree(&tmp); // another process was first
+                }
+                changed = true;
+            }
+            shared_sq = Some(dir.join(sq.strip_prefix(repo).unwrap_or(sq)));
+        }
+    }
+    // install.conf: the owner's (pixi and the rest), squashfuse pointing at the copy
+    let mut conf = String::from(
+        "# Written by cvenv for `shared-install`: the owner's install.conf, with squashfuse\n\
+         # pointing at the copy here. Rewritten when cvenv updates the copy.\n",
+    );
+    let own = repo.and_then(|r| fs::read_to_string(r.join("etc").join("install.conf")).ok());
+    for line in own.unwrap_or_default().lines() {
+        let t = line.trim_start();
+        if t.starts_with('#') || (shared_sq.is_some() && t.contains("CVENV_INSTALL_SQUASHFUSE=")) {
+            continue;
+        }
+        conf.push_str(line);
+        conf.push('\n');
+    }
+    if let Some(sq) = &shared_sq {
+        conf.push_str(&format!(
+            "export CVENV_INSTALL_SQUASHFUSE={}\n",
+            q(&sq.display().to_string())
+        ));
+    }
+    let conf_path = dir.join("etc").join("install.conf");
+    if fs::read_to_string(&conf_path).ok().as_deref() != Some(conf.as_str()) {
+        crate::util::write_atomic(&conf_path, conf.as_bytes(), Some(0o644))?;
+        changed = true;
+    }
+    if changed && !tree_cmd(dir, &[], &["chmod", "a+rX"])? {
+        bail!("chmod -R a+rX {} failed", dir.display());
+    }
+    Ok(SharedInstall {
+        exe: bin,
+        squashfuse: shared_sq.or(squashfuse),
+    })
+}
+
 /// After a build: re-apply the recorded sharing (new image, mount point, shims, ...).
 pub fn reapply(e: &Env) {
     if let Some(spec) = e.share() {
@@ -268,6 +402,9 @@ pub fn make_private(e: &Env) -> Result<()> {
         }
     }
     e.set_share(None)?;
+    // the shims and activate script: back to this cvenv (from a `shared-install` copy)
+    crate::runtime::write_shim_link(e)?;
+    crate::runtime::write_activate_script(e)?;
     if e.is_pixi() && !e.manifest_inside() && e.companion_of.is_none() {
         let md = e.manifest_dir();
         warn_hint(
@@ -321,6 +458,61 @@ mod tests {
         std::os::unix::fs::symlink(&real, d.join("env-link")).unwrap();
         assert!(tree_cmd(&d.join("env-link"), &[], &["chmod", "g+rX"]).unwrap());
         assert_eq!(mode(&real.join("f")), 0o640, "a linked root was skipped");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn shared_install_copies_cvenv_and_squashfuse() {
+        use std::os::unix::fs::MetadataExt;
+        let d = std::env::temp_dir().join(format!("cvenv-test-sharedinst-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        // an installation.sh install in a private home
+        let repo = d.join("home/.cvenv");
+        let sq = repo.join("opt/squashfuse/usr/bin/squashfuse_ll");
+        fs::create_dir_all(sq.parent().unwrap()).unwrap();
+        fs::create_dir_all(repo.join("bin")).unwrap();
+        fs::create_dir_all(repo.join("etc")).unwrap();
+        fs::write(&sq, "sq").unwrap();
+        fs::set_permissions(&sq, fs::Permissions::from_mode(0o700)).unwrap();
+        let exe = repo.join("bin/cvenv");
+        fs::write(&exe, "v1").unwrap();
+        fs::write(
+            repo.join("etc/install.conf"),
+            format!(
+                "# Written by installation.sh\nexport CVENV_INSTALL_PIXI=/home/me/.pixi/bin/pixi\n\
+                 export CVENV_INSTALL_SQUASHFUSE={}\n",
+                sq.display()
+            ),
+        )
+        .unwrap();
+        let shared = d.join("lab/cvenv");
+        let s = sync_shared_install(&shared, &exe, Some(&repo), Some(sq.clone())).unwrap();
+        assert_eq!(s.exe, shared.join("bin/cvenv"));
+        assert_eq!(fs::read_to_string(&s.exe).unwrap(), "v1");
+        let shared_sq = shared.join("opt/squashfuse/usr/bin/squashfuse_ll");
+        assert_eq!(s.squashfuse.as_deref(), Some(shared_sq.as_path()));
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&shared_sq), 0o755, "others can run the copy");
+        let conf = fs::read_to_string(shared.join("etc/install.conf")).unwrap();
+        assert!(conf.contains("CVENV_INSTALL_PIXI=/home/me/.pixi/bin/pixi"));
+        assert!(conf.contains(&format!("CVENV_INSTALL_SQUASHFUSE={}", shared_sq.display())));
+        assert!(!conf.contains(&sq.display().to_string()));
+        // up to date: nothing is rewritten
+        let ctime = |p: &Path| fs::metadata(p).unwrap().ctime_nsec();
+        let before = (ctime(&s.exe), ctime(&shared.join("etc/install.conf")));
+        sync_shared_install(&shared, &exe, Some(&repo), Some(sq.clone())).unwrap();
+        assert_eq!(
+            before,
+            (ctime(&s.exe), ctime(&shared.join("etc/install.conf")))
+        );
+        // a new version (self-update) replaces the copy
+        fs::write(&exe, "v2!").unwrap();
+        sync_shared_install(&shared, &exe, Some(&repo), Some(sq.clone())).unwrap();
+        assert_eq!(fs::read_to_string(&s.exe).unwrap(), "v2!");
+        // the copy itself running: left alone
+        let again =
+            sync_shared_install(&shared, &s.exe, Some(&shared), Some(shared_sq.clone())).unwrap();
+        assert_eq!(again.squashfuse.as_deref(), Some(shared_sq.as_path()));
         let _ = fs::remove_dir_all(&d);
     }
 
