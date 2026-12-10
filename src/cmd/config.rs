@@ -81,20 +81,64 @@ fn validate(key: &str, v: &str) -> Result<()> {
     Ok(())
 }
 
+/// The `cvenv config` listing: the files, then one row per key (key, source, value), with the
+/// value last so a long path doesn't push the other columns out of line. The keys' meanings
+/// are in `cvenv config --help`. `on`: colors as in the help text (headers green, keys cyan).
+fn listing(on: bool, config_file: &str, registry: &str, rows: &[(&str, String, String)]) -> String {
+    use crate::style::{header, literal};
+    let wk = rows.iter().map(|r| r.0.len()).max().unwrap_or(0).max(3);
+    let ws = rows.iter().map(|r| r.1.len()).max().unwrap_or(0).max(6);
+    // pad before painting: escape codes would count towards the width
+    let wf = wk.max("config file".len());
+    let mut s = String::new();
+    for (name, path) in [("config file", config_file), ("registry", registry)] {
+        s.push_str(&format!(
+            "{}  {}\n",
+            header(on, &format!("{:<wf$}", name)),
+            path
+        ));
+    }
+    s.push_str(&format!(
+        "\n{}  {}  {}\n",
+        header(on, &format!("{:<wk$}", "KEY")),
+        header(on, &format!("{:<ws$}", "SOURCE")),
+        header(on, "VALUE")
+    ));
+    for (k, src, val) in rows {
+        s.push_str(&format!(
+            "{}  {:<ws$}  {}\n",
+            literal(on, &format!("{:<wk$}", k)),
+            src,
+            val
+        ));
+    }
+    s
+}
+
 pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
     let key = match &action {
         None | Some(ConfigAction::List) => {
-            println!("config file : {}", config::config_path().display());
-            println!("registry    : {}", config::registry_path().display());
-            for (k, _, desc) in config::KEYS {
-                let (val, src) = match config::value_with_source(k) {
-                    Some((v, config::Source::Env(e))) => (v, format!("env {}", e)),
-                    Some((v, config::Source::Config)) => (v, "config".into()),
-                    Some((v, config::Source::InstallConf)) => (v, "install.conf".into()),
-                    None => (default_of(k), "default".into()),
-                };
-                println!("{:<14} = {:<50} [{}]  # {}", k, val, src, desc);
-            }
+            let rows: Vec<_> = config::KEYS
+                .iter()
+                .map(|(k, _, _)| {
+                    let (val, src) = match config::value_with_source(k) {
+                        Some((v, config::Source::Env(e))) => (v, format!("env {}", e)),
+                        Some((v, config::Source::Config)) => (v, "config".into()),
+                        Some((v, config::Source::InstallConf)) => (v, "install.conf".into()),
+                        None => (default_of(k), "default".into()),
+                    };
+                    (*k, src, val)
+                })
+                .collect();
+            print!(
+                "{}",
+                listing(
+                    crate::style::enabled(1),
+                    &config::config_path().display().to_string(),
+                    &config::registry_path().display().to_string(),
+                    &rows
+                )
+            );
             return Ok(());
         }
         Some(ConfigAction::Get { key })
@@ -174,6 +218,37 @@ mod tests {
                 format!("CVENV_{}", k.to_uppercase().replace('-', "_"))
             );
         }
+    }
+
+    #[test]
+    fn listing_aligns_columns() {
+        let rows = [
+            ("store", "config".to_string(), "/a/b".to_string()),
+            (
+                "build-apptainer-args",
+                "default".to_string(),
+                "(none)".to_string(),
+            ),
+            ("pixi", "install.conf".to_string(), "/x/pixi".to_string()),
+        ];
+        let out = listing(false, "/c/config.json", "/c/registry.json", &rows);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "config file           /c/config.json");
+        assert_eq!(lines[1], "registry              /c/registry.json");
+        assert_eq!(lines[2], "");
+        assert_eq!(lines[3], "KEY                   SOURCE        VALUE");
+        assert_eq!(lines[4], "store                 config        /a/b");
+        assert_eq!(lines[5], "build-apptainer-args  default       (none)");
+        assert_eq!(lines[6], "pixi                  install.conf  /x/pixi");
+        // colors don't move the columns
+        let colored = listing(true, "/c/config.json", "/c/registry.json", &rows);
+        assert_ne!(colored, out);
+        let mut plain = colored.clone();
+        while let Some(i) = plain.find('\x1b') {
+            let j = i + plain[i..].find('m').unwrap();
+            plain.replace_range(i..=j, "");
+        }
+        assert_eq!(plain, out);
     }
 
     #[test]

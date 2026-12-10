@@ -30,6 +30,16 @@ pub fn paint(on: bool, code: &str, text: &str) -> String {
     }
 }
 
+/// A header (`Usage:`, a table's column names), as in help text.
+pub fn header(on: bool, text: &str) -> String {
+    paint(on, HEADER, text)
+}
+
+/// A literal (a command, a flag, a config key), as in help text.
+pub fn literal(on: bool, text: &str) -> String {
+    paint(on, LITERAL, text)
+}
+
 /// `code` spans in a message, highlighted (the backticks stay).
 pub fn code_spans(on: bool, text: &str) -> String {
     if !on {
