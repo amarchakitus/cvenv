@@ -400,6 +400,30 @@ fn site_bind_paths(app: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// Whether apptainer can bind a path the image doesn't have: it creates the mount point with
+/// an underlay or overlay, unless `apptainer.conf` (its text: `conf`) disables both.
+fn new_mount_points_allowed(conf: Option<&str>) -> bool {
+    let setting = |key: &str| {
+        conf.unwrap_or("")
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix(key))
+            .filter_map(|rest| rest.trim().strip_prefix('='))
+            .map(|v| v.trim().to_lowercase())
+            .next_back()
+    };
+    !(setting("enable underlay").as_deref() == Some("no")
+        && setting("enable overlay").as_deref() == Some("no"))
+}
+
+/// Whether `p` is visible in the container already, under one of the directories `bound` at
+/// their own path (`$HOME`, `/tmp`, site bind paths, the env's binds).
+fn visible_in(p: &Path, bound: &[PathBuf]) -> bool {
+    bound
+        .iter()
+        .filter(|b| *b != Path::new("/"))
+        .any(|b| is_under(p, b) || is_under(p, &crate::util::canonical(b)))
+}
+
 // ---------------------------------------------------------------------------
 // container command line
 // ---------------------------------------------------------------------------
@@ -618,7 +642,21 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
                 exe.display()
             );
         }
-        binds.push(format!("{}:{}:ro", exe.display(), exe.display()));
+        // visible already: nothing to bind (and nothing a site without underlay or overlay
+        // would refuse)
+        if !visible_in(exe, &bound) {
+            let conf = apptainer_conf(&app).and_then(|c| fs::read_to_string(c).ok());
+            if !new_mount_points_allowed(conf.as_deref()) {
+                crate::bail_hint!(
+                    "install cvenv under $HOME or another directory apptainer binds (a `bind \
+                     path` in apptainer.conf), or remove `unset-env`",
+                    "unset-env needs cvenv ({}) in the container, and apptainer here can't bind it \
+                     there (underlay and overlay are disabled)",
+                    exe.display()
+                );
+            }
+            binds.push(format!("{}:{}:ro", exe.display(), exe.display()));
+        }
     }
     for b in binds {
         argv.push("--bind".into());
@@ -1139,6 +1177,28 @@ mod tests {
         assert_eq!(run(&d.join("bash")), "bash");
         assert_eq!(run(&d.join("no-such-bash")), "sh");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn binds_for_unset_env() {
+        let allowed = |c: &str| new_mount_points_allowed(Some(c));
+        assert!(new_mount_points_allowed(None)); // no config found: Apptainer's defaults
+        assert!(allowed("enable overlay = yes\nenable underlay = yes\n"));
+        assert!(allowed("enable underlay = no\n")); // overlay still on (the default)
+        assert!(allowed("enable underlay = no\nenable overlay = try\n"));
+        assert!(!allowed(
+            "enable underlay = no\n# enable overlay = yes\nenable overlay = NO\n"
+        ));
+        assert!(!allowed("enable overlay = no\n  enable underlay=no\n"));
+        let bound = [
+            PathBuf::from("/"),
+            PathBuf::from("/home/me"),
+            PathBuf::from("/sw/tools"),
+        ];
+        assert!(visible_in(Path::new("/home/me/.cvenv/bin/cvenv"), &bound));
+        assert!(visible_in(Path::new("/sw/tools/cvenv"), &bound));
+        // `/` (a working directory of `/`) binds nothing
+        assert!(!visible_in(Path::new("/opt/cvenv/bin/cvenv"), &bound));
     }
 
     #[test]
