@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     fn environments_tasks_need() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-req-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("cvenv-test-compreq-{}", std::process::id()));
         let e = env_with(&d, MANIFEST);
         assert_eq!(task_env(&e, "build").as_deref(), Some("default"));
         assert_eq!(task_env(&e, "train").as_deref(), Some("cuda")); // its default-environment
