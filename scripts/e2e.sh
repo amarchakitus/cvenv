@@ -310,8 +310,14 @@ assert_status My-Project stale pixi
 cv run --env My-Project python -c "import six"
 cv_out run --env My-Project answer
 assert_eq "$OUT" 42 "pixi task on a stale env"
-cv rebuild
+# A never-shared env rebuilt under umask 0002 gains no permissions and records no share
+before_mode="$(mode_of "$STORE_ENV")"
+(umask 002 && cv rebuild)
 assert_status My-Project ok pixi
+assert_eq "$(mode_of "$STORE_ENV")" "$before_mode" "mode of a never-shared env after rebuild"
+if grep -q '"share"' "$STORE_ENV/.cvenv/env.json"; then
+    fail "rebuild recorded sharing for a never-shared env"
+fi
 cv run --env My-Project python -c "import toolz"
 # Reproducibility: clone the locked project into a fresh config/store and rebuild
 git -C "$PROJ" add -A
@@ -354,20 +360,34 @@ assert_contains "$(cat "$STORE/legacy/pixi.toml")" "iniconfig" "imported environ
 cv unregister legacy --delete --yes
 
 # ---------------------------------------------------------------------------
-step "share (--group and --private), wrap (apptainer), and move with companion"
+step "share across rebuilds, symlinked store, wrap (apptainer), and move"
 # ---------------------------------------------------------------------------
 [ "$BACKEND" != squashfuse ] || unmount_below "$STORE/.cvenv-mnt"
 cv share My-Project --group "$(id -gn)"
 assert_group_bits "$STORE_ENV" r x
 assert_group_bits "$STORE_ENV/.cvenv/image.json" r
 [ "$BACKEND" != squashfuse ] || assert_group_bits "$(mount_point_of My-Project)" r w x
+# Rebuilt under strict umask 077: sharing is re-applied and image/metadata stay group-readable
+(umask 077 && cv rebuild --env My-Project)
+assert_group_bits "$STORE_ENV/.cvenv/image.json" r
+assert_group_bits "$STORE_ENV/.cvenv/env.json" r
 if [ "$BACKEND" = squashfuse ]; then
+    assert_group_bits "$(mount_point_of My-Project)" r w x
+    sqfs="$STORE_ENV/.cvenv/$(sed -n 's/^ *"squash_image": "\(.*\)",*$/\1/p' "$STORE_ENV/.cvenv/image.json")"
+    assert_group_bits "$sqfs" r
     # --private releases an active idle mount so it can close the mount point too
     cv run --env My-Project python -c "pass"
+else
+    assert_group_bits "$STORE_ENV/.cvenv/image.sif" r
 fi
 cv share My-Project --private
 assert_no_group_bits "$STORE_ENV"
-[ "$BACKEND" != squashfuse ] || assert_eq "$(mode_of "$(mount_point_of My-Project)")" 711 "private mount point mode"
+if [ "$BACKEND" = squashfuse ]; then
+    assert_eq "$(mode_of "$(mount_point_of My-Project)")" 711 "private mount point mode"
+    # Private stays private across rebuilds, even under permissive umask 0002
+    (umask 002 && cv rebuild --env My-Project)
+    assert_eq "$(mode_of "$(mount_point_of My-Project)")" 711 "mode of a private env's new mount point"
+fi
 
 if [ "$BACKEND" = apptainer ]; then
     PREFIX_IN_IMAGE="$(sed -n 's/^ *"prefix": "\(.*\)",*$/\1/p' "$STORE_ENV/.cvenv/image.json")"
@@ -377,12 +397,44 @@ if [ "$BACKEND" = apptainer ]; then
     assert_contains "$OUT" "/opt/cvenv/bin/pixi" "commands of a wrap with two --bin-dir"
     assert_contains "$OUT" "$PREFIX_IN_IMAGE/bin/python" "commands of a wrap with two --bin-dir"
     cv unregister multi --delete --yes
+    # Relative image path is recorded absolute: rebuilding from elsewhere works
+    (cd "$STORE_ENV/.cvenv" && cv wrap rel ./image.sif --link)
+    (cd / && cv rebuild --env rel)
+    cv unregister rel --delete --yes
 fi
 
 # External manifest: move relocates store dir + companion without rebuilding
+built_before="$(sed -n 's/^ *"built_at": "\(.*\)",*$/\1/p' "$STORE_ENV/.cvenv/image.json")"
+[ -n "$built_before" ] || fail "no built_at in $STORE_ENV/.cvenv/image.json"
 cv move My-Project "$T/work/My-Project-env"
+built_after="$(sed -n 's/^ *"built_at": "\(.*\)",*$/\1/p' "$T/work/My-Project-env/.cvenv/image.json")"
+assert_eq "$built_after" "$built_before" "built_at after move (should not rebuild)"
 cv_out run --env My-Project main
 assert_eq "$OUT" $'prep 11\nmain 12' "cross-env task after move"
+
+# Symlinked store + selection and move by real path
+ln -s "$STORE" "$T/store-link"
+CVENV_STORE="$T/store-link" cv init symenv bzip2
+cv task add --env symenv answer "echo 42"
+cv rebuild --env symenv
+cv_out info --env "$STORE/symenv"
+assert_contains "$OUT" "up to date" "env built through a symlinked store, selected by real path"
+cv_out run --env symenv answer
+assert_eq "$OUT" 42 "pixi task of an env built through a symlinked store"
+if [ "$BACKEND" = apptainer ]; then
+    OUT="$("$BIN" rebuild --env symenv --incremental 2>&1)" || fail "incremental rebuild via symlinked store failed:"$'\n'"$OUT"
+    case "$OUT" in *"moved since"*) fail "--incremental refused a symlinked store path as moved" ;; esac
+    cv_out run --env symenv answer
+    assert_eq "$OUT" 42 "pixi task after incremental rebuild through symlinked store"
+fi
+cv move "$STORE/symenv" "$T/work/symenv-moved"
+cv_out info --env symenv
+assert_contains "$OUT" "$T/work/symenv-moved/pixi.toml" "manifest of an env moved by its real path"
+assert_contains "$OUT" "up to date" "env with tasks after real-path move"
+cv_out run --env symenv answer
+assert_eq "$OUT" 42 "pixi task of an env moved by its real path"
+cv unregister symenv --delete --yes
+rm "$T/store-link"
 
 # Switching backends (only where both are installed locally)
 OTHER=""
