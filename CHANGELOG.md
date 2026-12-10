@@ -7,6 +7,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `cvenv config` prints an aligned table colored like the help text.
+
 ## [0.9.1] - 2026-12-10
 
 ### Fixed

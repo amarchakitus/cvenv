@@ -9,7 +9,10 @@ fn config_set_get_unset_list_and_path_expansion() {
     // default list shows every setting and marks `store` from env
     let list = ctx.run(&["config"]);
     list.assert_ok();
-    assert!(list.stdout.contains("[env CVENV_STORE]"));
+    assert!(list
+        .stdout
+        .lines()
+        .any(|l| l.starts_with("store ") && l.contains(" env CVENV_STORE ")));
     assert!(list.stdout.contains("backend"));
 
     // unset key prints an empty line on non-TTY
