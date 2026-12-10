@@ -45,7 +45,8 @@ pub const HOST_ENV_DROP: &[&str] = &[
 /// `env`: `HOST_ENV_DROP` and the env's `unset-env` list (e.g. a host LD_LIBRARY_PATH that
 /// breaks the env's libraries), with its APPTAINERENV_/SINGULARITYENV_ forms. `launcher`:
 /// `penv` is apptainer's own environment, which keeps the `unset-env` variables (an apptainer
-/// from a module may need LD_LIBRARY_PATH); `container_command` unsets them in the container.
+/// from a module may need LD_LIBRARY_PATH); `container_command` takes them out in the
+/// container.
 pub fn drop_host_vars(env: &Env, penv: &mut BTreeMap<String, String>, launcher: bool) {
     for k in HOST_ENV_DROP {
         penv.remove(*k);
@@ -60,15 +61,38 @@ pub fn drop_host_vars(env: &Env, penv: &mut BTreeMap<String, String>, launcher: 
     }
 }
 
-/// The `unset-env` variables to unset inside a container (`env -u`): all but those the
-/// `env` table sets on purpose.
-fn container_unsets(env: &Env) -> Vec<String> {
+/// The `unset-env` variables to take out of a container command, with the host values to
+/// remove: those the host sets, except the ones the `env` table sets on purpose.
+fn container_unsets(env: &Env, host: &BTreeMap<String, String>) -> Vec<(String, String)> {
     let set = env.cfg();
     let set = set.get("env").and_then(|v| v.as_table());
     env.cfg_str_list("unset-env")
         .into_iter()
         .filter(|k| valid_env_name(k) && !set.is_some_and(|t| t.contains_key(k)))
+        .filter_map(|k| host.get(&k).cloned().map(|v| (k, v)))
         .collect()
+}
+
+/// A `/bin/sh -c` script that takes the host's entries (its positional arguments, one per
+/// variable) out of each variable in `names`, then runs the command after them. Not just
+/// `unset`: Apptainer adds entries of its own, e.g. /.singularity.d/libs to LD_LIBRARY_PATH,
+/// where `--nv`/`--rocm` put the host's GPU driver libraries; those and the image's stay. A
+/// variable left empty is unset.
+fn unset_script(names: &[String]) -> String {
+    let mut s = String::from("set -f\n");
+    for k in names {
+        s.push_str(&format!(
+            "_cv_h=$1; shift; _cv_o=; _cv_s=$IFS; IFS=:\n\
+             for _cv_p in ${{{k}-}}; do\n\
+             \x20 [ -n \"$_cv_p\" ] || continue\n\
+             \x20 case \":$_cv_h:\" in *\":$_cv_p:\"*) ;; *) _cv_o=${{_cv_o:+$_cv_o:}}$_cv_p ;; esac\n\
+             done\n\
+             IFS=$_cv_s\n\
+             if [ -n \"$_cv_o\" ]; then {k}=$_cv_o; export {k}; else unset {k}; fi\n"
+        ));
+    }
+    s.push_str("set +f\nunset _cv_h _cv_o _cv_s _cv_p\nexec \"$@\"\n");
+    s
 }
 
 fn valid_env_name(k: &str) -> bool {
@@ -407,7 +431,8 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
     // `apptainer shell` takes no arguments and skips conda's activate.d scripts: run bash
     // through `exec` for `cvenv shell ARGS...` and for conda trees of wrap-install envs
     // (and to unset `unset-env` variables in the container, which needs a command)
-    let unsets = container_unsets(env);
+    let host: BTreeMap<String, String> = std::env::vars().collect();
+    let unsets = container_unsets(env, &host);
     let shell_exec = mode == "shell"
         && (!args.is_empty()
             || (env.kind == Kind::WrapInstall && meta.conda)
@@ -584,17 +609,20 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
         }
     }
     if !unsets.is_empty() && !args.is_empty() {
-        let mut wrapped = vec!["/usr/bin/env".to_string()];
-        for k in &unsets {
-            wrapped.push("-u".into());
-            wrapped.push(k.clone());
-        }
+        let (names, values): (Vec<String>, Vec<String>) = unsets.into_iter().unzip();
+        let mut wrapped = vec![
+            "/bin/sh".to_string(),
+            "-c".into(),
+            unset_script(&names),
+            "cvenv-unset".into(),
+        ];
+        wrapped.extend(values);
         wrapped.extend(args);
         args = wrapped;
     }
     argv.extend(args);
 
-    let mut penv: BTreeMap<String, String> = std::env::vars().collect();
+    let mut penv = host;
     drop_host_vars(env, &mut penv, true);
     if env.is_pixi() {
         for k in PIXI_CONFIG_VARS {
@@ -1009,9 +1037,46 @@ mod tests {
             penv.keys().collect::<Vec<_>>(),
             ["CUDA_HOME", "LD_LIBRARY_PATH", "OMP_NUM_THREADS"]
         );
-        // (not the one `env` sets, nor a name `env -u` can't take)
-        assert_eq!(container_unsets(&env), ["LD_LIBRARY_PATH"]);
+        // in the container: not the one `env` sets, nor an invalid name, nor one the host
+        // doesn't set
+        assert_eq!(
+            container_unsets(&env, &host()),
+            [("LD_LIBRARY_PATH".to_string(), "/sw/cuda/lib64".to_string())]
+        );
+        let mut no_ld = host();
+        no_ld.remove("LD_LIBRARY_PATH");
+        assert!(container_unsets(&env, &no_ld).is_empty());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn unset_script_keeps_apptainer_entries() {
+        // as in the container: the host's entries, plus Apptainer's and the image's
+        let out = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &unset_script(&["LD_LIBRARY_PATH".into(), "FOO".into(), "BAR".into()]),
+            ])
+            .args(["cvenv-unset", "/sw/a:/sw/b*", "host", "same"])
+            .args([
+                "/bin/sh",
+                "-c",
+                "echo \"${LD_LIBRARY_PATH-unset}|${FOO-unset}|${BAR-unset}|$1\"",
+                "-",
+                "arg",
+            ])
+            .env(
+                "LD_LIBRARY_PATH",
+                "/sw/a::/opt/img/lib:/sw/b*:/.singularity.d/libs",
+            )
+            .env("FOO", "image")
+            .env("BAR", "same")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "/opt/img/lib:/.singularity.d/libs|image|unset|arg"
+        );
     }
 
     fn inode(p: &Path) -> u64 {

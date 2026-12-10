@@ -44,7 +44,9 @@ unset-env = ["LD_LIBRARY_PATH"]   # removed, not set to ""
 ```
 
 No rebuild is needed. `unset-env` suits variables like `LD_LIBRARY_PATH`, where a host value
-breaks the env's CUDA or other libraries. For a single command instead: `env -u VAR cvenv run --env NAME ...`.
+breaks the env's CUDA or other libraries. It takes out the host's value only: with Apptainer,
+the entries Apptainer adds (the GPU driver libraries of `--nv`/`--rocm`) and the image's own
+stay. For a single command instead: `env -u VAR cvenv run --env NAME ...`.
 
 ## A tool the env needs at runtime is missing
 
