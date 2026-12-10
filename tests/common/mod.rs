@@ -471,6 +471,21 @@ pub fn write_executable(path: &Path, body: &str) {
     assert!(child.wait().unwrap().success());
 }
 
+/// Copy an executable via a short-lived child process so the parent test process never holds a
+/// writable file descriptor to a binary it is about to execute (preventing ETXTBSY races).
+pub fn copy_executable(src: &Path, dst: &Path) {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    let status = Command::new("/bin/sh")
+        .args(["-c", "cp \"$1\" \"$2\" && chmod 755 \"$2\"", "sh"])
+        .arg(src)
+        .arg(dst)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 pub fn mode_of(p: &Path) -> u32 {
     fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
