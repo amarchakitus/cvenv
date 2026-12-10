@@ -11,7 +11,6 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Shims no longer treat a trailing-dot command named `pip3.` as `pip`.
 - Help text styling no longer panics on words ending in multi-byte UTF-8 characters.
-- `self-update` release installation now enforces the plain release tag character allowlist directly in `install_release`.
 
 ## [0.9.0] - 2026-12-10
 
