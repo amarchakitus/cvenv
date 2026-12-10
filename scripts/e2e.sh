@@ -174,6 +174,7 @@ step "pixi build: space in path, conda + PyPI deps, tasks, and companion env"
 # ---------------------------------------------------------------------------
 PROJ="$T/work/My Project"
 mkdir -p "$PROJ"
+git -C "$PROJ" init -q
 cd "$PROJ"
 cv init . python=3.12
 case "$(uname -m)" in
@@ -300,6 +301,55 @@ OUT="$(LD_LIBRARY_PATH=$HOST_LD CVENV_E2E_HOST=host "$BIN" shell --env My-Projec
 assert_eq "$OUT" unset "CVENV_E2E_HOST in cvenv shell"
 assert_status My-Project ok pixi
 cp "$T/pixi.toml.before-unset-env" pixi.toml
+
+# ---------------------------------------------------------------------------
+step "staleness: add marks stale, old image/tasks still run, rebuild updates"
+# ---------------------------------------------------------------------------
+cv add toolz
+assert_status My-Project stale pixi
+cv run --env My-Project python -c "import six"
+cv_out run --env My-Project answer
+assert_eq "$OUT" 42 "pixi task on a stale env"
+cv rebuild
+assert_status My-Project ok pixi
+cv run --env My-Project python -c "import toolz"
+# Reproducibility: clone the locked project into a fresh config/store and rebuild
+git -C "$PROJ" add -A
+git -C "$PROJ" commit -q -m "project env"
+cv_out list --env My-Project
+PKGS1="$OUT"
+mkdir -p "$T/work2"
+git clone -q "$PROJ" "$T/work2/My Project"
+(
+    export CVENV_CONFIG_DIR="$T/config2" CVENV_STORE="$T/store2"
+    cd "$T/work2/My Project"
+    cv init .
+    cv rebuild
+    assert_status My-Project ok pixi
+    git diff --quiet HEAD -- pixi.lock pixi.toml ||
+        fail "rebuild in clone changed pixi.lock/pixi.toml:"$'\n'"$(git diff HEAD | head -50)"
+    cmp -s pixi.lock "$PROJ/pixi.lock" || fail "clone pixi.lock differs from original"
+    cv_out list --env My-Project
+    assert_eq "$OUT" "$PKGS1" "packages between original and clone"
+    st="$(git status --porcelain --untracked-files=all)"
+    [ -z "$st" ] || fail "clone work tree dirty after init + rebuild:"$'\n'"$st"
+)
+
+# Real pixi --import smoke check (manifest generation only, no redundant rebuild)
+cat >"$T/work/environment.yml" <<'EOF'
+name: legacy
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - six
+  - pip
+  - pip:
+      - iniconfig==2.0.0
+EOF
+cv init legacy --import "$T/work/environment.yml"
+assert_contains "$(cat "$STORE/legacy/pixi.toml")" "iniconfig" "imported environment.yml manifest"
+cv unregister legacy --delete --yes
 
 # ---------------------------------------------------------------------------
 step "share (--group and --private), wrap (apptainer), and move with companion"
