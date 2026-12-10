@@ -1068,6 +1068,9 @@ pub fn submit_slurm(env: &Env, o: &RebuildOpts) -> Result<()> {
     if o.incremental {
         cmd_line.push_str(" --incremental");
     }
+    if o.keep_build_dir {
+        cmd_line.push_str(" --keep-build-dir");
+    }
     if let Some(b) = o.backend {
         cmd_line.push_str(&format!(" --backend {}", b.label()));
     }
