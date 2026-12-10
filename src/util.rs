@@ -530,6 +530,98 @@ pub fn remove_tree(p: &Path) {
     let _ = fs::remove_dir_all(p);
 }
 
+/// Copy the tree `src` to the new path `dst` like `cp -a`, but without ACLs or extended
+/// attributes: filesystems without ACL support (some Lustre mounts) make `cp -a` fail.
+/// Keeps mode bits, mtimes, symlinks, hard links within the tree and (best effort) the group.
+/// Doesn't enter other filesystems (mount points are copied as empty directories); skips
+/// sockets, fifos and devices.
+pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let root_dev = fs::symlink_metadata(src)
+        .with_context(|| format!("reading {}", src.display()))?
+        .dev();
+    let mut links = std::collections::HashMap::new();
+    copy_entry(src, dst, root_dev, &mut links)
+}
+
+fn copy_entry(
+    src: &Path,
+    dst: &Path,
+    root_dev: u64,
+    links: &mut std::collections::HashMap<(u64, u64), PathBuf>,
+) -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let m = fs::symlink_metadata(src).with_context(|| format!("reading {}", src.display()))?;
+    let ft = m.file_type();
+    let ctx = || format!("copying {}", src.display());
+    if ft.is_symlink() {
+        std::os::unix::fs::symlink(fs::read_link(src).with_context(ctx)?, dst).with_context(ctx)?;
+    } else if ft.is_dir() {
+        // writable for us while it is filled; its own mode comes last
+        fs::create_dir(dst).with_context(ctx)?;
+        fs::set_permissions(dst, fs::Permissions::from_mode(0o700)).with_context(ctx)?;
+        if m.dev() == root_dev {
+            for e in fs::read_dir(src).with_context(ctx)? {
+                let e = e.with_context(ctx)?;
+                copy_entry(&e.path(), &dst.join(e.file_name()), root_dev, links)?;
+            }
+        }
+    } else if ft.is_file() {
+        let key = (m.dev(), m.ino());
+        if m.nlink() > 1 {
+            if let Some(first) = links.get(&key) {
+                fs::hard_link(first, dst).with_context(ctx)?;
+                return Ok(());
+            }
+        }
+        fs::copy(src, dst).with_context(ctx)?;
+        if m.nlink() > 1 {
+            links.insert(key, dst.to_path_buf());
+        }
+    } else {
+        warn(&format!(
+            "skipped {} (not a file, directory or link)",
+            src.display()
+        ));
+        return Ok(());
+    }
+    // the group first: chown clears the setgid bit of a file
+    let _ = std::os::unix::fs::lchown(dst, None, Some(m.gid()));
+    if !ft.is_symlink() {
+        fs::set_permissions(dst, fs::Permissions::from_mode(m.mode() & 0o7777))
+            .with_context(ctx)?;
+    }
+    set_mtime(dst, &m);
+    Ok(())
+}
+
+/// Best effort: give `p` (not following a link) the access and modification times in `m`.
+fn set_mtime(p: &Path, m: &fs::Metadata) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    let ts = [
+        libc::timespec {
+            tv_sec: m.atime() as libc::time_t,
+            tv_nsec: m.atime_nsec() as _,
+        },
+        libc::timespec {
+            tv_sec: m.mtime() as libc::time_t,
+            tv_nsec: m.mtime_nsec() as _,
+        },
+    ];
+    if let Ok(c) = CString::new(p.as_os_str().as_bytes()) {
+        unsafe {
+            libc::utimensat(
+                libc::AT_FDCWD,
+                c.as_ptr(),
+                ts.as_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+    }
+}
+
 pub fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for d in std::env::split_paths(&path) {
@@ -703,6 +795,61 @@ mod tests {
         );
         let plain = anyhow::anyhow!("boom");
         assert!(plain.downcast_ref::<Hinted>().is_none());
+    }
+
+    #[test]
+    fn copy_tree_keeps_modes_links_and_times() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let d = std::env::temp_dir().join(format!("cvenv-test-copytree-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let src = d.join("src");
+        fs::create_dir_all(src.join("shared/ro")).unwrap();
+        fs::write(src.join("shared/ro/data"), "x").unwrap();
+        fs::write(src.join("run.sh"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(src.join("run.sh"), fs::Permissions::from_mode(0o750)).unwrap();
+        fs::hard_link(src.join("run.sh"), src.join("run2.sh")).unwrap();
+        std::os::unix::fs::symlink("run.sh", src.join("link")).unwrap();
+        std::os::unix::fs::symlink("/no/such/target", src.join("dangling")).unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        File::options()
+            .write(true)
+            .open(src.join("shared/ro/data"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        fs::set_permissions(src.join("shared/ro"), fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(src.join("shared"), fs::Permissions::from_mode(0o2770)).unwrap();
+
+        let dst = d.join("dst");
+        copy_tree(&src, &dst).unwrap();
+        let mode = |p: &str| fs::symlink_metadata(dst.join(p)).unwrap().mode() & 0o7777;
+        assert_eq!(mode("shared"), 0o2770);
+        assert_eq!(mode("shared/ro"), 0o555);
+        assert_eq!(mode("run.sh"), 0o750);
+        assert_eq!(fs::read_to_string(dst.join("shared/ro/data")).unwrap(), "x");
+        assert_eq!(
+            fs::metadata(dst.join("shared/ro/data"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            old
+        );
+        assert_eq!(
+            fs::metadata(dst.join("run.sh")).unwrap().ino(),
+            fs::metadata(dst.join("run2.sh")).unwrap().ino()
+        );
+        assert_eq!(
+            fs::read_link(dst.join("link")).unwrap(),
+            Path::new("run.sh")
+        );
+        assert_eq!(
+            fs::read_link(dst.join("dangling")).unwrap(),
+            Path::new("/no/such/target")
+        );
+        // an existing destination is refused, not merged into
+        assert!(copy_tree(&src, &dst).is_err());
+        remove_tree(&d);
+        assert!(!d.exists());
     }
 
     #[test]

@@ -7,6 +7,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `cvenv move` to another filesystem failed where ACLs aren't supported (some Lustre mounts):
+  the copy no longer preserves ACLs, and a shared env's sharing is re-applied after the move.
+
 ## [0.8.1] - 2026-12-09
 
 ### Fixed

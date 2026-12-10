@@ -6,7 +6,6 @@ use crate::{build, config, env, runtime, share, squash, util, wrap};
 use anyhow::{bail, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Refuse to touch the files of an env that isn't this user's, or that is being built.
 pub(crate) fn require_own_idle(e: &Env, verb: &str) -> Result<()> {
@@ -128,6 +127,8 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
     if moved.kind == Kind::WrapInstall {
         wrap::relink_stub(&moved);
     }
+    // a copy to another filesystem may not keep the group of a shared env
+    share::reapply(&moved);
     info(&format!("moved '{}' to {}", name, dest.display()));
     if e.is_pixi() && e.manifest_inside() && moved.built() {
         let has_tasks =
@@ -168,20 +169,24 @@ fn drop_link(p: &Path) {
     }
 }
 
-/// rename(2), falling back to copy + delete across filesystems.
+/// rename(2), falling back to copy + delete across filesystems. The copy keeps no ACLs:
+/// `cp -a` fails on filesystems without them.
 pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<()> {
     if fs::rename(src, dst).is_ok() {
         return Ok(());
     }
-    let ok = Command::new("cp")
-        .arg("-a")
-        .arg(src)
-        .arg(dst)
-        .status()?
-        .success();
-    if !ok {
+    info(&format!(
+        "{} is on another filesystem: copying it, then deleting the original",
+        dst.display()
+    ));
+    if let Err(err) = util::copy_tree(src, dst) {
         remove_tree(dst);
-        bail!("copying {} to {} failed", src.display(), dst.display());
+        bail!(
+            "copying {} to {} failed: {:#}",
+            src.display(),
+            dst.display(),
+            err
+        );
     }
     remove_tree(src);
     Ok(())
