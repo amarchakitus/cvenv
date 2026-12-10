@@ -328,6 +328,14 @@ fn check_attestation(gh: &Path, bin: &Path, repo: &str) -> Result<()> {
     )
 }
 
+fn is_plain_release_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+        && parse_version(tag).is_some()
+}
+
 /// Download release `tag` from `base`, verify it (sha256; with `verify_attestation` also its
 /// GitHub attestation, before the binary is ever run) and atomically replace `target` with
 /// it. Returns the new binary's version string. On any error `target` is left untouched.
@@ -338,7 +346,7 @@ pub fn install_release(
     target: &Path,
     verify_attestation: bool,
 ) -> Result<String> {
-    if parse_version(tag).is_none() {
+    if !is_plain_release_tag(tag) {
         bail!("'{}' is not a release version", tag);
     }
     let attest = if verify_attestation {
@@ -446,11 +454,7 @@ pub fn self_update(
         None => latest_tag(&base)?,
     };
     // it goes into the download URL: only a plain version
-    let plain = !tag.is_empty()
-        && tag
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'));
-    if !plain || parse_version(&tag).is_none() {
+    if !is_plain_release_tag(&tag) {
         bail!("'{}' is not a release version (e.g. v0.6.1)", tag);
     }
     let newer = is_newer(&tag, current);
@@ -635,6 +639,14 @@ mod tests {
             Some("v0.3.0")
         );
         assert_eq!(tag_from_url("https://github.com/o/r/releases"), None);
+        assert_eq!(
+            tag_from_url("https://github.com/o/r/releases/tag/v0.3.0/extra"),
+            None
+        );
+        assert_eq!(
+            last_location("location: https://github.com/o/r/releases/tag/v0.4.0\r\n").as_deref(),
+            Some("https://github.com/o/r/releases/tag/v0.4.0")
+        );
     }
 
     /// A fake release directory served through file:// URLs (curl supports them).
@@ -751,6 +763,15 @@ mod tests {
             "{:#}",
             e
         );
+        for bad in ["../evil v1.0.0", "v1.0.0?x=1", "v1.0.0/extra", ""] {
+            let e = install_release(&r.base(), bad, "test-triple", &t, false).unwrap_err();
+            assert!(
+                format!("{:#}", e).contains("not a release version"),
+                "{}: {:#}",
+                bad,
+                e
+            );
+        }
         let e = install_release(&r.base(), "v1.0.0", "test-triple", &t, true).unwrap_err();
         assert!(
             format!("{:#}", e).contains("GitHub releases URL"),
@@ -759,5 +780,105 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&t).unwrap(), "old binary");
         assert!(no_leftovers(t.parent().unwrap()));
+    }
+
+    #[test]
+    fn install_handles_missing_and_uppercase_checksums() {
+        if which("curl").is_none() {
+            return;
+        }
+        let r = FakeRelease::new("checksums");
+        let t = r.target();
+        r.publish("v1.1.0", "#!/bin/sh\necho 'cvenv 1.1.0'\n", false);
+        fs::remove_file(
+            r.root
+                .join("releases/download/v1.1.0/cvenv-test-triple.sha256"),
+        )
+        .unwrap();
+        let e = install_release(&r.base(), "v1.1.0", "test-triple", &t, false).unwrap_err();
+        assert!(format!("{:#}", e).contains("checksum"), "{:#}", e);
+        assert_eq!(fs::read_to_string(&t).unwrap(), "old binary");
+
+        r.publish("v1.2.0", "#!/bin/sh\necho 'cvenv 1.2.0'\n", false);
+        let sum_path = r
+            .root
+            .join("releases/download/v1.2.0/cvenv-test-triple.sha256");
+        let upper = fs::read_to_string(&sum_path).unwrap().to_uppercase();
+        fs::write(&sum_path, upper).unwrap();
+        let v = install_release(&r.base(), "v1.2.0", "test-triple", &t, false).unwrap();
+        assert_eq!(v, "cvenv 1.2.0");
+        assert!(no_leftovers(t.parent().unwrap()));
+    }
+
+    #[test]
+    fn attestation_checks_args_and_auth_hints() {
+        use std::io::Write;
+        let write_exec = |p: &Path, body: &str| {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+                .arg(p)
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(body.as_bytes())
+                .unwrap();
+            assert!(child.wait().unwrap().success());
+        };
+        let r = FakeRelease::new("gh-stub");
+        let bin = r.target();
+        let args_log = r.root.join("gh-args.txt");
+        let gh_ok = r.root.join("gh-ok");
+        write_exec(
+            &gh_ok,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nexit 0\n",
+                crate::util::qp(&args_log)
+            ),
+        );
+        check_attestation(&gh_ok, &bin, "owner/cvenv").unwrap();
+        let got: Vec<String> = fs::read_to_string(&args_log)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                "attestation",
+                "verify",
+                bin.to_str().unwrap(),
+                "--repo",
+                "owner/cvenv",
+                "--signer-workflow",
+                "owner/cvenv/.github/workflows/ci.yml",
+            ]
+        );
+
+        let gh_auth = r.root.join("gh-auth");
+        write_exec(
+            &gh_auth,
+            "#!/bin/sh\necho 'HTTP 401: bad token' >&2\nexit 1\n",
+        );
+        let err = format!(
+            "{:#}",
+            check_attestation(&gh_auth, &bin, "o/r").unwrap_err()
+        );
+        assert!(err.contains("gh auth login"), "{}", err);
+
+        let gh_fail = r.root.join("gh-fail");
+        write_exec(&gh_fail, "#!/bin/sh\necho 'digest mismatch' >&2\nexit 1\n");
+        let err = format!(
+            "{:#}",
+            check_attestation(&gh_fail, &bin, "o/r").unwrap_err()
+        );
+        assert!(
+            err.contains("digest mismatch") && !err.contains("gh auth login"),
+            "{}",
+            err
+        );
     }
 }
