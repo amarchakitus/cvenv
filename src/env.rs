@@ -1546,6 +1546,7 @@ pub fn cuda_requirement(env: &Env) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TempDir;
 
     fn rec(path: &Path) -> Record {
         Record {
@@ -1559,8 +1560,7 @@ mod tests {
 
     #[test]
     fn registry_lookup_by_directory() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-reg-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+        let d = TempDir::new("reg");
         fs::create_dir_all(d.join("real/ml")).unwrap();
         std::os::unix::fs::symlink(d.join("real"), d.join("link")).unwrap();
         let real = realpath(&d.join("real/ml"));
@@ -1577,7 +1577,6 @@ mod tests {
         let mut reg2 = Registry::default();
         reg2.envs.insert("v".into(), rec(&d.join("latest")));
         assert!(registered_at(&reg2, &real).is_none());
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1657,8 +1656,7 @@ mod tests {
 
     #[test]
     fn staleness_never_rewrites_image_json() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-stat-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+        let d = TempDir::new("stat");
         fs::create_dir_all(d.join(ART_DIR)).unwrap();
         fs::write(
             d.join("pixi.toml"),
@@ -1713,24 +1711,25 @@ mod tests {
         // a new build drops the cache
         env.save_meta(&meta).unwrap();
         assert!(!env.art().join(STAT_CACHE).exists());
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn harmless_moves_are_checked_once() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = std::env::temp_dir().join(format!("cvenv-test-moveonce-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+        let d = TempDir::new("moveonce");
         fs::create_dir_all(d.join(ART_DIR)).unwrap();
-        let manifest = "[workspace]\nname = \"t\"\nchannels = [\"conda-forge\"]\n\
-                        platforms = [\"linux-64\"]\n\n[dependencies]\npython = \"*\"\n";
-        fs::write(d.join("pixi.toml"), manifest).unwrap();
-        fs::write(
-            d.join("pixi.lock"),
-            "version: 6\nenvironments:\n  default:\n    packages:\n      linux-64:\n      \
-             - conda: https://conda.anaconda.org/conda-forge/linux-64/python-3.12.0-h0.conda\n",
-        )
-        .unwrap();
+        let plat = crate::cmd::init::host_platform();
+        let manifest = format!(
+            "[workspace]\nname = \"t\"\nchannels = [\"conda-forge\"]\n\
+             platforms = [\"{plat}\"]\n\n[dependencies]\npython = \"*\"\n"
+        );
+        fs::write(d.join("pixi.toml"), &manifest).unwrap();
+        let lock_ok = format!(
+            "version: 6\nenvironments:\n  default:\n    packages:\n      {plat}:\n      \
+             - conda: https://conda.anaconda.org/conda-forge/{plat}/python-3.12.0-h0.conda\n"
+        );
+        let lock_path = d.join("pixi.lock");
+        fs::write(&lock_path, &lock_ok).unwrap();
+        let orig_mtime = fs::metadata(&lock_path).unwrap().modified().unwrap();
         let env = Env::new("t", &rec(&d));
         fs::write(env.art().join(IMAGE_NAME), "").unwrap();
         // built somewhere else: the env was copied here
@@ -1748,12 +1747,25 @@ mod tests {
         let cache: StatCache = read_json(&env.art().join(STAT_CACHE)).unwrap();
         assert_eq!(cache.move_ok.as_ref().unwrap().manifest, env.manifest);
         assert_eq!(cache.stat, meta.stat);
-        // settled: the lock isn't read again (unreadable now, which would count as a path
-        // dependency)
-        fs::set_permissions(d.join("pixi.lock"), fs::Permissions::from_mode(0o000)).unwrap();
+        // settled: overwrite pixi.lock with a path dep of identical length & mtime so
+        // stat_sig matches — proves the cached move_ok skips re-reading the lock (even as root)
+        let mut lock_bad = format!(
+            "version: 6\nenvironments:\n  default:\n    packages:\n      {plat}:\n      - pypi: ./\n#"
+        );
+        assert!(lock_bad.len() < lock_ok.len());
+        lock_bad.push_str(&" ".repeat(lock_ok.len() - lock_bad.len() - 1));
+        lock_bad.push('\n');
+        assert_eq!(lock_bad.len(), lock_ok.len());
+        fs::write(&lock_path, &lock_bad).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&lock_path)
+            .unwrap()
+            .set_modified(orig_mtime)
+            .unwrap();
         assert!(!moved(&env));
-        fs::set_permissions(d.join("pixi.lock"), fs::Permissions::from_mode(0o644)).unwrap();
-        // a task added later (not a dependency change): checked again, and it matters
+        // restore lock and add a task (not a dependency change): checked again, and it matters
+        fs::write(&lock_path, &lock_ok).unwrap();
         fs::write(
             d.join("pixi.toml"),
             format!("{}\n[tasks]\nhi = \"echo hi\"\n", manifest),
@@ -1762,14 +1774,11 @@ mod tests {
         let env = Env::new("t", &rec(&d));
         assert!(moved(&env));
         assert!(moved(&env));
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn plain_pyproject_is_not_a_manifest() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-pyproj-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
+        let d = TempDir::new("pyproj");
         let py = d.join("pyproject.toml");
         fs::write(&py, "[project]\nname = \"demo\"\n").unwrap();
         assert_eq!(find_manifest(&d), None); // a plain PEP 621 project
@@ -1782,14 +1791,11 @@ mod tests {
         assert_eq!(find_manifest(&d), Some(py.clone()));
         fs::write(d.join("pixi.toml"), "").unwrap();
         assert_eq!(find_manifest(&d), Some(d.join("pixi.toml"))); // pixi.toml first
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn tasks_of_the_selected_environment() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-tasks-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
+        let d = TempDir::new("tasks");
         let write = |extra: &str| {
             fs::write(
                 d.join("pixi.toml"),
@@ -1813,14 +1819,11 @@ mod tests {
         assert_eq!(tasks("ci"), ["check"]); // no-default-feature: no top-level tasks
         write("[environments]\ndefault = [\"gpu\"]\n");
         assert_eq!(tasks("default"), ["top", "train"]); // an explicit `default` counts
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn tasks_of_this_platform_only() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-tplat-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
+        let d = TempDir::new("tplat");
         fs::write(
             d.join("pixi.toml"),
             "[workspace]\nname = \"t\"\n[tasks]\ntop = \"echo\"\n\
@@ -1841,7 +1844,6 @@ mod tests {
         assert_eq!(names("default", "linux-aarch64"), ["arm", "posix", "top"]);
         assert_eq!(names("f", "linux-64"), ["flinux", "posix", "top", "x86"]);
         assert_eq!(names("f", "osx-arm64"), ["mac", "posix", "top"]);
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1876,9 +1878,7 @@ mod tests {
 
     #[test]
     fn moves_matter_for_tasks_and_path_deps_only() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-mmatter-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
+        let d = TempDir::new("mmatter");
         let e = Env::new("t", &rec(&d));
         fs::write(d.join("pixi.toml"), "[workspace]\nname = \"t\"\n").unwrap();
         // no lock: can't tell
@@ -1930,20 +1930,39 @@ mod tests {
             move_matters(&Env::new("t", &rec(&d))),
             Some(MoveBreaks::Tasks)
         );
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn moved_check_resolves_symlinks() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-moved-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+    fn moved_from_resolves_symlinks() {
+        let d = TempDir::new("moved");
         fs::create_dir_all(d.join("real/proj")).unwrap();
         std::os::unix::fs::symlink(d.join("real"), d.join("home")).unwrap();
-        // built through the symlink, now resolved canonically (or the other way round)
-        let built = d.join("home/proj/pixi.toml");
-        let now = realpath(&d.join("real/proj")).join("pixi.toml");
-        assert!(crate::util::same_path(&built, &now));
-        assert!(crate::util::same_path(&now, &built));
-        let _ = fs::remove_dir_all(&d);
+        let real_manifest = realpath(&d.join("real/proj")).join("pixi.toml");
+        fs::write(&real_manifest, "[workspace]\nname = \"p\"\n").unwrap();
+        // built through the symlink, now selected through its real path: not moved
+        let env = Env::new(
+            "p",
+            &Record {
+                path: d.join("real/proj"),
+                manifest: real_manifest.clone(),
+                kind: Kind::Pixi,
+                pixi_env: "default".into(),
+                created: None,
+            },
+        );
+        let meta_via_link = Meta {
+            manifest: d.join("home/proj/pixi.toml"),
+            ..Default::default()
+        };
+        assert_eq!(moved_from(&env, &meta_via_link), None);
+        // built at a different directory: reported as moved
+        let meta_elsewhere = Meta {
+            manifest: d.join("other/proj/pixi.toml"),
+            ..Default::default()
+        };
+        assert_eq!(
+            moved_from(&env, &meta_elsewhere),
+            Some(d.join("other/proj/pixi.toml"))
+        );
     }
 }

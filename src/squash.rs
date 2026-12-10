@@ -369,8 +369,24 @@ fn wait_mounted(mnt: &Path, timeout: Duration) -> bool {
 
 /// `force_nonempty`: retrying after FUSE refused a non-empty mount point (see `mount_options`).
 fn squashfuse_args(sq: &Path, mnt: &Path, force_nonempty: bool) -> Vec<String> {
+    squashfuse_args_with(
+        sq,
+        mnt,
+        force_nonempty,
+        &squashfuse_help(sq),
+        mount_timeout(),
+    )
+}
+
+fn squashfuse_args_with(
+    sq: &Path,
+    mnt: &Path,
+    force_nonempty: bool,
+    help: &str,
+    timeout: u64,
+) -> Vec<String> {
     let nonempty = dir_has_entries(mnt) && (force_nonempty || fuse_major(sq) == Some(2));
-    mount_options(&squashfuse_help(sq), mount_timeout(), nonempty, sq)
+    mount_options(help, timeout, nonempty, sq)
 }
 
 fn dir_has_entries(d: &Path) -> bool {
@@ -1685,7 +1701,10 @@ pub fn retire_mount(mnt: &Path) {
 /// directories (rmdir) that are not mounted on this node, plus leftover build symlinks whose
 /// scratch directory is gone. Safe to run at any time.
 pub fn gc_mount_root(root: &Path) {
-    let keep = retention();
+    gc_mount_root_with(root, retention());
+}
+
+fn gc_mount_root_with(root: &Path, keep: Duration) {
     let Ok(ids) = fs::read_dir(root) else { return };
     for id in ids.filter_map(|e| e.ok()) {
         if !id.file_type().map(|t| t.is_dir()).unwrap_or(false) {
@@ -1774,6 +1793,7 @@ pub fn remove_artifacts(env: &Env, current: Option<&Meta>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TempDir;
 
     #[test]
     fn sharing_was_recorded_from_0_6() {
@@ -1822,8 +1842,7 @@ mod tests {
 
     #[test]
     fn mount_root_gc() {
-        let root = std::env::temp_dir().join(format!("cvenv-test-gc-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = TempDir::new("gc");
         let id = root.join("0123456789abcdef");
         let old = std::time::SystemTime::now() - Duration::from_secs(30 * 86400);
         let mk = |build: &str, retired_at: Option<std::time::SystemTime>| {
@@ -1856,9 +1875,10 @@ mod tests {
         // dangling but recent: may be a build running on another node
         std::os::unix::fs::symlink(root.join("other-node-scratch"), id.join("remote-build"))
             .unwrap();
-        std::os::unix::fs::symlink(&root, id.join("running-build")).unwrap(); // target exists: kept
+        std::os::unix::fs::symlink(root.path(), id.join("running-build")).unwrap(); // target exists: kept
 
-        gc_mount_root(&root);
+        let keep = Duration::from_secs(DEFAULT_MOUNT_RETENTION_DAYS * 86400);
+        gc_mount_root_with(&root, keep);
         assert!(!id.join("old-retired").exists() && !id.join("old-retired.retired").exists());
         assert!(id.join("new-retired").is_dir() && id.join("new-retired.retired").exists());
         assert!(id.join("old-busy").is_dir() && id.join("old-busy.retired").exists());
@@ -1871,9 +1891,8 @@ mod tests {
         // once everything is gone, the env's directory goes too
         let empty = root.join("fedcba9876543210");
         fs::create_dir_all(&empty).unwrap();
-        gc_mount_root(&root);
+        gc_mount_root_with(&root, keep);
         assert!(!empty.exists() && id.exists());
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// lutimes(2): the mtime of the symlink itself
@@ -1912,8 +1931,7 @@ mod tests {
 
     #[test]
     fn fuse_version_of_a_squashfuse() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-fusever-{}", std::process::id()));
-        fs::create_dir_all(&d).unwrap();
+        let d = TempDir::new("fusever");
         let bin = |name: &str, content: &[u8]| {
             let p = d.join(name);
             fs::write(&p, content).unwrap();
@@ -1933,33 +1951,34 @@ mod tests {
         // a FUSE 2 mount point only gets -o nonempty when it isn't empty
         let mnt = d.join("mnt");
         fs::create_dir_all(&mnt).unwrap();
+        let help = "squashfuse 0.6.1\n    -o timeout=N\n";
         let f2 = d.join("f2");
-        assert!(!squashfuse_args(&f2, &mnt, false)
+        assert!(!squashfuse_args_with(&f2, &mnt, false, help, 600)
             .concat()
             .contains("nonempty"));
         fs::write(mnt.join(".cvenv-wrapped"), "").unwrap();
-        assert!(squashfuse_args(&f2, &mnt, false)
+        assert!(squashfuse_args_with(&f2, &mnt, false, help, 600)
             .concat()
             .contains("nonempty"));
-        assert!(!squashfuse_args(&d.join("f3"), &mnt, false)
+        assert!(!squashfuse_args_with(&d.join("f3"), &mnt, false, help, 600)
             .concat()
             .contains("nonempty"));
-        assert!(squashfuse_args(&d.join("static"), &mnt, true)
-            .concat()
-            .contains("nonempty"));
-        let _ = fs::remove_dir_all(&d);
+        assert!(
+            squashfuse_args_with(&d.join("static"), &mnt, true, help, 600)
+                .concat()
+                .contains("nonempty")
+        );
     }
 
     #[test]
     fn mount_points_are_made_enterable() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("cvenv-test-enter-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = TempDir::new("enter");
         let mnt = root.join("id").join("build");
         fs::create_dir_all(&mnt).unwrap();
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         let set = |p: &Path, m: u32| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
-        for d in [&root, &root.join("id"), &mnt] {
+        for d in [root.path(), &root.join("id"), &mnt] {
             set(d, 0o700);
         }
         let denied = || anyhow!("fusermount3: mount failed: Permission denied");
@@ -1998,7 +2017,6 @@ mod tests {
         assert_eq!(mode(&mnt), 0o775);
         let e = permission_hint(denied(), &mnt, true);
         assert!(!format!("{:#}", e).contains("can't enter"), "{:#}", e);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2021,23 +2039,24 @@ mod tests {
 
     #[test]
     fn distro_lib_dirs() {
-        let root = std::env::temp_dir().join(format!("cvenv-test-sqfs-{}", std::process::id()));
+        let root_tmp = TempDir::new("sqfs");
         let triple = format!("{}-linux-gnu", std::env::consts::ARCH);
-        fs::create_dir_all(root.join("usr/bin")).unwrap();
-        fs::create_dir_all(root.join("usr/lib").join(&triple)).unwrap();
-        fs::create_dir_all(root.join("lib").join(&triple)).unwrap();
+        fs::create_dir_all(root_tmp.join("usr/bin")).unwrap();
+        fs::create_dir_all(root_tmp.join("usr/lib").join(&triple)).unwrap();
+        fs::create_dir_all(root_tmp.join("lib").join(&triple)).unwrap();
         fs::write(
-            root.join("usr/lib")
+            root_tmp
+                .join("usr/lib")
                 .join(&triple)
                 .join("libsquashfuse_ll.so.0"),
             "",
         )
         .unwrap();
-        fs::write(root.join("lib").join(&triple).join("libfuse3.so.3"), "").unwrap();
-        let bin = root.join("usr/bin/squashfuse_ll");
+        fs::write(root_tmp.join("lib").join(&triple).join("libfuse3.so.3"), "").unwrap();
+        let bin = root_tmp.join("usr/bin/squashfuse_ll");
         fs::write(&bin, "").unwrap();
         let dirs = squashfuse_lib_dirs(&bin);
-        let root = realpath(&root);
+        let root = realpath(&root_tmp);
         assert!(dirs.contains(&root.join("usr/lib").join(&triple)));
         assert!(dirs.contains(&root.join("lib").join(&triple)));
         assert!(squashfuse_lib_dirs(Path::new("/usr/bin/squashfuse_ll")).is_empty());
@@ -2050,6 +2069,5 @@ mod tests {
         fs::write(root.join("other/local/lib/libz.so.1"), "").unwrap();
         fs::write(plain.join("squashfuse_ll"), "").unwrap();
         assert!(squashfuse_lib_dirs(&plain.join("squashfuse_ll")).is_empty());
-        let _ = fs::remove_dir_all(&root);
     }
 }

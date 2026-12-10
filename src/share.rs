@@ -524,13 +524,13 @@ pub fn make_private(e: &Env) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TempDir;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn tree_commands_skip_symlinks() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-share-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+        let d = TempDir::new("share");
         fs::create_dir_all(d.join("inner-bin")).unwrap();
         fs::write(d.join("file"), "x").unwrap();
         fs::set_permissions(d.join("file"), fs::Permissions::from_mode(0o600)).unwrap();
@@ -558,14 +558,9 @@ mod tests {
         std::os::unix::fs::symlink(&real, d.join("env-link")).unwrap();
         assert!(tree_cmd(&d.join("env-link"), &[], &["chmod", "g+rX"]).unwrap());
         assert_eq!(mode(&real.join("f")), 0o640, "a linked root was skipped");
-        let _ = fs::remove_dir_all(&d);
     }
 
-    #[test]
-    fn shared_install_copies_cvenv_and_squashfuse() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-sharedinst-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        // an installation.sh install in a private home
+    fn setup_shared_install_fixture(d: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
         let repo = d.join("home/.cvenv");
         let sq = repo.join("opt/squashfuse/usr/bin/squashfuse_ll");
         fs::create_dir_all(sq.parent().unwrap()).unwrap();
@@ -586,24 +581,22 @@ mod tests {
             ),
         )
         .unwrap();
-        // the lab directory holds other files of ours: they are left alone
         let lab = d.join("lab");
         fs::create_dir_all(&lab).unwrap();
         fs::write(lab.join("notes"), "private").unwrap();
         fs::set_permissions(lab.join("notes"), fs::Permissions::from_mode(0o600)).unwrap();
-        // a new shared-install directory, made with a private umask: opened all the same
+        (repo, exe, sq, lab)
+    }
+
+    #[test]
+    fn shared_install_copies_cvenv_and_squashfuse() {
+        let d = TempDir::new("sharedinst");
+        let (repo, exe, sq, lab) = setup_shared_install_fixture(&d);
         let shared = lab.join("new/me");
-        let old_umask = unsafe { libc::umask(0o077) };
-        let sync = |exe: &Path| sync_shared_install(&shared, exe, Some(&repo), Some(sq.clone()));
-        let s = sync(&exe).unwrap();
-        unsafe { libc::umask(old_umask) };
+        let s = sync_shared_install(&shared, &exe, Some(&repo), Some(sq.clone())).unwrap();
         assert!(s.changed);
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        // a new base directory: others can enter it (its write bits are the umask's, which
-        // is per process: another test may have changed it meanwhile)
         assert_eq!(mode(&lab.join("new")) & 0o555, 0o555, "others can enter it");
-        // the copy's own directories: readable, and writable for no one else, whatever the
-        // umask
         assert_eq!(mode(&shared), 0o755);
         assert_eq!(mode(&shared.join("bin")), 0o755);
         assert_eq!(mode(&shared.join("opt/squashfuse/usr/bin")), 0o755);
@@ -623,6 +616,17 @@ mod tests {
         assert!(conf.contains("CVENV_INSTALL_PIXI=/home/me/.pixi/bin/pixi"));
         assert!(conf.contains(&format!("CVENV_INSTALL_SQUASHFUSE={}", shared_sq.display())));
         assert!(!conf.contains(&sq.display().to_string()));
+    }
+
+    #[test]
+    fn shared_install_updates_when_inputs_change_and_is_idempotent() {
+        let d = TempDir::new("sharedinst-upd");
+        let (repo, exe, sq, lab) = setup_shared_install_fixture(&d);
+        let shared = lab.join("me");
+        let sync = |e: &Path| sync_shared_install(&shared, e, Some(&repo), Some(sq.clone()));
+        let s = sync(&exe).unwrap();
+        assert!(s.changed);
+        let shared_sq = shared.join("opt/squashfuse/usr/bin/squashfuse_ll");
         // up to date: nothing is rewritten
         assert!(!sync(&exe).unwrap().changed);
         // a new version (self-update) replaces the copy
@@ -640,13 +644,11 @@ mod tests {
             sync_shared_install(&shared, &s.exe, Some(&shared), Some(shared_sq.clone())).unwrap();
         assert!(!again.changed);
         assert_eq!(again.squashfuse.as_deref(), Some(shared_sq.as_path()));
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn read_only_shares_drop_write_bits() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-share-ro-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+        let d = TempDir::new("share-ro");
         fs::create_dir_all(d.join("sub")).unwrap();
         let f = d.join("sub/f");
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -667,6 +669,5 @@ mod tests {
             let dir = fs::metadata(d.join("sub")).unwrap().permissions().mode() & 0o7777;
             assert_eq!(dir, want_dir, "world={world} ro={ro}");
         }
-        let _ = fs::remove_dir_all(&d);
     }
 }

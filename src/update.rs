@@ -651,17 +651,12 @@ mod tests {
 
     /// A fake release directory served through file:// URLs (curl supports them).
     struct FakeRelease {
-        root: PathBuf,
+        root: crate::test_support::TempDir,
     }
 
     impl FakeRelease {
         fn new(name: &str) -> FakeRelease {
-            let root = std::env::temp_dir().join(format!(
-                "cvenv-test-update-{}-{}",
-                name,
-                std::process::id()
-            ));
-            let _ = fs::remove_dir_all(&root);
+            let root = crate::test_support::TempDir::new(&format!("update-{}", name));
             fs::create_dir_all(root.join("install")).unwrap();
             FakeRelease { root }
         }
@@ -691,12 +686,6 @@ mod tests {
                 fs::write(&t, "old binary").unwrap();
             }
             t
-        }
-    }
-
-    impl Drop for FakeRelease {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
         }
     }
 
@@ -812,27 +801,12 @@ mod tests {
 
     #[test]
     fn attestation_checks_args_and_auth_hints() {
-        use std::io::Write;
-        let write_exec = |p: &Path, body: &str| {
-            let mut child = Command::new("/bin/sh")
-                .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
-                .arg(p)
-                .stdin(Stdio::piped())
-                .spawn()
-                .unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(body.as_bytes())
-                .unwrap();
-            assert!(child.wait().unwrap().success());
-        };
+        use crate::test_support::write_executable;
         let r = FakeRelease::new("gh-stub");
         let bin = r.target();
         let args_log = r.root.join("gh-args.txt");
         let gh_ok = r.root.join("gh-ok");
-        write_exec(
+        write_executable(
             &gh_ok,
             &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nexit 0\n",
@@ -859,7 +833,7 @@ mod tests {
         );
 
         let gh_auth = r.root.join("gh-auth");
-        write_exec(
+        write_executable(
             &gh_auth,
             "#!/bin/sh\necho 'HTTP 401: bad token' >&2\nexit 1\n",
         );
@@ -870,7 +844,7 @@ mod tests {
         assert!(err.contains("gh auth login"), "{}", err);
 
         let gh_fail = r.root.join("gh-fail");
-        write_exec(&gh_fail, "#!/bin/sh\necho 'digest mismatch' >&2\nexit 1\n");
+        write_executable(&gh_fail, "#!/bin/sh\necho 'digest mismatch' >&2\nexit 1\n");
         let err = format!(
             "{:#}",
             check_attestation(&gh_fail, &bin, "o/r").unwrap_err()

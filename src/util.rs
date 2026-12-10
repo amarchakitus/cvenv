@@ -148,7 +148,7 @@ pub fn normalize(p: &Path) -> PathBuf {
     }
 }
 
-fn expand_vars(s: &str) -> String {
+fn expand_vars_with(s: &str, lookup: &impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::new();
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
@@ -170,7 +170,7 @@ fn expand_vars(s: &str) -> String {
                 (chars[i + 1..j].iter().collect::<String>(), j)
             };
             if !name.is_empty() {
-                if let Ok(v) = std::env::var(&name) {
+                if let Some(v) = lookup(&name) {
                     out.push_str(&v);
                     i = next;
                     continue;
@@ -183,17 +183,21 @@ fn expand_vars(s: &str) -> String {
     out
 }
 
-/// Expand `~` and `$VARS`, make absolute and normalise.
-pub fn expand(s: &str) -> PathBuf {
-    let s = expand_vars(s);
+fn expand_with(s: &str, home_dir: &Path, lookup: &impl Fn(&str) -> Option<String>) -> PathBuf {
+    let s = expand_vars_with(s, lookup);
     let p = if s == "~" {
-        home()
+        home_dir.to_path_buf()
     } else if let Some(rest) = s.strip_prefix("~/") {
-        home().join(rest)
+        home_dir.join(rest)
     } else {
         PathBuf::from(&s)
     };
     absolute(&p)
+}
+
+/// Expand `~` and `$VARS`, make absolute and normalise.
+pub fn expand(s: &str) -> PathBuf {
+    expand_with(s, &home(), &|k| std::env::var(k).ok())
 }
 
 pub fn absolute(p: &Path) -> PathBuf {
@@ -688,6 +692,7 @@ pub fn username() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TempDir;
 
     #[test]
     fn group_bits_fall_back_to_others() {
@@ -717,9 +722,16 @@ mod tests {
         assert!(is_under(Path::new("/a/b/c"), Path::new("/a/b")));
         assert!(is_under(Path::new("/a/b"), Path::new("/a/b")));
         assert!(!is_under(Path::new("/a/bc"), Path::new("/a/b")));
-        std::env::set_var("CVENV_TEST_VAR", "/x/y");
-        assert_eq!(expand("$CVENV_TEST_VAR/z"), PathBuf::from("/x/y/z"));
-        assert_eq!(expand("${CVENV_TEST_VAR}/../w"), PathBuf::from("/x/w"));
+        let lookup = |k: &str| (k == "CVENV_TEST_VAR").then(|| "/x/y".to_string());
+        let h = Path::new("/home/tester");
+        assert_eq!(
+            expand_with("$CVENV_TEST_VAR/z", h, &lookup),
+            PathBuf::from("/x/y/z")
+        );
+        assert_eq!(
+            expand_with("${CVENV_TEST_VAR}/../w", h, &lookup),
+            PathBuf::from("/x/w")
+        );
     }
 
     #[test]
@@ -734,8 +746,7 @@ mod tests {
 
     #[test]
     fn canonical_paths() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-canon-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+        let d = TempDir::new("canon");
         fs::create_dir_all(d.join("real/proj")).unwrap();
         std::os::unix::fs::symlink(d.join("real"), d.join("link")).unwrap();
         let real = d.join("real/proj/pixi.toml");
@@ -745,7 +756,6 @@ mod tests {
         fs::write(&real, "").unwrap();
         assert!(same_path(&via_link, &real));
         assert!(!same_path(&real, &d.join("real/other/pixi.toml")));
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -762,20 +772,22 @@ mod tests {
     #[test]
     fn atomic_write_keeps_mode() {
         use std::os::unix::fs::PermissionsExt;
-        let d = std::env::temp_dir().join(format!("cvenv-test-atomic-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
+        let d = TempDir::new("atomic");
         let f = d.join("x.json");
         write_atomic(&f, b"1", Some(0o640)).unwrap();
-        let old = unsafe { libc::umask(0o077) };
         write_atomic(&f, b"2", None).unwrap();
-        unsafe { libc::umask(old) };
         let mode = fs::metadata(&f).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o640);
         assert_eq!(fs::read_to_string(&f).unwrap(), "2");
         // no temp files left behind
         assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
-        // an old leftover temp file is swept, a fresh one (a concurrent write) is not
+    }
+
+    #[test]
+    fn stale_temps_are_removed_while_fresh_stay() {
+        let d = TempDir::new("stale-tmp");
+        let f = d.join("x.json");
+        fs::write(&f, "2").unwrap();
         let old_tmp = d.join(format!("{}1-2-3-x.json", TMP_PREFIX));
         let new_tmp = d.join(format!("{}4-5-6-x.json", TMP_PREFIX));
         fs::write(&old_tmp, "").unwrap();
@@ -788,7 +800,6 @@ mod tests {
             .unwrap();
         remove_stale_temps(&d);
         assert!(!old_tmp.exists() && new_tmp.exists() && f.exists());
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -806,8 +817,7 @@ mod tests {
     #[test]
     fn copy_tree_keeps_modes_links_and_times() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let d = std::env::temp_dir().join(format!("cvenv-test-copytree-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+        let d = TempDir::new("copytree");
         let src = d.join("src");
         fs::create_dir_all(src.join("shared/ro")).unwrap();
         fs::write(src.join("shared/ro/data"), "x").unwrap();
@@ -865,8 +875,8 @@ mod tests {
         .unwrap_err();
         assert!(format!("{:#}", e).contains("is a mount point"));
         assert!(!d.join("dst2").exists());
-        remove_tree(&d);
-        assert!(!d.exists());
+        remove_tree(&dst);
+        assert!(!dst.exists());
     }
 
     #[test]

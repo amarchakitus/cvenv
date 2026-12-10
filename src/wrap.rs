@@ -1200,16 +1200,18 @@ mod tests {
         ));
         assert!(!same_base_image("docker://ubuntu:24.04", "ubuntu:24.04"));
         // a directory, with or without the prefix (or a .sif name)
-        let d = std::env::temp_dir().join(format!("cvenv-test-sandbox-{}.sif", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        assert_eq!(local_base_dir(&d.display().to_string()), Some(d.clone()));
+        let d = crate::test_support::TempDir::new("sandbox");
+        let sif_dir = d.join("img.sif");
+        fs::create_dir_all(&sif_dir).unwrap();
         assert_eq!(
-            local_base_dir(&format!("localimage://{}", d.display())),
-            Some(d.clone())
+            local_base_dir(&sif_dir.display().to_string()),
+            Some(sif_dir.clone())
+        );
+        assert_eq!(
+            local_base_dir(&format!("localimage://{}", sif_dir.display())),
+            Some(sif_dir)
         );
         assert_eq!(local_base_dir("docker://ubuntu:24.04"), None);
-        let _ = fs::remove_dir_all(&d);
         assert_eq!(
             stored_base_image("base.sif"),
             format!("localimage://{}", cwd.join("base.sif").display())

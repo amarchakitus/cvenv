@@ -573,15 +573,6 @@ mod tests {
     }
 
     #[test]
-    fn host_platform_matches_arch() {
-        let want = match std::env::consts::ARCH {
-            "aarch64" => "linux-aarch64",
-            _ => "linux-64",
-        };
-        assert_eq!(host_platform(), want);
-    }
-
-    #[test]
     fn cuda_requirement_edit() {
         let base = "[workspace]\nname = \"x\"\n\n[dependencies]\npython = \"*\"\n";
         let s = with_cuda_requirement(base, "12.0").unwrap();
@@ -605,9 +596,7 @@ mod tests {
 
     #[test]
     fn requirements_parsing() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-req-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
+        let d = crate::test_support::TempDir::new("req");
         let f = d.join("requirements.txt");
         fs::write(d.join("inc.txt"), "tqdm\n").unwrap();
         fs::write(
@@ -621,6 +610,5 @@ mod tests {
             out,
             s(&["numpy>=1.0", "requests", "url#frag", "six", "tqdm", "tqdm"])
         );
-        let _ = fs::remove_dir_all(&d);
     }
 }

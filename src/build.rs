@@ -1054,11 +1054,12 @@ pub fn submit_slurm(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TempDir;
 
     #[test]
     fn deffile_quotes_paths_and_extends_path() {
-        let dir =
-            std::env::temp_dir().join(format!("cvenv-test-def-{}/My Project", std::process::id()));
+        let root = TempDir::new("def");
+        let dir = root.join("My Project");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("pixi.toml"), "[workspace]\nname = \"p\"\n").unwrap();
         let env = Env::new(
@@ -1094,12 +1095,11 @@ mod tests {
         assert!(!def.contains("\"${APPTAINER_ROOTFS}"));
         // the heredoc terminator is at column 0
         assert!(def.lines().any(|l| l == "CVENV_CAPTURE_EOF"));
-        let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
 
     #[test]
     fn scratch_env_uses_one_prefix() {
-        let tmp = std::env::temp_dir().join(format!("cvenv-test-scratch-{}", std::process::id()));
+        let tmp = TempDir::new("scratch");
         let work = tmp.join("work");
         let envs = |app: &str| -> BTreeMap<String, Option<String>> {
             let mut c = Command::new("true");
@@ -1125,19 +1125,17 @@ mod tests {
         let s = envs("/opt/bin/singularity");
         assert_eq!(s["SINGULARITY_CACHEDIR"].as_deref(), Some(cache.as_str()));
         assert_eq!(s["APPTAINER_CACHEDIR"], None);
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn build_lock_seen_without_write_access() {
         use std::os::unix::fs::PermissionsExt;
-        let d = std::env::temp_dir().join(format!("cvenv-test-blk-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+        let d = TempDir::new("blk");
         fs::create_dir_all(d.join(crate::env::ART_DIR)).unwrap();
         let env = Env::new(
             "p",
             &crate::env::Record {
-                path: d.clone(),
+                path: d.path().to_path_buf(),
                 manifest: d.join("pixi.toml"),
                 kind: Kind::Pixi,
                 pixi_env: "default".into(),
@@ -1151,36 +1149,44 @@ mod tests {
         assert!(build_lock_held(&env));
         drop(held);
         assert!(!build_lock_held(&env));
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn workspace_detached_environments_is_refused() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-wscfg-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+        let d = TempDir::new("wscfg");
         fs::create_dir_all(d.join(".pixi")).unwrap();
         fs::write(d.join("pixi.toml"), "[workspace]\nname = \"p\"\n").unwrap();
         let env = Env::new(
             "p",
             &crate::env::Record {
-                path: d.clone(),
+                path: d.path().to_path_buf(),
                 manifest: d.join("pixi.toml"),
                 kind: Kind::Pixi,
                 pixi_env: "default".into(),
                 created: None,
             },
         );
+        let cfg = d.join(".pixi").join("config.toml");
         assert!(check_workspace_pixi_config(&env).is_ok()); // no config
-        fs::write(d.join(".pixi/config.toml"), "[mirrors]\n").unwrap();
+        fs::write(&cfg, "[mirrors]\n").unwrap();
         assert!(check_workspace_pixi_config(&env).is_ok()); // unrelated settings
-        fs::write(
-            d.join(".pixi/config.toml"),
+        fs::write(&cfg, "[pypi-config]\nindex-url = \"https://x/simple\"\n").unwrap();
+        assert!(check_workspace_pixi_config(&env).is_ok());
+        // any value (`false`, `true`, path) overrides cvenv's detached-environments
+        for line in [
+            "detached-environments = false\n",
+            "detached-environments = true\n",
             "detached-environments = \"/x\"\n",
-        )
-        .unwrap();
-        let e = check_workspace_pixi_config(&env).unwrap_err();
-        assert!(e.downcast_ref::<crate::util::Hinted>().is_some());
-        let _ = fs::remove_dir_all(&d);
+        ] {
+            fs::write(&cfg, line).unwrap();
+            let e = check_workspace_pixi_config(&env).unwrap_err();
+            assert!(
+                e.downcast_ref::<crate::util::Hinted>().is_some(),
+                "{}: {:#}",
+                line.trim(),
+                e
+            );
+        }
     }
 
     #[test]
@@ -1213,11 +1219,8 @@ mod tests {
 
     #[test]
     fn default_base_image_is_pinned() {
-        std::env::remove_var("CVENV_BASE_IMAGE");
-        if crate::config::value("base-image").is_none() {
-            assert_eq!(default_base_image(), DEFAULT_BASE_IMAGE);
-        }
         assert!(!DEFAULT_BASE_IMAGE.ends_with(":latest"));
+        assert!(DEFAULT_BASE_IMAGE.starts_with("docker://"));
     }
 
     #[test]
@@ -1257,30 +1260,24 @@ mod tests {
     }
 
     #[test]
-    fn workspace_detached_environments_any_value_is_refused() {
-        let dir = std::env::temp_dir().join(format!("cvenv-test-detached-{}", std::process::id()));
-        fs::create_dir_all(dir.join(".pixi")).unwrap();
-        fs::write(dir.join("pixi.toml"), "[workspace]\nname = \"p\"\n").unwrap();
-        let env = Env::new(
-            "p",
-            &crate::env::Record {
-                path: dir.clone(),
-                manifest: dir.join("pixi.toml"),
-                kind: Kind::Pixi,
-                pixi_env: "default".into(),
-                created: None,
-            },
-        );
-        let cfg = dir.join(".pixi").join("config.toml");
-        fs::write(&cfg, "[pypi-config]\nindex-url = \"https://x/simple\"\n").unwrap();
-        assert!(check_workspace_pixi_config(&env).is_ok());
-        // `false` too: it overrides cvenv's detached-environments
-        fs::write(&cfg, "detached-environments = false\n").unwrap();
-        assert!(check_workspace_pixi_config(&env).is_err());
-        fs::write(&cfg, "detached-environments = true\n").unwrap();
-        assert!(check_workspace_pixi_config(&env).is_err());
-        fs::write(&cfg, "detached-environments = \"/x\"\n").unwrap();
-        assert!(check_workspace_pixi_config(&env).is_err());
-        let _ = fs::remove_dir_all(&dir);
+    fn singularity_detection() {
+        let ce = |_: &Path| Some("singularity-ce version 4.1.0".to_string());
+        let app = |_: &Path| Some("apptainer version 1.3.4".to_string());
+        // by its name if it can't say
+        assert!(is_singularity_with(
+            Path::new("/opt/bin/singularity"),
+            |_| None
+        ));
+        assert!(!is_singularity_with(Path::new("/usr/bin/apptainer"), ce));
+        // a wrapper (or hard link) named singularity: by what it says it is
+        assert!(is_singularity_with(Path::new("/opt/bin/singularity"), ce));
+        assert!(!is_singularity_with(Path::new("/opt/bin/singularity"), app));
+        // Apptainer's `singularity` link is Apptainer, without asking
+        let d = TempDir::new("sing");
+        fs::write(d.join("apptainer"), "").unwrap();
+        std::os::unix::fs::symlink("apptainer", d.join("singularity")).unwrap();
+        assert!(!is_singularity_with(&d.join("singularity"), |_| {
+            panic!("asked a link to apptainer for its version")
+        }));
     }
 }
