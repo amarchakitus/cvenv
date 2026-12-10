@@ -107,6 +107,8 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
             key
         );
     }
+    // the default mount root is under the store: changing one may move the other
+    let old_root = (key == "store").then(crate::squash::mount_root);
     match action {
         Some(ConfigAction::Get { .. }) => {
             let v = if key == "store" {
@@ -140,6 +142,17 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
         _ => {
             config::set_value(key, None)?;
             info(&format!("unset {}", key));
+        }
+    }
+    if let Some(old) = old_root {
+        let new = crate::squash::mount_root();
+        if new != old {
+            info(&format!(
+                "the mount root follows store: new squashfuse builds mount under {} \
+                 (`cvenv config set mount-root {}` keeps the old one)",
+                new.display(),
+                crate::util::qp(&old)
+            ));
         }
     }
     Ok(())
