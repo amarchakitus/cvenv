@@ -68,8 +68,8 @@ jobs:
           }
 
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            echo "tag release: build and publish binaries"
-            emit false false true false true false
+            echo "tag release: test, build, and publish binaries"
+            emit false false true true true false
             exit 0
           fi
           if [ "$EVENT" = workflow_dispatch ]; then
@@ -90,18 +90,37 @@ jobs:
           fi
           printf 'changed files:\n%s\n' "$files"
 
-          # True when `f` (Cargo.toml / Cargo.lock) only changed a single `version = "..."` line.
+          # True only when `Cargo.toml` changed solely `[package].version`, or `Cargo.lock`
+          # changed solely the `cvenv` package's `version` (never table-style dependency bumps).
           is_version_only() {
-            local diff_lines count=0 line
-            diff_lines="$(git diff -U0 "$from" "$GITHUB_SHA" -- "$1" | grep -E '^[+-]' | grep -Ev '^(\+\+\+|---)' || true)"
-            [ -n "$diff_lines" ] || return 1
-            while IFS= read -r line; do
-              case "$line" in
-                [-+]version\ =\ \"[0-9]*\") count=$((count + 1)) ;;
-                *) return 1 ;;
-              esac
-            done <<<"$diff_lines"
-            [ "$count" -eq 2 ]
+            python3 - "$1" "$from" "$GITHUB_SHA" <<'PY'
+          import subprocess, sys, tomllib
+
+          path, a, b = sys.argv[1], sys.argv[2], sys.argv[3]
+          try:
+              old = tomllib.loads(subprocess.check_output(["git", "show", f"{a}:{path}"], text=True))
+              new = tomllib.loads(subprocess.check_output(["git", "show", f"{b}:{path}"], text=True))
+          except Exception:
+              sys.exit(1)
+
+          if path == "Cargo.toml":
+              ov = old.get("package", {}).get("version")
+              nv = new.get("package", {}).get("version")
+              if not isinstance(ov, str) or not isinstance(nv, str) or ov == nv:
+                  sys.exit(1)
+              old["package"]["version"] = nv
+              sys.exit(0 if old == new else 1)
+
+          if path == "Cargo.lock":
+              op = [p for p in old.get("package", []) if p.get("name") == "cvenv"]
+              np = [p for p in new.get("package", []) if p.get("name") == "cvenv"]
+              if len(op) != 1 or len(np) != 1 or op[0].get("version") == np[0].get("version"):
+                  sys.exit(1)
+              op[0]["version"] = np[0]["version"]
+              sys.exit(0 if old == new else 1)
+
+          sys.exit(1)
+          PY
           }
 
           if [ "$EVENT" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
