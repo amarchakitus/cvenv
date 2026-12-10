@@ -552,10 +552,8 @@ mod tests {
         assert!(is_shell_string(&s(&["echo a && echo b"])));
         assert!(!is_shell_string(&s(&["python"])));
         assert!(!is_shell_string(&s(&["echo", "a b"]))); // a program and its arguments
-        let d = std::env::temp_dir().join(format!("cvenv-test-sh {}", std::process::id()));
-        fs::create_dir_all(&d).unwrap();
+        let d = crate::test_support::TempDir::new("sh space");
         assert!(!is_shell_string(&s(&[&d.display().to_string()]))); // a path with a space
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

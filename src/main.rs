@@ -18,6 +18,8 @@ mod runtime;
 mod share;
 mod squash;
 mod style;
+#[cfg(test)]
+mod test_support;
 mod update;
 mod util;
 mod wrap;

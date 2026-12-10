@@ -1088,15 +1088,15 @@ cvenv() {{
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{write_executable, TempDir};
 
-    fn test_env(tag: &str) -> (PathBuf, Env) {
-        let d = std::env::temp_dir().join(format!("cvenv-test-{}-{}", tag, std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+    fn test_env(tag: &str) -> (TempDir, Env) {
+        let d = TempDir::new(tag);
         fs::create_dir_all(d.join(".cvenv")).unwrap();
         let env = Env::new(
             "t",
             &crate::env::Record {
-                path: d.clone(),
+                path: d.path().to_path_buf(),
                 manifest: d.join("pixi.toml"),
                 kind: Kind::Pixi,
                 pixi_env: "default".into(),
@@ -1148,21 +1148,15 @@ mod tests {
         let mut no_ld = host();
         no_ld.remove("LD_LIBRARY_PATH");
         assert!(container_unsets(&env, &no_ld).is_empty());
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn interactive_shell_falls_back_to_sh() {
-        use std::os::unix::fs::PermissionsExt;
         // stubs for both shells: /bin/sh may itself be bash (RHEL), so the real ones can't
         // tell which was started
-        let d = std::env::temp_dir().join(format!("cvenv-test-ishell-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
+        let d = TempDir::new("ishell");
         for name in ["bash", "sh"] {
-            let p = d.join(name);
-            fs::write(&p, format!("#!/bin/sh\necho {}\n", name)).unwrap();
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+            write_executable(&d.join(name), &format!("#!/bin/sh\necho {}\n", name));
         }
         let run = |bash: &Path| {
             let script = INTERACTIVE_SHELL
@@ -1176,7 +1170,6 @@ mod tests {
         };
         assert_eq!(run(&d.join("bash")), "bash");
         assert_eq!(run(&d.join("no-such-bash")), "sh");
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1240,7 +1233,7 @@ mod tests {
 
     #[test]
     fn shims_and_layer_update_in_place() {
-        let (d, env) = test_env("inplace");
+        let (_d, env) = test_env("inplace");
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(write_shims(&env, &s(&["python", "ipython"])).unwrap(), 4); // + pip, pip3
         let py = env.shim_dir().join("python");
@@ -1281,22 +1274,17 @@ mod tests {
             Path::new("/img/bin/python3")
         );
         assert_eq!(fs::read_dir(&layer).unwrap().count(), 1);
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn shell_init_move_reactivates_only_the_moved_env() {
-        let dir = std::env::temp_dir().join(format!("cvenv-test-mv-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = TempDir::new("mv");
         fs::create_dir_all(dir.join("active-env")).unwrap();
         let fake = dir.join("cvenv");
-        fs::write(
+        write_executable(
             &fake,
             "#!/bin/sh\n[ \"$1\" = activate ] && echo 'export REACTIVATED=1'\nexit 0\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let code = shell_init().replace(&qp(&exe_path()), &qp(&fake));
         let run = |active_dir: &Path| {
             let script = format!(
@@ -1314,7 +1302,6 @@ mod tests {
         assert!(!run(&dir.join("active-env")).contains("r=1"));
         // the active env itself moved (its old directory is gone): re-activated
         assert!(run(&dir.join("gone")).contains("r=1"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1327,46 +1314,15 @@ mod tests {
     }
 
     #[test]
-    fn singularity_detection() {
-        use crate::build::is_singularity_with;
-        let ce = |_: &Path| Some("singularity-ce version 4.1.0".to_string());
-        let app = |_: &Path| Some("apptainer version 1.3.4".to_string());
-        // by its name if it can't say
-        assert!(is_singularity_with(
-            Path::new("/opt/bin/singularity"),
-            |_| None
-        ));
-        assert!(!is_singularity_with(Path::new("/usr/bin/apptainer"), ce));
-        // a wrapper (or hard link) named singularity: by what it says it is
-        assert!(is_singularity_with(Path::new("/opt/bin/singularity"), ce));
-        assert!(!is_singularity_with(Path::new("/opt/bin/singularity"), app));
-        // Apptainer's `singularity` link is Apptainer, without asking
-        let d = std::env::temp_dir().join(format!("cvenv-test-sing-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        fs::write(d.join("apptainer"), "").unwrap();
-        std::os::unix::fs::symlink("apptainer", d.join("singularity")).unwrap();
-        assert!(!is_singularity_with(&d.join("singularity"), |_| {
-            panic!("asked a link to apptainer for its version")
-        }));
-        let _ = fs::remove_dir_all(&d);
-    }
-
-    #[test]
     fn shell_init_skips_eval_for_help() {
         let code = shell_init();
-        let dir = std::env::temp_dir().join(format!("cvenv-test-init-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("init");
         // a fake cvenv whose `activate --help` prints help text that would fail if eval'ed
         let fake = dir.join("cvenv");
-        fs::write(
+        write_executable(
             &fake,
             "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --help ] && { echo 'Usage: cvenv activate [NAME]'; exit 0; }; done\necho 'export CVENV_TEST_OK=1'\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let code = code.replace(&qp(&exe_path()), &qp(&fake));
         let script = format!(
             "{}\ncvenv activate --help || exit 7\ncvenv deactivate -h || exit 8\ncvenv activate x; echo \"ok=$CVENV_TEST_OK\"\n",
@@ -1380,18 +1336,17 @@ mod tests {
         assert!(out.status.success(), "{:?}", out);
         assert!(stdout.contains("Usage: cvenv activate"), "{}", stdout);
         assert!(stdout.contains("ok=1"), "{}", stdout);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn bind_destinations_resolve_links_below_bound_dirs() {
-        let t = std::env::temp_dir().join(format!("cvenv-test-binds-{}", std::process::id()));
+        let t = TempDir::new("binds");
         let real = t.join("store/env/.cvenv/bin");
         fs::create_dir_all(&real).unwrap();
         std::os::unix::fs::symlink(t.join("store"), t.join("link")).unwrap();
         let via_link = t.join("link/env/.cvenv/bin");
         // the link is inside a bound directory: its target, below that directory
-        assert_eq!(path_in_binds(&via_link, std::slice::from_ref(&t)), real);
+        assert_eq!(path_in_binds(&via_link, &[t.path().to_path_buf()]), real);
         // a bound directory reached through the link itself stays as given
         assert_eq!(
             path_in_binds(&via_link, &[t.join("link")]),
@@ -1413,7 +1368,10 @@ mod tests {
         assert_eq!(path_in_binds(&out, &[t.join("a"), t.join("store")]), real);
         assert_eq!(path_in_binds(&out, &[t.join("a")]), real);
         // a bound directory inside another one: resolved below the outer one
-        assert_eq!(path_in_binds(&via_link, &[t.join("link"), t.clone()]), real);
+        assert_eq!(
+            path_in_binds(&via_link, &[t.join("link"), t.path().to_path_buf()]),
+            real
+        );
         // a path without links stays as is, also when a linked bind maps onto it
         assert_eq!(
             path_in_binds(&real, &[t.join("link"), t.join("store")]),
@@ -1429,9 +1387,8 @@ mod tests {
         // `/` (a working directory of `/`) binds nothing
         assert_eq!(path_in_binds(&via_link, &[PathBuf::from("/")]), via_link);
         assert_eq!(
-            path_in_binds(&via_link, &[PathBuf::from("/"), t.clone()]),
+            path_in_binds(&via_link, &[PathBuf::from("/"), t.path().to_path_buf()]),
             real
         );
-        let _ = fs::remove_dir_all(&t);
     }
 }

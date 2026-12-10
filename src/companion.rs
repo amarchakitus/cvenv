@@ -21,7 +21,10 @@ fn platform() -> &'static str {
 
 /// The env that runs pixi environment `pixi_env` of `primary`'s manifest.
 pub fn companion(primary: &Env, pixi_env: &str) -> Env {
-    let reg = load_registry();
+    companion_in(primary, pixi_env, &load_registry())
+}
+
+fn companion_in(primary: &Env, pixi_env: &str, reg: &crate::env::Registry) -> Env {
     if let Some((n, r)) = reg.envs.iter().find(|(n, r)| {
         r.kind == Kind::Pixi
             && r.pixi_env == pixi_env
@@ -361,7 +364,7 @@ mod tests {
 
     #[test]
     fn plans_run_dependencies_first_and_once() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-plan-{}", std::process::id()));
+        let d = crate::test_support::TempDir::new("plan");
         let e = env_with(&d, MANIFEST);
         let mut all = plan(&e, "default", "all", &[]).unwrap();
         // dependencies (and inputs/outputs) put a task in pixi's task cache
@@ -384,12 +387,11 @@ mod tests {
         );
         assert!(plan(&e, "loop", "a", &[]).is_err()); // a cycle
         assert!(plan(&e, "default", "lint", &[]).is_err()); // not a task of that environment
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn environments_tasks_need() {
-        let d = std::env::temp_dir().join(format!("cvenv-test-compreq-{}", std::process::id()));
+        let d = crate::test_support::TempDir::new("compreq");
         let e = env_with(&d, MANIFEST);
         assert_eq!(task_env(&e, "build").as_deref(), Some("default"));
         assert_eq!(task_env(&e, "train").as_deref(), Some("cuda")); // its default-environment
@@ -399,14 +401,13 @@ mod tests {
             required_envs(&e),
             BTreeSet::from(["ci".to_string(), "cuda".to_string()])
         );
-        let c = companion(&e, "ci");
+        let c = companion_in(&e, "ci", &crate::env::Registry::default());
         assert_eq!(c.name, "p.ci");
         assert_eq!(c.path, e.art().join(COMPANIONS_DIR).join("ci"));
         assert_eq!(c.manifest, e.manifest);
-        assert!(c.rebuild_hint().ends_with("--env p"));
+        assert_eq!(c.companion_of.as_ref().map(|o| o.name.as_str()), Some("p"));
         // no cross-environment tasks: nothing needed
         let e = env_with(&d, "[workspace]\nname = \"t\"\n[tasks]\nx = \"echo\"\n");
         assert!(required_envs(&e).is_empty());
-        let _ = fs::remove_dir_all(&d);
     }
 }
