@@ -73,26 +73,50 @@ fn container_unsets(env: &Env, host: &BTreeMap<String, String>) -> Vec<(String, 
         .collect()
 }
 
-/// A `/bin/sh -c` script that takes the host's entries (its positional arguments, one per
-/// variable) out of each variable in `names`, then runs the command after them. Not just
-/// `unset`: Apptainer adds entries of its own, e.g. /.singularity.d/libs to LD_LIBRARY_PATH,
-/// where `--nv`/`--rocm` put the host's GPU driver libraries; those and the image's stay. A
-/// variable left empty is unset.
-fn unset_script(names: &[String]) -> String {
-    let mut s = String::from("set -f\n");
-    for k in names {
-        s.push_str(&format!(
-            "_cv_h=$1; shift; _cv_o=; _cv_s=$IFS; IFS=:\n\
-             for _cv_p in ${{{k}-}}; do\n\
-             \x20 [ -n \"$_cv_p\" ] || continue\n\
-             \x20 case \":$_cv_h:\" in *\":$_cv_p:\"*) ;; *) _cv_o=${{_cv_o:+$_cv_o:}}$_cv_p ;; esac\n\
-             done\n\
-             IFS=$_cv_s\n\
-             if [ -n \"$_cv_o\" ]; then {k}=$_cv_o; export {k}; else unset {k}; fi\n"
-        ));
+/// The internal command that takes the host's values out of variables inside a container:
+/// `cvenv __unset-env NAME=HOST_VALUE... -- CMD ARGS...` (added by `container_command`).
+pub const UNSET_ENV_CMD: &str = "__unset-env";
+
+/// `cvenv __unset-env`: runs inside the container (this static binary, bound in), so it works
+/// in images without a shell, and apptainer itself keeps its environment. Not a plain unset:
+/// Apptainer adds entries of its own, e.g. /.singularity.d/libs to LD_LIBRARY_PATH, where
+/// `--nv`/`--rocm` put the host's GPU driver libraries; those and the image's stay. Replaces
+/// the process with the command.
+pub fn unset_env_main(args: &[String]) -> Result<()> {
+    let sep = args
+        .iter()
+        .position(|a| a == "--")
+        .ok_or_else(|| anyhow::anyhow!("{}: missing `--` before the command", UNSET_ENV_CMD))?;
+    let (pairs, cmd) = (&args[..sep], &args[sep + 1..]);
+    if cmd.is_empty() {
+        bail!("{}: no command given", UNSET_ENV_CMD);
     }
-    s.push_str("set +f\nunset _cv_h _cv_o _cv_s _cv_p\nexec \"$@\"\n");
-    s
+    for p in pairs {
+        let Some((k, host)) = p.split_once('=') else {
+            bail!("{}: invalid argument '{}'", UNSET_ENV_CMD, p);
+        };
+        match std::env::var(k)
+            .ok()
+            .and_then(|cur| without_host_entries(&cur, host))
+        {
+            Some(v) => std::env::set_var(k, v),
+            None => std::env::remove_var(k),
+        }
+    }
+    let err = Command::new(&cmd[0]).args(&cmd[1..]).exec();
+    Err(err).with_context(|| format!("failed to run {}", cmd[0]))
+}
+
+/// `cur` without the entries of `host` (both `:`-separated lists, a plain value being a list
+/// of one) and without empty entries (the working directory, in a search path). None if
+/// nothing is left.
+fn without_host_entries(cur: &str, host: &str) -> Option<String> {
+    let host: std::collections::HashSet<&str> = host.split(':').collect();
+    let kept: Vec<&str> = cur
+        .split(':')
+        .filter(|p| !p.is_empty() && !host.contains(p))
+        .collect();
+    (!kept.is_empty()).then(|| kept.join(":"))
 }
 
 /// The interactive shell of `cvenv shell` run through `exec`: bash if the image has it.
@@ -566,6 +590,19 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
                 .map(|f| shims.join(f).display().to_string());
         }
     }
+    // `unset-env`: this binary (static: it runs in any image) takes the host's values out
+    // in the container
+    let unset_exe = (!unsets.is_empty() && !args.is_empty()).then(exe_path);
+    if let Some(exe) = &unset_exe {
+        if exe.to_string_lossy().contains([',', ':']) {
+            crate::bail_hint!(
+                "install cvenv under a path without them, or remove `unset-env`",
+                "unset-env needs cvenv bound into the container, but its path {} contains ',' or ':'",
+                exe.display()
+            );
+        }
+        binds.push(format!("{}:{}:ro", exe.display(), exe.display()));
+    }
     for b in binds {
         argv.push("--bind".into());
         argv.push(b);
@@ -617,15 +654,10 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
             args = wrapped;
         }
     }
-    if !unsets.is_empty() && !args.is_empty() {
-        let (names, values): (Vec<String>, Vec<String>) = unsets.into_iter().unzip();
-        let mut wrapped = vec![
-            "/bin/sh".to_string(),
-            "-c".into(),
-            unset_script(&names),
-            "cvenv-unset".into(),
-        ];
-        wrapped.extend(values);
+    if let Some(exe) = unset_exe {
+        let mut wrapped = vec![exe.display().to_string(), UNSET_ENV_CMD.to_string()];
+        wrapped.extend(unsets.into_iter().map(|(k, v)| format!("{}={}", k, v)));
+        wrapped.push("--".into());
         wrapped.extend(args);
         args = wrapped;
     }
@@ -1086,32 +1118,23 @@ mod tests {
     }
 
     #[test]
-    fn unset_script_keeps_apptainer_entries() {
-        // as in the container: the host's entries, plus Apptainer's and the image's
-        let out = std::process::Command::new("/bin/sh")
-            .args([
-                "-c",
-                &unset_script(&["LD_LIBRARY_PATH".into(), "FOO".into(), "BAR".into()]),
-            ])
-            .args(["cvenv-unset", "/sw/a:/sw/b*", "host", "same"])
-            .args([
-                "/bin/sh",
-                "-c",
-                "echo \"${LD_LIBRARY_PATH-unset}|${FOO-unset}|${BAR-unset}|$1\"",
-                "-",
-                "arg",
-            ])
-            .env(
-                "LD_LIBRARY_PATH",
-                "/sw/a::/opt/img/lib:/sw/b*:/.singularity.d/libs",
-            )
-            .env("FOO", "image")
-            .env("BAR", "same")
-            .output()
-            .unwrap();
+    fn host_entries_are_taken_out() {
+        // the host's entries go; Apptainer's and the image's stay
         assert_eq!(
-            String::from_utf8_lossy(&out.stdout).trim(),
-            "/opt/img/lib:/.singularity.d/libs|image|unset|arg"
+            without_host_entries(
+                "/sw/a::/opt/img/lib:/sw/b*:/.singularity.d/libs",
+                "/sw/a:/sw/b*"
+            )
+            .as_deref(),
+            Some("/opt/img/lib:/.singularity.d/libs")
+        );
+        // only host entries (or the host's plain value): unset
+        assert_eq!(without_host_entries("/sw/a", "/sw/a:/sw/b"), None);
+        assert_eq!(without_host_entries("host", "host"), None);
+        // the image's own value of a plain variable stays
+        assert_eq!(
+            without_host_entries("image", "host").as_deref(),
+            Some("image")
         );
     }
 
