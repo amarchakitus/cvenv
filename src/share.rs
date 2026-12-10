@@ -368,7 +368,13 @@ fn sync_shared_install(
                     crate::util::remove_tree(&tmp);
                     return Err(e);
                 }
-                // swap in the new tree: a mount started meanwhile keeps the old binary open
+                // swap in the new tree. A running squashfuse keeps the old files open, but this
+                // isn't atomic: between the two renames there is no tree, and a mount that
+                // starts then (or is still loading its libraries when the old tree is removed)
+                // fails; the next try works. It only happens when installation.sh fetched a new
+                // squashfuse. To close it: versioned directories (opt/<top>-<stamp>) with
+                // install.conf renamed to point at the new one, old ones removed after a grace
+                // period (a lock wouldn't do: flock isn't shared across nodes on every Lustre).
                 let dst = d.join(top);
                 let old = unique_tmp(&d, &format!("{}.old", name));
                 let had_old = fs::rename(&dst, &old).is_ok();
