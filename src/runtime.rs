@@ -735,8 +735,6 @@ fn shim_excluded(name: &str, env: &Env) -> bool {
     matches(&ex)
 }
 
-/// `<shim_dir>/.cvenv-shim` -> the cvenv binary. Every shim is a relative symlink
-/// to it, so re-pointing this one link updates them all.
 /// The cvenv binary the env's shims and activate script run: the `shared-install` copy for a
 /// shared env (others may not reach this one), else this one.
 pub fn shim_exe(env: &Env) -> PathBuf {
@@ -746,6 +744,8 @@ pub fn shim_exe(env: &Env) -> PathBuf {
         .unwrap_or_else(exe_path)
 }
 
+/// `<shim_dir>/.cvenv-shim` -> the cvenv binary (`shim_exe`). Every shim is a relative symlink
+/// to it, so re-pointing this one link updates them all.
 pub fn write_shim_link(env: &Env) -> Result<()> {
     let d = env.shim_dir();
     fs::create_dir_all(&d).with_context(|| format!("creating {}", d.display()))?;
