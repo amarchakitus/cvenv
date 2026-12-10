@@ -142,15 +142,25 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
                     err, name
                 ));
             }
-        } else if moved
-            .meta()
-            .is_some_and(|m| env::moved_from(&moved, &m).is_some() && env::move_breaks(&moved, &m))
-        {
-            // (a harmless move is recorded: commands don't check it again)
-            info(&format!(
-                "editable/path dependencies need `cvenv rebuild --env {}`",
-                name
-            ));
+        } else {
+            match moved.meta() {
+                Some(m) => {
+                    // (a harmless move is recorded: commands don't check it again)
+                    let what =
+                        env::moved_from(&moved, &m).and_then(|_| env::move_breaks(&moved, &m));
+                    if let Some(what) = what {
+                        info(&format!(
+                            "{} need `cvenv rebuild --env {}`",
+                            what.what(),
+                            name
+                        ));
+                    }
+                }
+                None => info(&format!(
+                    "its build metadata is missing: `cvenv rebuild --env {}`",
+                    name
+                )),
+            }
         }
     }
     if was_active {
@@ -327,7 +337,7 @@ pub(crate) fn cmd_register(path: &str, name: Option<&str>) -> Result<()> {
     info(&format!("registered '{}' -> {}", e.name, e.path.display()));
     // a copied env: check its move now, once, rather than on its first commands
     if let Some(m) = e.meta().filter(|m| env::moved_from(&e, m).is_some()) {
-        env::move_breaks(&e, &m);
+        let _ = env::move_breaks(&e, &m);
     }
     if !util::is_writable(&e.art()) {
         info("the env is read-only for you: you can use it, its owner rebuilds it");

@@ -1135,12 +1135,13 @@ pub fn image_staleness(env: &Env) -> Staleness {
         ));
     }
     // a move that breaks nothing isn't worth a warning on every command
-    if let Some(old) = moved_from(env, &meta).filter(|_| move_breaks(env, &meta)) {
+    let moved = moved_from(env, &meta).and_then(|old| Some((old, move_breaks(env, &meta)?)));
+    if let Some((old, what)) = moved {
         s.moved = true;
         s.reasons.push(format!(
-            "env was moved since it was built (from {}); it still works, but pixi tasks and \
-             editable/path dependencies need `{}`",
+            "env was moved since it was built (from {}); it still works, but {} need `{}`",
             old.parent().unwrap_or(Path::new("?")).display(),
+            what.what(),
             env.rebuild_hint()
         ));
     }
@@ -1211,7 +1212,7 @@ pub fn moved_from(env: &Env, meta: &Meta) -> Option<PathBuf> {
 /// (`move_matters`). Checked once: the owner records a harmless move in stat.json, and it is
 /// only checked again when the manifest's path, the manifest or the lock change (a task or a
 /// path dependency added later is found then). Others check on every command.
-pub fn move_breaks(env: &Env, meta: &Meta) -> bool {
+pub fn move_breaks(env: &Env, meta: &Meta) -> Option<MoveBreaks> {
     let path = env.art().join(STAT_CACHE);
     let cache = read_json::<StatCache>(&path)
         .filter(|c| c.built_at == meta.built_at && c.fingerprint == meta.fingerprint);
@@ -1220,10 +1221,10 @@ pub fn move_breaks(env: &Env, meta: &Meta) -> bool {
         stat: stat_sig(env),
     };
     if cache.as_ref().and_then(|c| c.move_ok.as_ref()) == Some(&ok) {
-        return false;
+        return None;
     }
-    if move_matters(env) {
-        return true;
+    if let Some(what) = move_matters(env) {
+        return Some(what);
     }
     if env.is_owner() && crate::util::is_writable(&env.art()) {
         let mut c = cache.unwrap_or_else(|| StatCache {
@@ -1235,17 +1236,46 @@ pub fn move_breaks(env: &Env, meta: &Meta) -> bool {
         c.move_ok = Some(ok);
         let _ = write_json(&path, &c);
     }
-    false
+    None
+}
+
+/// What a move since the build breaks (`move_matters`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveBreaks {
+    /// pixi tasks (and the companion envs that are only there for them)
+    Tasks,
+    /// editable/path dependencies, found in pixi.lock
+    PathDeps,
+    /// maybe editable/path dependencies: pixi.lock can't be read to rule them out
+    NoLock,
+}
+
+impl MoveBreaks {
+    /// What needs a rebuild, for "... need `cvenv rebuild`".
+    pub fn what(self) -> &'static str {
+        match self {
+            MoveBreaks::Tasks => "its pixi tasks",
+            MoveBreaks::PathDeps => "its editable/path dependencies",
+            MoveBreaks::NoLock => {
+                "editable/path dependencies, if it has any (pixi.lock can't be read),"
+            }
+        }
+    }
 }
 
 /// Whether a move since the build breaks part of a pixi env: pixi tasks (pixi finds the
 /// installed env by the manifest's path), companion envs (only there for tasks) and path or
 /// editable dependencies (installed by absolute path). Without a lock, assume it does.
-pub fn move_matters(env: &Env) -> bool {
+pub fn move_matters(env: &Env) -> Option<MoveBreaks> {
     let platform = crate::cmd::init::host_platform();
-    env.companion_of.is_some()
-        || !tasks_for(env, &env.pixi_env, platform).is_empty()
-        || lock_has_path_deps(&env.lock_path(), &env.pixi_env, platform).unwrap_or(true)
+    if env.companion_of.is_some() || !tasks_for(env, &env.pixi_env, platform).is_empty() {
+        return Some(MoveBreaks::Tasks);
+    }
+    match lock_has_path_deps(&env.lock_path(), &env.pixi_env, platform) {
+        Some(true) => Some(MoveBreaks::PathDeps),
+        Some(false) => None,
+        None => Some(MoveBreaks::NoLock),
+    }
 }
 
 /// Whether pixi environment `pixi_env` on `platform` installs a dependency from a local path
@@ -1852,7 +1882,7 @@ mod tests {
         let e = Env::new("t", &rec(&d));
         fs::write(d.join("pixi.toml"), "[workspace]\nname = \"t\"\n").unwrap();
         // no lock: can't tell
-        assert!(move_matters(&e));
+        assert_eq!(move_matters(&e), Some(MoveBreaks::NoLock));
         let plat = crate::cmd::init::host_platform();
         let other = if plat == "linux-64" {
             "linux-aarch64"
@@ -1877,18 +1907,18 @@ mod tests {
         assert_eq!(lock_has_path_deps(&path, "default", plat), Some(false));
         assert_eq!(lock_has_path_deps(&path, "dev", plat), Some(true));
         assert_eq!(lock_has_path_deps(&path, "default", other), Some(true));
-        assert!(!move_matters(&e));
+        assert_eq!(move_matters(&e), None);
         for dep in [
             "      - pypi: ./\n",
             "      - pypi: /src/pkg\n",
             "      - conda: .\n",
         ] {
             fs::write(&path, lock(dep)).unwrap();
-            assert!(move_matters(&e), "{dep}");
+            assert_eq!(move_matters(&e), Some(MoveBreaks::PathDeps), "{dep}");
         }
         // an old lock without `environments`: any path entry counts
         fs::write(&path, "version: 3\npackages:\n- kind: pypi\n- pypi: ./\n").unwrap();
-        assert!(move_matters(&e));
+        assert_eq!(move_matters(&e), Some(MoveBreaks::PathDeps));
         fs::write(&path, lock("")).unwrap();
         fs::write(
             d.join("pixi.toml"),
@@ -1896,7 +1926,10 @@ mod tests {
         )
         .unwrap();
         // (a new Env: the manifest is read once)
-        assert!(move_matters(&Env::new("t", &rec(&d))));
+        assert_eq!(
+            move_matters(&Env::new("t", &rec(&d))),
+            Some(MoveBreaks::Tasks)
+        );
         let _ = fs::remove_dir_all(&d);
     }
 
