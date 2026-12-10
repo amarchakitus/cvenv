@@ -594,8 +594,9 @@ mod tests {
         unsafe { libc::umask(old_umask) };
         assert!(s.changed);
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&lab.join("new")), 0o755);
-        assert_eq!(mode(&shared), 0o755);
+        // (the umask is per process: another test may have changed it meanwhile)
+        assert_eq!(mode(&lab.join("new")) & 0o555, 0o555, "others can enter it");
+        assert_eq!(mode(&shared) & 0o555, 0o555);
         assert_eq!(s.exe, shared.join("bin/cvenv"));
         assert_eq!(fs::read_to_string(&s.exe).unwrap(), "v1");
         let shared_sq = shared.join("opt/squashfuse/usr/bin/squashfuse_ll");
