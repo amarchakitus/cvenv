@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-10
+
 ### Added
 
 - `unset-env = ["LD_LIBRARY_PATH"]` under `[tool.cvenv]` removes host variables before every
@@ -28,6 +30,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `cvenv move` to another filesystem failed where ACLs aren't supported (some Lustre mounts):
   the copy no longer preserves ACLs, and a shared env's sharing is re-applied after the move.
+  A mount inside the env directory now stops the move, before anything is deleted.
 - A moved or copied env warned "env was moved since it was built" on every command, even
   without pixi tasks or editable/path dependencies, the only things a move breaks. It now
   warns only when it has them.
@@ -425,7 +428,8 @@ First release.
 - Static x86_64 and aarch64 Linux binaries attached to each GitHub release, with sha256
   checksums.
 
-[Unreleased]: https://github.com/amarchakitus/cvenv/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/amarchakitus/cvenv/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/amarchakitus/cvenv/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/amarchakitus/cvenv/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/amarchakitus/cvenv/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/amarchakitus/cvenv/compare/v0.6.3...v0.7.0
