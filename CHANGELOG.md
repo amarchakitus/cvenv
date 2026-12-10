@@ -7,6 +7,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Shims no longer treat a trailing-dot command named `pip3.` as `pip`.
+
 ## [0.9.0] - 2026-12-10
 
 ### Added
