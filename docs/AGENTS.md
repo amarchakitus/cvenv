@@ -170,7 +170,8 @@ for shim use, `up_to_date`, `issues`), `cvenv envs --json` (one object per env; 
 ```
 
 Optional per-env settings live in the manifest under `[tool.cvenv]`: `base-image`,
-`post-commands` (both require rebuild), `gpu = "auto"|true|false|"rocm"`, `binds`, `env = {K = "V"}`,
+`post-commands` (both require rebuild), `gpu = "auto"|true|false|"rocm"`, `binds`,
+`env = {K = "V"}`, `unset-env = ["LD_LIBRARY_PATH"]` (host variables to remove),
 `apptainer-args`, `build-apptainer-args` (e.g. `["--fakeroot"]`), `shim-exclude`, `shim-include`,
 `isolate-user-site` (`gpu`, `binds`, `apptainer-args`, `build-apptainer-args` only matter for the
 apptainer backend).

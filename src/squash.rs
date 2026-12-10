@@ -915,9 +915,7 @@ pub fn command(env: &Env, args: &[String], mode: &str) -> Result<Command> {
     }
     let cfg = env.cfg();
     let mut penv: BTreeMap<String, String> = std::env::vars().collect();
-    for k in HOST_ENV_DROP {
-        penv.remove(*k);
-    }
+    crate::runtime::drop_host_vars(env, &mut penv);
     let mut prepend: Vec<String> = vec![];
     let mut conda_activate: Option<PathBuf> = None;
     if env.kind == Kind::WrapInstall {

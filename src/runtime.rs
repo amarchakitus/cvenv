@@ -41,6 +41,20 @@ pub const HOST_ENV_DROP: &[&str] = &[
     "PIXI_IN_SHELL",
 ];
 
+/// Remove from `penv` (the host environment a command will get) what must not leak into
+/// `env`: `HOST_ENV_DROP` and the env's `unset-env` list (e.g. a host LD_LIBRARY_PATH that
+/// breaks the env's libraries), with its APPTAINERENV_/SINGULARITYENV_ forms.
+pub fn drop_host_vars(env: &Env, penv: &mut BTreeMap<String, String>) {
+    for k in HOST_ENV_DROP {
+        penv.remove(*k);
+    }
+    for k in env.cfg_str_list("unset-env") {
+        for prefix in ["", "APPTAINERENV_", "SINGULARITYENV_"] {
+            penv.remove(&format!("{}{}", prefix, k));
+        }
+    }
+}
+
 /// Executables that are not shimmed by default: launching a container for these
 /// would only slow down or confuse the host shell.
 const DEFAULT_SHIM_EXCLUDE: &[&str] = &[
@@ -546,9 +560,7 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
     argv.extend(args);
 
     let mut penv: BTreeMap<String, String> = std::env::vars().collect();
-    for k in HOST_ENV_DROP {
-        penv.remove(*k);
-    }
+    drop_host_vars(env, &mut penv);
     if env.is_pixi() {
         for k in PIXI_CONFIG_VARS {
             penv.remove(*k);
@@ -918,6 +930,28 @@ mod tests {
             },
         );
         (d, env)
+    }
+
+    #[test]
+    fn unset_env_drops_host_variables() {
+        let (d, env) = test_env("unsetenv");
+        fs::write(
+            d.join("pixi.toml"),
+            "[workspace]\nname = \"t\"\n[tool.cvenv]\nunset-env = [\"LD_LIBRARY_PATH\"]\n",
+        )
+        .unwrap();
+        let mut penv: BTreeMap<String, String> = [
+            ("LD_LIBRARY_PATH", "/sw/cuda/lib64"),
+            ("APPTAINERENV_LD_LIBRARY_PATH", "/sw/lib"),
+            ("PYTHONHOME", "/sw/python"),
+            ("CUDA_HOME", "/sw/cuda"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        drop_host_vars(&env, &mut penv);
+        assert_eq!(penv.keys().collect::<Vec<_>>(), ["CUDA_HOME"]);
+        let _ = fs::remove_dir_all(&d);
     }
 
     fn inode(p: &Path) -> u64 {
