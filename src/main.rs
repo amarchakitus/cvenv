@@ -314,11 +314,12 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().collect();
     let argv0 = args.first().cloned().unwrap_or_default();
-    let result = if args.get(1).map(String::as_str) == Some(runtime::UNSET_ENV_CMD) {
+    let result = if let Some((shim_dir, prog)) = runtime::shim_target(&argv0) {
+        // (first: a shim's own arguments are never cvenv's)
+        shim_main(&shim_dir, &prog, &args[1..])
+    } else if args.get(1).map(String::as_str) == Some(runtime::UNSET_ENV_CMD) {
         // inside a container (`unset-env`)
         runtime::unset_env_main(&args[2..])
-    } else if let Some((shim_dir, prog)) = runtime::shim_target(&argv0) {
-        shim_main(&shim_dir, &prog, &args[1..])
     } else {
         dispatch(&args[1..])
     };
