@@ -67,17 +67,41 @@ fn help_subcommand_aliases_and_pass_through_help_need_no_env() {
 #[test]
 fn cli_flag_conflicts_and_value_validation() {
     let ctx = TestCtx::new("dispatch-conflicts");
-    for args in [
-        &["share", "demo", "--private", "--world"][..],
-        &["share", "demo", "--private", "--group", "g"],
-        &["share", "demo", "--private", "--writable"],
-        &["rebuild", "--slurm", "--local"],
-        &["rebuild", "--backend", "podman"],
-        &["wrap-install", "demo", "/tmp", "--backend", "podman"],
-        &["init", "demo", "--vcs", "hg"],
-        &["no-such-command"],
+    for (args, needle) in [
+        (
+            &["share", "demo", "--private", "--world"][..],
+            "cannot be used with",
+        ),
+        (
+            &["share", "demo", "--private", "--group", "g"],
+            "cannot be used with",
+        ),
+        (
+            &["share", "demo", "--private", "--writable"],
+            "cannot be used with",
+        ),
+        (&["rebuild", "--slurm", "--local"], "cannot be used with"),
+        (&["rebuild", "--backend", "podman"], "invalid value"),
+        (
+            &["wrap-install", "demo", "/tmp", "--backend", "podman"],
+            "invalid value",
+        ),
+        (&["init", "demo", "--vcs", "hg"], "invalid value"),
+        (&["no-such-command"], "unrecognized subcommand"),
     ] {
-        ctx.run(args).assert_fail();
+        let r = ctx.run(args);
+        assert_eq!(
+            r.code, 2,
+            "expected clap parse error (exit 2) for {:?}, got {}\nstderr: {}",
+            args, r.code, r.stderr
+        );
+        assert!(
+            r.stderr.contains(needle),
+            "expected {:?} in stderr for {:?}, got:\n{}",
+            needle,
+            args,
+            r.stderr
+        );
     }
 }
 
