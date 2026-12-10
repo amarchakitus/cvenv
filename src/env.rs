@@ -1119,7 +1119,8 @@ pub fn image_staleness(env: &Env) -> Staleness {
             meta.pixi_env, env.pixi_env
         ));
     }
-    if let Some(old) = moved_from(env, &meta) {
+    // a move that breaks nothing isn't worth a warning on every command
+    if let Some(old) = moved_from(env, &meta).filter(|_| move_matters(env)) {
         s.moved = true;
         s.reasons.push(format!(
             "env was moved since it was built (from {}); it still works, but pixi tasks and \
@@ -1188,6 +1189,28 @@ pub fn image_staleness(env: &Env) -> Staleness {
 pub fn moved_from(env: &Env, meta: &Meta) -> Option<PathBuf> {
     (env.is_pixi() && !crate::util::same_path(&meta.manifest, &env.manifest))
         .then(|| meta.manifest.clone())
+}
+
+/// Whether a move since the build breaks part of a pixi env: pixi tasks (pixi finds the
+/// installed env by the manifest's path), companion envs (only there for tasks) and path or
+/// editable dependencies (installed by absolute path). Without a lock, assume it does.
+pub fn move_matters(env: &Env) -> bool {
+    env.companion_of.is_some()
+        || !tasks_for(env, &env.pixi_env, crate::cmd::init::host_platform()).is_empty()
+        || lock_has_path_deps(&env.lock_path()).unwrap_or(true)
+}
+
+/// Whether `pixi.lock` has a dependency installed from a local path (a pypi path or editable
+/// dependency, a conda source package): an entry `- pypi: X` / `- conda: X` with no URL.
+/// None if it can't be read.
+pub fn lock_has_path_deps(lock: &Path) -> Option<bool> {
+    let s = fs::read_to_string(lock).ok()?;
+    Some(s.lines().any(|l| {
+        let l = l.trim_start();
+        l.strip_prefix("- pypi:")
+            .or_else(|| l.strip_prefix("- conda:"))
+            .is_some_and(|v| !v.contains("://"))
+    }))
 }
 
 pub fn warn_if_stale(env: &Env) {
@@ -1680,6 +1703,41 @@ mod tests {
         assert_eq!(t("one").depends_on, [TaskDep::named("a")]);
         assert_eq!(t("one").default_environment.as_deref(), Some("gpu"));
         assert_eq!(t("legacy").depends_on, [TaskDep::named("a")]);
+    }
+
+    #[test]
+    fn moves_matter_for_tasks_and_path_deps_only() {
+        let d = std::env::temp_dir().join(format!("cvenv-test-mmatter-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let e = Env::new("t", &rec(&d));
+        fs::write(d.join("pixi.toml"), "[workspace]\nname = \"t\"\n").unwrap();
+        // no lock: can't tell
+        assert!(move_matters(&e));
+        let lock = "version: 6\nenvironments:\n  default:\n    packages:\n      linux-64:\n      \
+                    - conda: https://conda.anaconda.org/conda-forge/linux-64/python-3.12.0-h0.conda\n      \
+                    - pypi: https://files.pythonhosted.org/packages/x/numpy-2.0-cp312.whl\n      \
+                    - pypi: git+https://github.com/a/b.git?rev=1#abc\n";
+        fs::write(d.join("pixi.lock"), lock).unwrap();
+        assert_eq!(lock_has_path_deps(&d.join("pixi.lock")), Some(false));
+        assert!(!move_matters(&e));
+        for path_dep in [
+            "      - pypi: ./\n",
+            "      - pypi: /src/pkg\n",
+            "      - conda: .\n",
+        ] {
+            fs::write(d.join("pixi.lock"), format!("{}{}", lock, path_dep)).unwrap();
+            assert!(move_matters(&e), "{path_dep}");
+        }
+        fs::write(d.join("pixi.lock"), lock).unwrap();
+        fs::write(
+            d.join("pixi.toml"),
+            "[workspace]\nname = \"t\"\n[tasks]\ntrain = \"python train.py\"\n",
+        )
+        .unwrap();
+        // (a new Env: the manifest is read once)
+        assert!(move_matters(&Env::new("t", &rec(&d))));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

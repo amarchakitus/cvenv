@@ -142,7 +142,7 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
                     err, name
                 ));
             }
-        } else {
+        } else if env::lock_has_path_deps(&moved.lock_path()).unwrap_or(true) {
             info(&format!(
                 "editable/path dependencies need `cvenv rebuild --env {}`",
                 name
