@@ -74,49 +74,59 @@ fn container_unsets(env: &Env, host: &BTreeMap<String, String>) -> Vec<(String, 
 }
 
 /// The internal command that takes the host's values out of variables inside a container:
-/// `cvenv __unset-env NAME=HOST_VALUE... -- CMD ARGS...` (added by `container_command`).
+/// `cvenv __unset-env NAME... -- CMD ARGS...` (added by `container_command`). The host's
+/// values come in `UNSET_HOST_PREFIX<NAME>` variables, not as arguments: others on the node can
+/// read a command line, but not the environment.
 pub const UNSET_ENV_CMD: &str = "__unset-env";
+pub const UNSET_HOST_PREFIX: &str = "CVENV_UNSET_HOST_";
 
 /// `cvenv __unset-env`: runs inside the container (this static binary, bound in), so it works
 /// in images without a shell, and apptainer itself keeps its environment. Not a plain unset:
 /// Apptainer adds entries of its own, e.g. /.singularity.d/libs to LD_LIBRARY_PATH, where
 /// `--nv`/`--rocm` put the host's GPU driver libraries; those and the image's stay. Replaces
-/// the process with the command.
+/// the process with the command; exits with 255 if it can't be run, like apptainer.
 pub fn unset_env_main(args: &[String]) -> Result<()> {
     let sep = args
         .iter()
         .position(|a| a == "--")
         .ok_or_else(|| anyhow::anyhow!("{}: missing `--` before the command", UNSET_ENV_CMD))?;
-    let (pairs, cmd) = (&args[..sep], &args[sep + 1..]);
+    let (names, cmd) = (&args[..sep], &args[sep + 1..]);
     if cmd.is_empty() {
         bail!("{}: no command given", UNSET_ENV_CMD);
     }
-    for p in pairs {
-        let Some((k, host)) = p.split_once('=') else {
-            bail!("{}: invalid argument '{}'", UNSET_ENV_CMD, p);
-        };
-        match std::env::var(k)
-            .ok()
-            .and_then(|cur| without_host_entries(&cur, host))
-        {
-            Some(v) => std::env::set_var(k, v),
-            None => std::env::remove_var(k),
+    for k in names {
+        let carrier = format!("{}{}", UNSET_HOST_PREFIX, k);
+        let host = std::env::var_os(&carrier);
+        std::env::remove_var(&carrier);
+        // the host didn't hand it over (e.g. `--cleanenv`): nothing of the host's to take out
+        let Some(host) = host else { continue };
+        if let Some(cur) = std::env::var_os(k) {
+            match without_host_entries(&cur, &host) {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
         }
     }
     let err = Command::new(&cmd[0]).args(&cmd[1..]).exec();
-    Err(err).with_context(|| format!("failed to run {}", cmd[0]))
+    crate::util::report(&anyhow::anyhow!("failed to run {}: {}", cmd[0], err));
+    std::process::exit(255)
 }
 
 /// `cur` without the entries of `host` (both `:`-separated lists, a plain value being a list
 /// of one) and without empty entries (the working directory, in a search path). None if
-/// nothing is left.
-fn without_host_entries(cur: &str, host: &str) -> Option<String> {
-    let host: std::collections::HashSet<&str> = host.split(':').collect();
-    let kept: Vec<&str> = cur
-        .split(':')
+/// nothing is left. Bytes, not text: a value that isn't UTF-8 is still filtered, not dropped.
+fn without_host_entries(
+    cur: &std::ffi::OsStr,
+    host: &std::ffi::OsStr,
+) -> Option<std::ffi::OsString> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let host: std::collections::HashSet<&[u8]> = host.as_bytes().split(|b| *b == b':').collect();
+    let kept: Vec<&[u8]> = cur
+        .as_bytes()
+        .split(|b| *b == b':')
         .filter(|p| !p.is_empty() && !host.contains(p))
         .collect();
-    (!kept.is_empty()).then(|| kept.join(":"))
+    (!kept.is_empty()).then(|| std::ffi::OsString::from_vec(kept.join(&b':')))
 }
 
 /// The interactive shell of `cvenv shell` run through `exec`: bash if the image has it.
@@ -594,6 +604,13 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
     // in the container
     let unset_exe = (!unsets.is_empty() && !args.is_empty()).then(exe_path);
     if let Some(exe) = &unset_exe {
+        if !exe.is_absolute() {
+            // (`exe_path` couldn't resolve the running binary, e.g. without /proc)
+            crate::bail_hint!(
+                "remove `unset-env` from the env's settings, or run cvenv where /proc is readable",
+                "unset-env needs cvenv bound into the container, but its path can't be found"
+            );
+        }
         if exe.to_string_lossy().contains([',', ':']) {
             crate::bail_hint!(
                 "install cvenv under a path without them, or remove `unset-env`",
@@ -654,9 +671,9 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
             args = wrapped;
         }
     }
-    if let Some(exe) = unset_exe {
+    if let Some(exe) = &unset_exe {
         let mut wrapped = vec![exe.display().to_string(), UNSET_ENV_CMD.to_string()];
-        wrapped.extend(unsets.into_iter().map(|(k, v)| format!("{}={}", k, v)));
+        wrapped.extend(unsets.iter().map(|(k, _)| k.clone()));
         wrapped.push("--".into());
         wrapped.extend(args);
         args = wrapped;
@@ -665,6 +682,12 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
 
     let mut penv = host;
     drop_host_vars(env, &mut penv, true);
+    if unset_exe.is_some() {
+        // the host's values for `__unset-env` (apptainer passes the environment on)
+        for (k, v) in &unsets {
+            penv.insert(format!("{}{}", UNSET_HOST_PREFIX, k), v.clone());
+        }
+    }
     if env.is_pixi() {
         for k in PIXI_CONFIG_VARS {
             penv.remove(*k);
@@ -1092,36 +1115,43 @@ mod tests {
 
     #[test]
     fn interactive_shell_falls_back_to_sh() {
-        // (non-interactive here: both just run what stdin says)
-        let run = |bash: &str| {
-            let script = INTERACTIVE_SHELL.replace("/bin/bash", bash);
-            let mut c = std::process::Command::new("/bin/sh")
-                .args(["-c", &script])
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            use std::io::Write;
-            c.stdin
-                .take()
-                .unwrap()
-                .write_all(b"[ -n \"$BASH_VERSION\" ] && echo bash || echo sh\n")
-                .unwrap();
-            String::from_utf8_lossy(&c.wait_with_output().unwrap().stdout)
-                .trim()
-                .to_string()
-        };
-        if Path::new("/bin/bash").exists() {
-            assert_eq!(run("/bin/bash"), "bash");
+        use std::os::unix::fs::PermissionsExt;
+        // stubs for both shells: /bin/sh may itself be bash (RHEL), so the real ones can't
+        // tell which was started
+        let d = std::env::temp_dir().join(format!("cvenv-test-ishell-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        for name in ["bash", "sh"] {
+            let p = d.join(name);
+            fs::write(&p, format!("#!/bin/sh\necho {}\n", name)).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        assert_eq!(run("/no/such/bash"), "sh");
+        let run = |bash: &Path| {
+            let script = INTERACTIVE_SHELL
+                .replace("/bin/bash", &bash.display().to_string())
+                .replace("/bin/sh", &d.join("sh").display().to_string());
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        assert_eq!(run(&d.join("bash")), "bash");
+        assert_eq!(run(&d.join("no-such-bash")), "sh");
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn host_entries_are_taken_out() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let w = |cur: &str, host: &str| {
+            without_host_entries(OsStr::new(cur), OsStr::new(host))
+                .map(|v| v.to_string_lossy().to_string())
+        };
         // the host's entries go; Apptainer's and the image's stay
         assert_eq!(
-            without_host_entries(
+            w(
                 "/sw/a::/opt/img/lib:/sw/b*:/.singularity.d/libs",
                 "/sw/a:/sw/b*"
             )
@@ -1129,12 +1159,17 @@ mod tests {
             Some("/opt/img/lib:/.singularity.d/libs")
         );
         // only host entries (or the host's plain value): unset
-        assert_eq!(without_host_entries("/sw/a", "/sw/a:/sw/b"), None);
-        assert_eq!(without_host_entries("host", "host"), None);
+        assert_eq!(w("/sw/a", "/sw/a:/sw/b"), None);
+        assert_eq!(w("host", "host"), None);
         // the image's own value of a plain variable stays
+        assert_eq!(w("image", "host").as_deref(), Some("image"));
+        // not UTF-8: filtered all the same, not dropped
+        let latin1 = OsStr::from_bytes(b"/opt/caf\xe9/lib:/sw/a:/.singularity.d/libs");
         assert_eq!(
-            without_host_entries("image", "host").as_deref(),
-            Some("image")
+            without_host_entries(latin1, OsStr::new("/sw/a"))
+                .unwrap()
+                .as_bytes(),
+            b"/opt/caf\xe9/lib:/.singularity.d/libs"
         );
     }
 
