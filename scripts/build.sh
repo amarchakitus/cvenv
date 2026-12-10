@@ -18,7 +18,7 @@ TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
 export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static -C relocation-model=static"
 unset LDFLAGS
 case "${1:-}" in
-    --test) exec cargo test $locked --target "$TRIPLE" ;;
+    --test) exec cargo test $locked --target "$TRIPLE" "${@:2}" ;;
     --lint)
         cargo fmt --check
         exec cargo clippy $locked --target "$TRIPLE" --all-targets -- -D warnings ;;
