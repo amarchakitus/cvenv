@@ -43,16 +43,38 @@ pub const HOST_ENV_DROP: &[&str] = &[
 
 /// Remove from `penv` (the host environment a command will get) what must not leak into
 /// `env`: `HOST_ENV_DROP` and the env's `unset-env` list (e.g. a host LD_LIBRARY_PATH that
-/// breaks the env's libraries), with its APPTAINERENV_/SINGULARITYENV_ forms.
-pub fn drop_host_vars(env: &Env, penv: &mut BTreeMap<String, String>) {
+/// breaks the env's libraries), with its APPTAINERENV_/SINGULARITYENV_ forms. `launcher`:
+/// `penv` is apptainer's own environment, which keeps the `unset-env` variables (an apptainer
+/// from a module may need LD_LIBRARY_PATH); `container_command` unsets them in the container.
+pub fn drop_host_vars(env: &Env, penv: &mut BTreeMap<String, String>, launcher: bool) {
     for k in HOST_ENV_DROP {
         penv.remove(*k);
     }
     for k in env.cfg_str_list("unset-env") {
-        for prefix in ["", "APPTAINERENV_", "SINGULARITYENV_"] {
+        for prefix in ["APPTAINERENV_", "SINGULARITYENV_"] {
             penv.remove(&format!("{}{}", prefix, k));
         }
+        if !launcher {
+            penv.remove(&k);
+        }
     }
+}
+
+/// The `unset-env` variables to unset inside a container (`env -u`): all but those the
+/// `env` table sets on purpose.
+fn container_unsets(env: &Env) -> Vec<String> {
+    let set = env.cfg();
+    let set = set.get("env").and_then(|v| v.as_table());
+    env.cfg_str_list("unset-env")
+        .into_iter()
+        .filter(|k| valid_env_name(k) && !set.is_some_and(|t| t.contains_key(k)))
+        .collect()
+}
+
+fn valid_env_name(k: &str) -> bool {
+    !k.is_empty()
+        && !k.starts_with(|c: char| c.is_ascii_digit())
+        && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Executables that are not shimmed by default: launching a container for these
@@ -384,8 +406,12 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
     let meta = env.meta().unwrap_or_default();
     // `apptainer shell` takes no arguments and skips conda's activate.d scripts: run bash
     // through `exec` for `cvenv shell ARGS...` and for conda trees of wrap-install envs
-    let shell_exec =
-        mode == "shell" && (!args.is_empty() || (env.kind == Kind::WrapInstall && meta.conda));
+    // (and to unset `unset-env` variables in the container, which needs a command)
+    let unsets = container_unsets(env);
+    let shell_exec = mode == "shell"
+        && (!args.is_empty()
+            || (env.kind == Kind::WrapInstall && meta.conda)
+            || !unsets.is_empty());
     let args: Vec<String> = if shell_exec {
         let mut v = vec!["/bin/bash".to_string(), "--norc".into()];
         v.extend(args.iter().cloned());
@@ -557,10 +583,19 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
             args = wrapped;
         }
     }
+    if !unsets.is_empty() && !args.is_empty() {
+        let mut wrapped = vec!["/usr/bin/env".to_string()];
+        for k in &unsets {
+            wrapped.push("-u".into());
+            wrapped.push(k.clone());
+        }
+        wrapped.extend(args);
+        args = wrapped;
+    }
     argv.extend(args);
 
     let mut penv: BTreeMap<String, String> = std::env::vars().collect();
-    drop_host_vars(env, &mut penv);
+    drop_host_vars(env, &mut penv, true);
     if env.is_pixi() {
         for k in PIXI_CONFIG_VARS {
             penv.remove(*k);
@@ -946,20 +981,36 @@ mod tests {
         let (d, env) = test_env("unsetenv");
         fs::write(
             d.join("pixi.toml"),
-            "[workspace]\nname = \"t\"\n[tool.cvenv]\nunset-env = [\"LD_LIBRARY_PATH\"]\n",
+            "[workspace]\nname = \"t\"\n[tool.cvenv]\n\
+             unset-env = [\"LD_LIBRARY_PATH\", \"CUDA_HOME\", \"bad name\"]\n\
+             env = { CUDA_HOME = \"/opt/cuda\" }\n",
         )
         .unwrap();
-        let mut penv: BTreeMap<String, String> = [
-            ("LD_LIBRARY_PATH", "/sw/cuda/lib64"),
-            ("APPTAINERENV_LD_LIBRARY_PATH", "/sw/lib"),
-            ("PYTHONHOME", "/sw/python"),
-            ("CUDA_HOME", "/sw/cuda"),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-        drop_host_vars(&env, &mut penv);
-        assert_eq!(penv.keys().collect::<Vec<_>>(), ["CUDA_HOME"]);
+        let host = || -> BTreeMap<String, String> {
+            [
+                ("LD_LIBRARY_PATH", "/sw/cuda/lib64"),
+                ("APPTAINERENV_LD_LIBRARY_PATH", "/sw/lib"),
+                ("PYTHONHOME", "/sw/python"),
+                ("CUDA_HOME", "/sw/cuda"),
+                ("OMP_NUM_THREADS", "4"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+        };
+        // squashfuse: the command gets this environment
+        let mut penv = host();
+        drop_host_vars(&env, &mut penv, false);
+        assert_eq!(penv.keys().collect::<Vec<_>>(), ["OMP_NUM_THREADS"]);
+        // apptainer: its own environment keeps them; they are unset in the container
+        let mut penv = host();
+        drop_host_vars(&env, &mut penv, true);
+        assert_eq!(
+            penv.keys().collect::<Vec<_>>(),
+            ["CUDA_HOME", "LD_LIBRARY_PATH", "OMP_NUM_THREADS"]
+        );
+        // (not the one `env` sets, nor a name `env -u` can't take)
+        assert_eq!(container_unsets(&env), ["LD_LIBRARY_PATH"]);
         let _ = fs::remove_dir_all(&d);
     }
 
