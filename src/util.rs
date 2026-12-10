@@ -533,7 +533,8 @@ pub fn remove_tree(p: &Path) {
 /// Copy the tree `src` to the new path `dst` like `cp -a`, but without ACLs or extended
 /// attributes: filesystems without ACL support (some Lustre mounts) make `cp -a` fail.
 /// Keeps mode bits, mtimes, symlinks, hard links within the tree and (best effort) the group.
-/// Doesn't enter other filesystems (mount points are copied as empty directories); skips
+/// Fails on a directory of another filesystem (a mount): a caller deleting `src` afterwards
+/// would delete that filesystem's files, and copying them is rarely what was meant. Skips
 /// sockets, fifos and devices.
 pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -557,14 +558,19 @@ fn copy_entry(
     if ft.is_symlink() {
         std::os::unix::fs::symlink(fs::read_link(src).with_context(ctx)?, dst).with_context(ctx)?;
     } else if ft.is_dir() {
+        if m.dev() != root_dev {
+            crate::bail_hint!(
+                "unmount it, or move it out of the directory first",
+                "{} is a mount point (another filesystem)",
+                src.display()
+            );
+        }
         // writable for us while it is filled; its own mode comes last
         fs::create_dir(dst).with_context(ctx)?;
         fs::set_permissions(dst, fs::Permissions::from_mode(0o700)).with_context(ctx)?;
-        if m.dev() == root_dev {
-            for e in fs::read_dir(src).with_context(ctx)? {
-                let e = e.with_context(ctx)?;
-                copy_entry(&e.path(), &dst.join(e.file_name()), root_dev, links)?;
-            }
+        for e in fs::read_dir(src).with_context(ctx)? {
+            let e = e.with_context(ctx)?;
+            copy_entry(&e.path(), &dst.join(e.file_name()), root_dev, links)?;
         }
     } else if ft.is_file() {
         let key = (m.dev(), m.ino());
@@ -848,6 +854,17 @@ mod tests {
         );
         // an existing destination is refused, not merged into
         assert!(copy_tree(&src, &dst).is_err());
+        // a directory of another filesystem (here: any device but the tree's) is refused
+        let m = fs::metadata(&src).unwrap();
+        let e = copy_entry(
+            &src.join("shared"),
+            &d.join("dst2"),
+            m.dev() + 1,
+            &mut Default::default(),
+        )
+        .unwrap_err();
+        assert!(format!("{:#}", e).contains("is a mount point"));
+        assert!(!d.join("dst2").exists());
         remove_tree(&d);
         assert!(!d.exists());
     }
