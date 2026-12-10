@@ -38,6 +38,7 @@ Pixi envs take options in their manifest under `[tool.cvenv]`; wrapped envs use
 gpu = "auto"                  # auto | true | false | rocm         (apptainer)
 binds = ["/data", "/in:/mnt:ro"]                                  # (apptainer)
 env = { OMP_NUM_THREADS = "8" }
+unset-env = ["LD_LIBRARY_PATH"] # host variables removed before every command
 base-image = "docker://..."   # requires a rebuild                 (apptainer)
 post-commands = ["..."]       # requires a rebuild                 (apptainer)
 apptainer-args = []                                               # (apptainer)

@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `unset-env = ["LD_LIBRARY_PATH"]` under `[tool.cvenv]` removes host variables before every
+  command and shim call of an env, so job scripts no longer need `unset LD_LIBRARY_PATH`. No
+  rebuild needed.
+
 ### Changed
 
 - `cvenv share` shares envs read-only: those you share with can read and run the env but not

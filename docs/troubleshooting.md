@@ -22,7 +22,7 @@ Fixes below edit the env's **manifest**: the file shown as `manifest` by `cvenv 
 | `pyproject.toml` | `[tool.cvenv]` | under `tool.pixi`, e.g. `[tool.pixi.pypi-options]` |
 | `<env>/cvenv.toml` (wrapped envs) | top level, no `[tool.cvenv]` header | n/a |
 
-Changes to `[tool.cvenv]` `env`, `binds`, `gpu` and `apptainer-args` apply on the next command.
+Changes to `[tool.cvenv]` `env`, `unset-env`, `binds`, `gpu` and `apptainer-args` apply on the next command.
 Package changes, `base-image` and `post-commands` need `cvenv rebuild --env NAME`.
 
 ## Host settings leaking into the env
@@ -40,9 +40,11 @@ e.g. in `pixi.toml`:
 ```toml
 [tool.cvenv]
 env = { CC = "gcc", CUDA_HOME = "" }
+unset-env = ["LD_LIBRARY_PATH"]   # removed, not set to ""
 ```
 
-No rebuild is needed. For a single command instead: `env -u VAR cvenv run --env NAME ...`.
+No rebuild is needed. `unset-env` suits variables like `LD_LIBRARY_PATH`, where a host value
+breaks the env's CUDA or other libraries. For a single command instead: `env -u VAR cvenv run --env NAME ...`.
 
 ## A tool the env needs at runtime is missing
 
