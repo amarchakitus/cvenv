@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- An env (or the image of a pixi environment its tasks use) is no longer stale, and `cvenv rebuild`
+  no longer rebuilds it, when only other pixi environments' dependencies changed (for images
+  built from this release on).
+
 ## [0.9.2] - 2026-12-10
 
 ### Changed
