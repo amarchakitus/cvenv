@@ -68,9 +68,13 @@ isolate-user-site = true      # PYTHONNOUSERSITE=1
 ## Sharing
 
 `cvenv share NAME [--group GRP] [--world]` makes an env readable (and, for squashfuse, mountable)
-by your group or by everyone; with `--group`, new files inherit the group. The setting is kept in
-`<env>/.cvenv/env.json` and re-applied after every rebuild. `cvenv share NAME --private` undoes
-it. A project directory outside the env stays readable; cvenv prints the command to close it.
+by your group or by everyone; with `--group`, new files inherit the group. Those you share with
+can read and run the env but not change it: group (and, with `--world`, other) write permission
+is removed, also from files a umask of 0002 leaves group-writable. `--writable` leaves write
+permissions as they are. The setting is kept in `<env>/.cvenv/env.json` and re-applied after
+every rebuild, so new files get the same permissions. `cvenv share NAME --private` undoes it. A
+project directory outside the env stays readable, and its write permissions are never changed;
+cvenv prints the command to close it.
 
 Only the env's owner can rebuild, move, delete or share it, even if others can write to it: a
 build points the env's commands at the builder's own cvenv and, on squashfuse, mounts it under

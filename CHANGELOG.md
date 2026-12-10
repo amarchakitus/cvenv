@@ -7,6 +7,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `cvenv share` shares envs read-only: those you share with can read and run the env but not
+  change it, even when your umask leaves new files group-writable, and this is re-applied after
+  every rebuild. `--writable` keeps the old behavior. Envs shared before keep theirs until you
+  run `cvenv share` again.
+
 ### Fixed
 
 - `cvenv move` to another filesystem failed where ACLs aren't supported (some Lustre mounts):

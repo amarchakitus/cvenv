@@ -82,7 +82,9 @@ pub fn targets(e: &Env) -> (Vec<PathBuf>, Vec<PathBuf>) {
 pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
     let who = if spec.world { "everyone" } else { "your group" };
     let (targets, mount_points) = targets(e);
-    let mode = if spec.world { "g+rX,o+rX" } else { "g+rX" };
+    // a project directory outside the env is the user's own tree: its write bits stay
+    let project =
+        (e.is_pixi() && !e.manifest_inside() && e.companion_of.is_none()).then(|| e.manifest_dir());
     let group = spec.group.as_deref();
     let fail = |msg: String| -> Result<()> {
         if verbose {
@@ -116,11 +118,18 @@ pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
                 ))?;
             }
         }
+        let read_only = spec.read_only && project.as_ref() != Some(t);
+        let mode = tree_mode(spec.world, read_only);
         if !tree_cmd(t, &[], &["chmod", mode])? {
             fail(format!("chmod -R {} {} failed", mode, t.display()))?;
         }
         if verbose {
-            info(&format!("{} can now read {}", who, t.display()));
+            info(&format!(
+                "{} can now read{} {}",
+                who,
+                if read_only { " (not change)" } else { "" },
+                t.display()
+            ));
         }
     }
     for mp in &mount_points {
@@ -142,6 +151,17 @@ pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The `chmod -R` mode that shares a tree: readable (and directories enterable) for the group,
+/// or everyone; `read_only` also takes their write permission away.
+fn tree_mode(world: bool, read_only: bool) -> &'static str {
+    match (world, read_only) {
+        (false, false) => "g+rX",
+        (false, true) => "g+rX,g-w",
+        (true, false) => "g+rX,o+rX",
+        (true, true) => "g+rX,o+rX,go-w",
+    }
 }
 
 /// Let `spec`'s users mount the image at the (unmounted) mount point `mp`. Whether it worked.
@@ -301,6 +321,33 @@ mod tests {
         std::os::unix::fs::symlink(&real, d.join("env-link")).unwrap();
         assert!(tree_cmd(&d.join("env-link"), &[], &["chmod", "g+rX"]).unwrap());
         assert_eq!(mode(&real.join("f")), 0o640, "a linked root was skipped");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn read_only_shares_drop_write_bits() {
+        let d = std::env::temp_dir().join(format!("cvenv-test-share-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("sub")).unwrap();
+        let f = d.join("sub/f");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        // (world, read_only, file before, file after, dir after); the dir starts as 2770,
+        // as left by a umask of 0002 and `share --group`
+        let cases = [
+            (false, false, 0o660, 0o660, 0o2770),
+            (false, true, 0o660, 0o640, 0o2750),
+            (true, false, 0o666, 0o666, 0o2775),
+            (true, true, 0o666, 0o644, 0o2755),
+        ];
+        for (world, ro, before, want_file, want_dir) in cases {
+            fs::write(&f, "x").unwrap();
+            fs::set_permissions(&f, fs::Permissions::from_mode(before)).unwrap();
+            fs::set_permissions(d.join("sub"), fs::Permissions::from_mode(0o2770)).unwrap();
+            assert!(tree_cmd(&d, &[], &["chmod", tree_mode(world, ro)]).unwrap());
+            assert_eq!(mode(&f), want_file, "world={world} ro={ro}");
+            let dir = fs::metadata(d.join("sub")).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(dir, want_dir, "world={world} ro={ro}");
+        }
         let _ = fs::remove_dir_all(&d);
     }
 }

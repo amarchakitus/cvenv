@@ -225,6 +225,10 @@ pub struct ShareSpec {
     pub group: Option<String>,
     #[serde(default)]
     pub world: bool,
+    /// Remove write permission for those it is shared with (`cvenv share` without
+    /// `--writable`). False in records written by cvenv <= 0.8.1, which kept the write bits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 /// `<env>/.cvenv/env.json`
@@ -1511,11 +1515,25 @@ mod tests {
         let spec = ShareSpec {
             group: Some("lab".into()),
             world: false,
+            read_only: false,
         };
+        // an older record (no read_only): the write bits stay as they were
         assert_eq!(
             parse(r#", "share": {"group": "lab"}"#),
             Some(Some(spec.clone()))
         );
+        let ro = ShareSpec {
+            read_only: true,
+            ..spec.clone()
+        };
+        assert_eq!(
+            parse(r#", "share": {"group": "lab", "read_only": true}"#),
+            Some(Some(ro.clone()))
+        );
+        assert!(serde_json::to_string(&ro)
+            .unwrap()
+            .contains(r#""read_only":true"#));
+        assert!(!serde_json::to_string(&spec).unwrap().contains("read_only"));
         // and back: absent stays absent, private stays null
         let ef = |share| EnvFile {
             name: "x".into(),
