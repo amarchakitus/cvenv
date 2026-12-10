@@ -439,8 +439,7 @@ jobs:
       - name: Install squashfuse
         if: env.RUN_E2E == 'true' && matrix.backend == 'squashfuse'
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q squashfuse fuse3 squashfs-tools
+          scripts/ci-apt-install.sh squashfuse fuse3 squashfs-tools
       # x86_64: the .deb from the GitHub release (the PPA is often unavailable). Apptainer
       # publishes no arm64 .deb, so aarch64 builds the release tarball (cached).
       - name: Install Apptainer (x86_64)
@@ -451,8 +450,7 @@ jobs:
           deb="apptainer_${APPTAINER_VERSION}_amd64.deb"
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/$deb" \
             "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/$deb"
-          sudo apt-get update -q
-          sudo apt-get install -y -q "$RUNNER_TEMP/$deb"
+          scripts/ci-apt-install.sh "$RUNNER_TEMP/$deb"
       - name: Cache Apptainer build (aarch64)
         if: env.RUN_E2E == 'true' && matrix.backend == 'apptainer' && matrix.arch == 'aarch64'
         id: apptainer-cache
@@ -471,12 +469,11 @@ jobs:
           APPTAINER_VERSION: 1.5.5
           CACHE_HIT: ${{ steps.apptainer-cache.outputs.cache-hit }}
         run: |
-          sudo apt-get update -q
           # runtime dependencies (also needed with a cached build), then build-only ones
-          sudo apt-get install -y -q squashfs-tools squashfuse fuse2fs fuse3 uidmap \
+          scripts/ci-apt-install.sh squashfs-tools squashfuse fuse2fs fuse3 uidmap \
             cryptsetup libseccomp2
           if [ "$CACHE_HIT" != true ]; then
-            sudo apt-get install -y -q build-essential libseccomp-dev libfuse3-dev pkg-config \
+            scripts/ci-apt-install.sh build-essential libseccomp-dev libfuse3-dev pkg-config \
               autoconf automake libtool zlib1g-dev
             curl -fsSL --retry 5 -o "$RUNNER_TEMP/apptainer.tar.gz" \
               "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/apptainer-${APPTAINER_VERSION}.tar.gz"
@@ -495,8 +492,7 @@ jobs:
           deb="singularity-ce_${SINGULARITY_VERSION}-noble_amd64.deb"
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/$deb" \
             "https://github.com/sylabs/singularity/releases/download/v${SINGULARITY_VERSION}/$deb"
-          sudo apt-get update -q
-          sudo apt-get install -y -q "$RUNNER_TEMP/$deb" uidmap
+          scripts/ci-apt-install.sh "$RUNNER_TEMP/$deb" uidmap
           # SingularityCE builds as a non-root user only with --fakeroot (Apptainer falls back
           # to it by itself), which needs a subordinate ID range for the user
           grep -q "^$USER:" /etc/subuid || sudo singularity config fakeroot --add "$USER"
