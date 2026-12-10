@@ -545,10 +545,18 @@ mod tests {
         // only the first `--` is the separator
         let (_, r) = split_env_opt(&s(&["--", "--", "foo"]), true).unwrap();
         assert_eq!(r, s(&["--", "foo"]));
+        // missing value for --env or -n is an error
+        assert!(split_env_opt(&s(&["--env"]), false).is_err());
+        assert!(split_env_opt(&s(&["-n"]), true).is_err());
+        // when stop_at_positional=false, `--` stays in the remaining args
+        let (n, r) = split_env_opt(&s(&["--env", "e", "--", "-x"]), false).unwrap();
+        assert_eq!(n.as_deref(), Some("e"));
+        assert_eq!(r, s(&["--", "-x"]));
     }
 
     #[test]
     fn shell_strings_go_to_pixi() {
+        assert!(!is_shell_string(&[]));
         assert!(is_shell_string(&s(&["echo a && echo b"])));
         assert!(!is_shell_string(&s(&["python"])));
         assert!(!is_shell_string(&s(&["echo", "a b"]))); // a program and its arguments
@@ -560,6 +568,8 @@ mod tests {
     fn help_flags_for_cvenv_or_the_command() {
         assert!(wants_help(&s(&["--help"])));
         assert!(wants_help(&s(&["--env", "x", "-h"])));
+        assert!(wants_help(&s(&["-n", "x", "--help"])));
+        assert!(wants_help(&s(&["--env=x", "-h"])));
         assert!(!wants_help(&s(&["python", "--help"])));
         assert!(!wants_help(&s(&["--", "--help"])));
         assert!(!wants_help(&s(&["--env", "--help"]))); // the env's name

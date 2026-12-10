@@ -670,4 +670,66 @@ mod tests {
             assert_eq!(dir, want_dir, "world={world} ro={ro}");
         }
     }
+
+    #[test]
+    fn targets_and_make_private_handle_pixi_companion_and_wrap_install() {
+        let d = TempDir::new("share-targets");
+        let proj = d.join("proj");
+        let env_dir = d.join("store/app");
+        let mnt = d.join("mnt/id/b1");
+        fs::create_dir_all(&proj).unwrap();
+        fs::create_dir_all(env_dir.join(crate::env::ART_DIR)).unwrap();
+        fs::create_dir_all(&mnt).unwrap();
+        fs::write(env_dir.join(crate::env::ART_DIR).join("image-b1.sqfs"), "").unwrap();
+
+        let env = Env::new(
+            "app",
+            &crate::env::Record {
+                path: env_dir.clone(),
+                manifest: proj.join("pixi.toml"),
+                kind: Kind::Pixi,
+                pixi_env: "default".into(),
+                created: None,
+            },
+        );
+        let meta = crate::env::Meta {
+            backend: Backend::Squashfuse,
+            kind: Kind::Pixi,
+            squash_image: Some("image-b1.sqfs".into()),
+            mount_dir: Some(mnt.clone()),
+            ..Default::default()
+        };
+        crate::util::write_json(&env.meta_path(), &meta).unwrap();
+        let (tgts, mnts) = targets(&env);
+        // external project dir included for primary env, plus squashfuse mount_dir
+        assert_eq!(tgts, vec![env_dir.clone(), proj.clone()]);
+        assert_eq!(mnts, vec![mnt.clone()]);
+
+        // companion env excludes the project dir (shared with primary)
+        let mut comp = Env::new(
+            "app.ci",
+            &crate::env::Record {
+                path: env_dir.clone(),
+                manifest: proj.join("pixi.toml"),
+                kind: Kind::Pixi,
+                pixi_env: "ci".into(),
+                created: None,
+            },
+        );
+        comp.companion_of = Some(crate::env::CompanionOf {
+            name: "app".into(),
+            rebuild_hint: "cvenv rebuild".into(),
+        });
+        let (ct, _) = targets(&comp);
+        assert_eq!(ct, vec![env_dir.clone()]);
+
+        // make_private closes env dir (go-rwx) while leaving squashfuse mount point 0711
+        fs::set_permissions(&env_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&mnt, fs::Permissions::from_mode(0o775)).unwrap();
+        make_private(&env).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&env_dir) & 0o077, 0);
+        assert_eq!(mode(&mnt), crate::squash::PRIVATE_MOUNT_MODE);
+        assert_eq!(env.share_record(), Some(None));
+    }
 }

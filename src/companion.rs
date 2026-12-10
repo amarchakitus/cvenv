@@ -410,4 +410,71 @@ mod tests {
         let e = env_with(&d, "[workspace]\nname = \"t\"\n[tasks]\nx = \"echo\"\n");
         assert!(required_envs(&e).is_empty());
     }
+
+    #[test]
+    fn plan_keeps_distinct_args_and_detects_cross_env_cycles() {
+        let d = crate::test_support::TempDir::new("plan-edge");
+        let e = env_with(
+            &d,
+            "[workspace]\nname = \"p\"\n\
+             [tasks]\n\
+             step = \"echo\"\n\
+             both = { depends-on = [{ task = \"step\", args = [\"a\"] }, { task = \"step\", args = [\"b\"] }, { task = \"step\", args = [\"a\"] }] }\n\
+             x1 = { cmd = \"echo\", depends-on = [{ task = \"x2\", environment = \"other\" }] }\n\
+             self_loop = { cmd = \"echo\", depends-on = [\"self_loop\"] }\n\
+             [feature.other.tasks]\n\
+             x2 = { cmd = \"echo\", depends-on = [{ task = \"x1\", environment = \"default\" }] }\n\
+             [environments]\n\
+             other = { features = [\"other\"], no-default-feature = true }\n",
+        );
+        let steps = plan(&e, "default", "both", &[]).unwrap();
+        let step_args: Vec<&[String]> = steps
+            .iter()
+            .filter(|n| n.task == "step")
+            .map(|n| n.args.as_slice())
+            .collect();
+        // distinct args both run; duplicate ("a") runs once
+        assert_eq!(
+            step_args,
+            vec![&["a".to_string()][..], &["b".to_string()][..]]
+        );
+        assert!(plan(&e, "default", "x1", &[]).is_err());
+        assert!(plan(&e, "default", "self_loop", &[]).is_err());
+    }
+
+    #[test]
+    fn companion_reuses_registered_env_and_removes_unused() {
+        let d = crate::test_support::TempDir::new("comp-reuse");
+        let e = env_with(&d, MANIFEST);
+        let mut reg = crate::env::Registry::default();
+        let shared_ci_dir = d.join("my-ci");
+        fs::create_dir_all(&shared_ci_dir).unwrap();
+        reg.envs.insert(
+            "my-ci".into(),
+            Record {
+                path: shared_ci_dir.clone(),
+                manifest: e.manifest.clone(),
+                kind: Kind::Pixi,
+                pixi_env: "ci".into(),
+                created: None,
+            },
+        );
+        // reuses the separately registered Pixi env for the same manifest & pixi_env
+        let reused = companion_in(&e, "ci", &reg);
+        assert_eq!(reused.name, "my-ci");
+        assert_eq!(reused.path, shared_ci_dir);
+        assert!(reused.companion_of.is_none());
+
+        // existing() and remove_unused()
+        let ci_dir = e.art().join(COMPANIONS_DIR).join("ci");
+        let stale_dir = e.art().join(COMPANIONS_DIR).join("obsolete");
+        fs::create_dir_all(&ci_dir).unwrap();
+        fs::create_dir_all(&stale_dir).unwrap();
+        fs::write(stale_dir.join("marker"), "x").unwrap();
+        let names: Vec<String> = existing(&e).into_iter().map(|c| c.pixi_env).collect();
+        assert_eq!(names, ["ci", "obsolete"]);
+        remove_unused(&e);
+        assert!(ci_dir.is_dir());
+        assert!(!stale_dir.exists());
+    }
 }
