@@ -443,7 +443,37 @@ fn falsy(v: &str) -> bool {
 }
 
 pub fn gpu_flags(env: &Env) -> Vec<String> {
-    let v = std::env::var("CVENV_GPU").ok().unwrap_or_else(|| {
+    gpu_flags_with(
+        env,
+        std::env::var("CVENV_GPU").ok().as_deref(),
+        || {
+            fs::read_dir("/dev")
+                .map(|rd| {
+                    rd.filter_map(|e| e.ok()).any(|e| {
+                        let n = e.file_name().to_string_lossy().to_string();
+                        n.strip_prefix("nvidia")
+                            .map(|r| {
+                                r.chars()
+                                    .next()
+                                    .map(|c| c.is_ascii_digit())
+                                    .unwrap_or(false)
+                            })
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false)
+        },
+        || Path::new("/dev/kfd").exists(),
+    )
+}
+
+fn gpu_flags_with(
+    env: &Env,
+    env_override: Option<&str>,
+    has_nvidia: impl FnOnce() -> bool,
+    has_rocm: impl FnOnce() -> bool,
+) -> Vec<String> {
+    let v = env_override.map(String::from).unwrap_or_else(|| {
         env.cfg()
             .get("gpu")
             .map(crate::env::toml_to_string)
@@ -460,25 +490,10 @@ pub fn gpu_flags(env: &Env) -> Vec<String> {
         return vec![];
     }
     let mut flags = vec![];
-    let has_nvidia = fs::read_dir("/dev")
-        .map(|rd| {
-            rd.filter_map(|e| e.ok()).any(|e| {
-                let n = e.file_name().to_string_lossy().to_string();
-                n.strip_prefix("nvidia")
-                    .map(|r| {
-                        r.chars()
-                            .next()
-                            .map(|c| c.is_ascii_digit())
-                            .unwrap_or(false)
-                    })
-                    .unwrap_or(false)
-            })
-        })
-        .unwrap_or(false);
-    if has_nvidia {
+    if has_nvidia() {
         flags.push("--nv".into());
     }
-    if Path::new("/dev/kfd").exists() {
+    if has_rocm() {
         flags.push("--rocm".into());
     }
     flags
@@ -1390,5 +1405,91 @@ mod tests {
             path_in_binds(&via_link, &[PathBuf::from("/"), t.path().to_path_buf()]),
             real
         );
+    }
+
+    #[test]
+    fn gpu_flags_respect_override_manifest_and_auto() {
+        let (d, env) = test_env("gpu");
+        fs::write(
+            d.join("pixi.toml"),
+            "[workspace]\nname = \"t\"\n[tool.cvenv]\ngpu = \"rocm\"\n",
+        )
+        .unwrap();
+        // manifest setting used when CVENV_GPU not set
+        assert_eq!(
+            gpu_flags_with(&env, None, || false, || false),
+            vec!["--rocm"]
+        );
+        // CVENV_GPU overrides manifest
+        assert_eq!(
+            gpu_flags_with(&env, Some("1"), || false, || false),
+            vec!["--nv"]
+        );
+        assert!(gpu_flags_with(&env, Some("0"), || true, || true).is_empty());
+        // auto detects devices
+        assert_eq!(
+            gpu_flags_with(&env, Some("auto"), || true, || true),
+            vec!["--nv", "--rocm"]
+        );
+    }
+
+    #[test]
+    fn shim_filters_and_command_validation() {
+        let (d, env) = test_env("shim-filt");
+        fs::write(
+            d.join("pixi.toml"),
+            "[workspace]\nname = \"t\"\n[tool.cvenv]\n\
+             shim-exclude = [\"custom-*\"]\nshim-include = [\"clear\"]\n",
+        )
+        .unwrap();
+        assert!(shim_excluded("tput", &env)); // default exclude
+        assert!(!shim_excluded("clear", &env)); // shim-include overrides default exclude
+        assert!(shim_excluded("custom-tool", &env)); // user exclude
+        assert!(!shim_excluded("python", &env));
+
+        assert!(valid_command("python3.12"));
+        assert!(!valid_command(""));
+        assert!(!valid_command(".hidden"));
+        assert!(!valid_command(".."));
+        assert!(!valid_command("bin/python"));
+    }
+
+    #[test]
+    fn wrap_rejects_squashfuse_and_activate_script_strips_group_write() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(select_backend(None, Some(Backend::Squashfuse), Kind::Wrap).is_err());
+        assert_eq!(
+            select_backend(None, None, Kind::Wrap).unwrap(),
+            Backend::Apptainer
+        );
+
+        let (_d, env) = test_env("act-mode");
+        let act = env.art().join("activate");
+        fs::write(&act, "old").unwrap();
+        fs::set_permissions(&act, fs::Permissions::from_mode(0o664)).unwrap();
+        write_activate_script(&env).unwrap();
+        let mode = fs::metadata(&act).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+    }
+
+    #[test]
+    fn drop_host_vars_handles_singularityenv_prefix() {
+        let (d, env) = test_env("sing-drop");
+        fs::write(
+            d.join("pixi.toml"),
+            "[workspace]\nname = \"t\"\n[tool.cvenv]\nunset-env = [\"LD_LIBRARY_PATH\"]\n",
+        )
+        .unwrap();
+        let mut penv: BTreeMap<String, String> = [
+            ("SINGULARITYENV_LD_LIBRARY_PATH", "/sw/lib"),
+            ("APPTAINERENV_LD_LIBRARY_PATH", "/sw/lib2"),
+            ("PYTHONHOME", "/sw/py"),
+            ("KEEP_ME", "1"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        drop_host_vars(&env, &mut penv, false);
+        assert_eq!(penv.keys().collect::<Vec<_>>(), ["KEEP_ME"]);
     }
 }

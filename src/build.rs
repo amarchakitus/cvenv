@@ -1280,4 +1280,213 @@ mod tests {
             panic!("asked a link to apptainer for its version")
         }));
     }
+
+    #[test]
+    fn parse_base_image_handles_schemes_and_local_files() {
+        let d = TempDir::new("baseimg");
+        let raw_file = d.join("custom.img");
+        fs::write(&raw_file, "").unwrap();
+        assert_eq!(
+            parse_base_image("docker://ubuntu:24.04"),
+            ("docker".into(), "ubuntu:24.04".into())
+        );
+        assert_eq!(
+            parse_base_image("oras://ghcr.io/o/i:1"),
+            ("oras".into(), "ghcr.io/o/i:1".into())
+        );
+        assert_eq!(
+            parse_base_image("docker-daemon://my:tag"),
+            ("docker-daemon".into(), "my:tag".into())
+        );
+        assert_eq!(
+            parse_base_image("ubuntu:24.04"),
+            ("docker".into(), "ubuntu:24.04".into())
+        );
+        assert_eq!(
+            parse_base_image("/opt/img.sif"),
+            ("localimage".into(), "/opt/img.sif".into())
+        );
+        assert_eq!(
+            parse_base_image(raw_file.to_str().unwrap()),
+            ("localimage".into(), raw_file.to_string_lossy().into())
+        );
+    }
+
+    #[test]
+    fn incremental_blocker_checks_all_preconditions() {
+        let d = TempDir::new("incr");
+        fs::create_dir_all(d.join(crate::env::ART_DIR)).unwrap();
+        fs::write(
+            d.join("pixi.toml"),
+            "[workspace]\nname = \"p\"\n[tool.cvenv]\ngpu = true\n",
+        )
+        .unwrap();
+        let make_env = || {
+            Env::new(
+                "p",
+                &crate::env::Record {
+                    path: d.path().to_path_buf(),
+                    manifest: d.join("pixi.toml"),
+                    kind: Kind::Pixi,
+                    pixi_env: "default".into(),
+                    created: None,
+                },
+            )
+        };
+        let env = make_env();
+        let hash = build_cfg_hash(&env, DEFAULT_BASE_IMAGE);
+        // 1. no previous image
+        assert!(incremental_blocker(&env, &hash)
+            .unwrap()
+            .contains("no previous image"));
+
+        // 2. image exists without metadata
+        fs::write(env.art().join(crate::env::IMAGE_NAME), "").unwrap();
+        assert!(incremental_blocker(&env, &hash)
+            .unwrap()
+            .contains("no build metadata"));
+
+        // 3. squashfuse backend
+        let mut meta = Meta {
+            backend: Backend::Squashfuse,
+            pixi_env: "default".into(),
+            manifest: env.manifest.clone(),
+            build_cfg: Some(hash.clone()),
+            ..Default::default()
+        };
+        crate::util::write_json(&env.meta_path(), &meta).unwrap();
+        assert!(incremental_blocker(&env, &hash)
+            .unwrap()
+            .contains("squashfuse"));
+
+        // 4. base image / build_cfg mismatch
+        meta.backend = Backend::Apptainer;
+        meta.build_cfg = Some("different".into());
+        crate::util::write_json(&env.meta_path(), &meta).unwrap();
+        assert!(incremental_blocker(&env, &hash)
+            .unwrap()
+            .contains("base image"));
+
+        // 5. moved env
+        meta.build_cfg = Some(hash.clone());
+        meta.manifest = PathBuf::from("/elsewhere/pixi.toml");
+        crate::util::write_json(&env.meta_path(), &meta).unwrap();
+        assert!(incremental_blocker(&env, &hash).unwrap().contains("moved"));
+
+        // 6. pixi_env changed
+        meta.manifest = env.manifest.clone();
+        meta.pixi_env = "gpu".into();
+        crate::util::write_json(&env.meta_path(), &meta).unwrap();
+        assert!(incremental_blocker(&env, &hash)
+            .unwrap()
+            .contains("pixi environment"));
+
+        // 7. eligible when everything matches (even if runtime-only [tool.cvenv] keys change)
+        meta.pixi_env = "default".into();
+        crate::util::write_json(&env.meta_path(), &meta).unwrap();
+        assert_eq!(incremental_blocker(&env, &hash), None);
+        fs::write(
+            d.join("pixi.toml"),
+            "[workspace]\nname = \"p\"\n[tool.cvenv]\ngpu = false\nunset-env = [\"X\"]\n",
+        )
+        .unwrap();
+        assert_eq!(build_cfg_hash(&make_env(), DEFAULT_BASE_IMAGE), hash);
+    }
+
+    #[test]
+    fn deffile_incremental_update_and_post_commands() {
+        let d = TempDir::new("deffile-modes");
+        fs::write(
+            d.join("pixi.toml"),
+            "[workspace]\nname = \"p\"\n[system-requirements]\ncuda = \"12.4\"\n\
+             [tool.cvenv]\npost-commands = [\"echo custom-post\"]\n",
+        )
+        .unwrap();
+        let env = Env::new(
+            "p",
+            &crate::env::Record {
+                path: d.path().to_path_buf(),
+                manifest: d.join("pixi.toml"),
+                kind: Kind::Pixi,
+                pixi_env: "default".into(),
+                created: None,
+            },
+        );
+        let full = make_deffile(
+            &env,
+            &env.manifest,
+            Path::new("/usr/bin/pixi"),
+            DEFAULT_BASE_IMAGE,
+            true,
+            None,
+        );
+        assert!(full.contains("Bootstrap: docker\n"));
+        assert!(full.contains("\"$PIXI\" update --manifest-path"));
+        assert!(full.contains("echo custom-post"));
+        assert!(full.contains("CONDA_OVERRIDE_CUDA=12.4"));
+
+        let incr = make_deffile(
+            &env,
+            &env.manifest,
+            Path::new("/usr/bin/pixi"),
+            DEFAULT_BASE_IMAGE,
+            false,
+            Some(Path::new("/img/prev.sif")),
+        );
+        assert!(incr.contains("Bootstrap: localimage\nFrom: /img/prev.sif\n"));
+        assert!(!incr.contains("echo custom-post"));
+        assert!(!incr.contains("pixi\" update"));
+    }
+
+    #[test]
+    fn capture_script_quotes_values_and_extends_path() {
+        let d = TempDir::new("capture");
+        let fake_pixi = d.join("pixi");
+        crate::test_support::write_executable(
+            &fake_pixi,
+            "#!/bin/sh\ncat <<'EOF'\n\
+             export CONDA_PREFIX='/opt/my env'\n\
+             export PATH=\"/opt/my env/bin:$PATH\"\n\
+             export QUOTED=\"it's\nmultiline\"\n\
+             export CONDA_OVERRIDE_CUDA=12.0\n\
+             EOF\n",
+        );
+        let out = d.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let status = Command::new("bash")
+            .args(["--noprofile", "--norc", "-c", CAPTURE_SCRIPT])
+            .env_clear()
+            .env("PATH", ACTIVATION_BASE_PATH)
+            .env("_CVENV_PIXI", &fake_pixi)
+            .env("_CVENV_M", d.join("pixi.toml"))
+            .env("_CVENV_E", "default")
+            .env("_CVENV_OUT", &out)
+            .env("_CVENV_BASE_PATH", ACTIVATION_BASE_PATH)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(
+            fs::read_to_string(out.join("prefix")).unwrap().trim(),
+            "/opt/my env"
+        );
+        let act = fs::read_to_string(out.join("activate.sh")).unwrap();
+        assert!(!act.contains("CONDA_OVERRIDE_CUDA"));
+        assert!(act.contains("export PATH='/opt/my env/bin':\"$PATH:/opt/cvenv/bin\""));
+        // verify generated POSIX sh script parses and restores the quoted multi-line value
+        let check = Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!(
+                    "PATH=/base/bin; . {}; printf '%s|%s' \"$QUOTED\" \"$PATH\"",
+                    qp(&out.join("activate.sh"))
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert!(check.status.success());
+        assert_eq!(
+            String::from_utf8(check.stdout).unwrap(),
+            "it's\nmultiline|/opt/my env/bin:/base/bin:/opt/cvenv/bin"
+        );
+    }
 }

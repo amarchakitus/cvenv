@@ -285,25 +285,28 @@ fn unescape_ansi_c(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn parse_install_conf(text: &str) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        if let Some((k, v)) = line.split_once('=') {
+            m.insert(k.trim().to_string(), unquote_shell(v));
+        }
+    }
+    m
+}
+
 pub fn install_conf() -> &'static BTreeMap<String, String> {
     static CONF: OnceLock<BTreeMap<String, String>> = OnceLock::new();
     CONF.get_or_init(|| {
-        let mut m = BTreeMap::new();
-        if let Some(repo) = repo_dir() {
-            if let Ok(s) = std::fs::read_to_string(repo.join("etc").join("install.conf")) {
-                for line in s.lines() {
-                    let line = line.trim();
-                    if line.is_empty() || line.starts_with('#') {
-                        continue;
-                    }
-                    let line = line.strip_prefix("export ").unwrap_or(line);
-                    if let Some((k, v)) = line.split_once('=') {
-                        m.insert(k.trim().to_string(), unquote_shell(v));
-                    }
-                }
-            }
-        }
-        m
+        repo_dir()
+            .and_then(|repo| std::fs::read_to_string(repo.join("etc").join("install.conf")).ok())
+            .map(|s| parse_install_conf(&s))
+            .unwrap_or_default()
     })
 }
 
@@ -315,29 +318,43 @@ pub fn load_config() -> Map<String, Value> {
     read_json(&config_path()).unwrap_or_default()
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub enum Source {
     Env(&'static str),
     Config,
     InstallConf,
 }
 
-pub fn value_with_source(key: &str) -> Option<(String, Source)> {
+fn value_with_source_from(
+    key: &str,
+    env_lookup: impl Fn(&str) -> Option<String>,
+    cfg: &Map<String, Value>,
+    inst: &BTreeMap<String, String>,
+) -> Option<(String, Source)> {
     if let Some(env) = key_env(key) {
-        if let Ok(v) = std::env::var(env) {
+        if let Some(v) = env_lookup(env) {
             if !v.is_empty() {
                 return Some((v, Source::Env(env)));
             }
         }
     }
-    if let Some(Value::String(v)) = load_config().get(key) {
+    if let Some(Value::String(v)) = cfg.get(key) {
         if !v.is_empty() {
             return Some((v.clone(), Source::Config));
         }
     }
-    install_conf()
-        .get(&install_key(key))
+    inst.get(&install_key(key))
         .filter(|v| !v.is_empty())
         .map(|v| (v.clone(), Source::InstallConf))
+}
+
+pub fn value_with_source(key: &str) -> Option<(String, Source)> {
+    value_with_source_from(
+        key,
+        |e| std::env::var(e).ok(),
+        &load_config(),
+        install_conf(),
+    )
 }
 
 pub fn value(key: &str) -> Option<String> {
@@ -379,5 +396,79 @@ mod tests {
         assert_eq!(unquote_shell("$'caf\\303\\251'"), "caf\u{e9}");
         assert_eq!(unquote_shell("$'it\\'s'"), "it's");
         assert_eq!(unquote_shell("$'\\x41\\101'"), "AA");
+        assert_eq!(unquote_shell("\"a\\\"b\\$c\\n\""), "a\"b$c\\n");
+        assert_eq!(unquote_shell("$'\\xz'"), "\\xz");
+        assert_eq!(unquote_shell("''"), "");
+    }
+
+    #[test]
+    fn install_conf_parsing() {
+        let conf = parse_install_conf(
+            "# comment\n\nexport CVENV_INSTALL_PIXI=/opt/pixi\n\
+             CVENV_INSTALL_SLURM_ARGS=\"-p gpu --mem=32G\"\n\
+             export CVENV_INSTALL_STORE='/lab/my envs'\n",
+        );
+        assert_eq!(conf["CVENV_INSTALL_PIXI"], "/opt/pixi");
+        assert_eq!(conf["CVENV_INSTALL_SLURM_ARGS"], "-p gpu --mem=32G");
+        assert_eq!(conf["CVENV_INSTALL_STORE"], "/lab/my envs");
+    }
+
+    #[test]
+    fn value_precedence_and_empty_fallthrough() {
+        let mut cfg = Map::new();
+        cfg.insert("backend".into(), Value::String("squashfuse".into()));
+        cfg.insert("store".into(), Value::String(String::new()));
+        cfg.insert("mount-timeout".into(), Value::Number(60.into())); // non-string ignored
+        let mut inst = BTreeMap::new();
+        inst.insert("CVENV_INSTALL_BACKEND".into(), "apptainer".into());
+        inst.insert("CVENV_INSTALL_STORE".into(), "/inst/store".into());
+        inst.insert("CVENV_INSTALL_MOUNT_TIMEOUT".into(), "120".into());
+
+        // env wins over config and install.conf
+        assert_eq!(
+            value_with_source_from(
+                "backend",
+                |k| (k == "CVENV_BACKEND").then(|| "apptainer".into()),
+                &cfg,
+                &inst,
+            ),
+            Some(("apptainer".into(), Source::Env("CVENV_BACKEND")))
+        );
+        // empty env falls through to config
+        assert_eq!(
+            value_with_source_from(
+                "backend",
+                |k| (k == "CVENV_BACKEND").then(String::new),
+                &cfg,
+                &inst,
+            ),
+            Some(("squashfuse".into(), Source::Config))
+        );
+        // empty config and non-string JSON fall through to install.conf
+        assert_eq!(
+            value_with_source_from("store", |_| None, &cfg, &inst),
+            Some(("/inst/store".into(), Source::InstallConf))
+        );
+        assert_eq!(
+            value_with_source_from("mount-timeout", |_| None, &cfg, &inst),
+            Some(("120".into(), Source::InstallConf))
+        );
+        assert_eq!(
+            value_with_source_from("unknown", |_| None, &cfg, &inst),
+            None
+        );
+    }
+
+    #[test]
+    fn path_keys_are_valid_and_keys_are_unique() {
+        let mut seen_keys = std::collections::BTreeSet::new();
+        let mut seen_envs = std::collections::BTreeSet::new();
+        for (k, e, _) in KEYS {
+            assert!(seen_keys.insert(*k), "duplicate key {k}");
+            assert!(seen_envs.insert(*e), "duplicate env {e}");
+        }
+        for pk in PATH_KEYS {
+            assert!(seen_keys.contains(pk), "PATH_KEYS entry '{pk}' not in KEYS");
+        }
     }
 }

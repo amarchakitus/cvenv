@@ -611,4 +611,24 @@ mod tests {
             s(&["numpy>=1.0", "requests", "url#frag", "six", "tqdm", "tqdm"])
         );
     }
+
+    #[test]
+    fn requirements_parsing_errors_on_missing_include_and_cycles() {
+        let d = crate::test_support::TempDir::new("req-err");
+        let missing = d.join("bad.txt");
+        fs::write(&missing, "-r does-not-exist.txt\n").unwrap();
+        let mut out = vec![];
+        assert!(parse_requirements(&missing, &mut out, 0).is_err());
+
+        // self-include hits the recursion depth limit instead of looping forever
+        let loop_f = d.join("loop.txt");
+        fs::write(&loop_f, "-r loop.txt\n").unwrap();
+        out.clear();
+        let err = parse_requirements(&loop_f, &mut out, 0).unwrap_err();
+        assert!(
+            format!("{:#}", err).contains("nested too deeply"),
+            "{:#}",
+            err
+        );
+    }
 }

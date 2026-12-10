@@ -1965,4 +1965,157 @@ mod tests {
             Some(d.join("other/proj/pixi.toml"))
         );
     }
+
+    #[test]
+    fn fingerprint_ignores_metadata_tasks_and_runtime_settings() {
+        let d = TempDir::new("fp");
+        let base = "[workspace]\nname = \"p\"\nversion = \"0.1.0\"\ndescription = \"old\"\n\
+                    channels = [\"conda-forge\"]\nplatforms = [\"linux-64\"]\n\
+                    [dependencies]\npython = \"3.12.*\"\n\
+                    [tasks]\nhello = \"echo hi\"\n\
+                    [tool.cvenv]\nunset-env = [\"LD_LIBRARY_PATH\"]\ngpu = true\n";
+        fs::write(d.join("pixi.toml"), base).unwrap();
+        let fp1 = compute_fingerprint(&Env::new("p", &rec(&d))).unwrap();
+
+        // changing description, version, tasks, and runtime [tool.cvenv] keys must NOT change deps hash
+        let harmless = "[workspace]\nname = \"p\"\nversion = \"9.9.9\"\ndescription = \"new\"\n\
+                        channels = [\"conda-forge\"]\nplatforms = [\"linux-64\"]\n\
+                        [dependencies]\npython = \"3.12.*\"\n\
+                        [tasks]\nhello = \"echo changed\"\nother = \"true\"\n\
+                        [tool.cvenv]\nunset-env = []\ngpu = false\nenv = { FOO = \"bar\" }\n";
+        fs::write(d.join("pixi.toml"), harmless).unwrap();
+        let fp2 = compute_fingerprint(&Env::new("p", &rec(&d))).unwrap();
+        assert_eq!(fp1, fp2);
+
+        // adding a build-time [tool.cvenv] key (post-commands) MUST change deps hash
+        let with_post = format!("{harmless}post-commands = [\"echo hi\"]\n");
+        fs::write(d.join("pixi.toml"), with_post).unwrap();
+        let fp3 = compute_fingerprint(&Env::new("p", &rec(&d))).unwrap();
+        assert_ne!(fp1.deps, fp3.deps);
+
+        // adding a dependency MUST change deps hash
+        let with_dep = harmless.replace("python = \"3.12.*\"", "python = \"3.12.*\"\nsix = \"*\"");
+        fs::write(d.join("pixi.toml"), with_dep).unwrap();
+        let fp4 = compute_fingerprint(&Env::new("p", &rec(&d))).unwrap();
+        assert_ne!(fp1.deps, fp4.deps);
+
+        // changing pixi.lock changes only the lock hash
+        fs::write(d.join("pixi.toml"), base).unwrap();
+        fs::write(d.join("pixi.lock"), "version: 6\n").unwrap();
+        let fp_lock = compute_fingerprint(&Env::new("p", &rec(&d))).unwrap();
+        assert_eq!(fp_lock.deps, fp1.deps);
+        assert!(fp_lock.lock.is_some());
+    }
+
+    #[test]
+    fn image_staleness_covers_missing_corrupt_and_changed_states() {
+        let d = TempDir::new("istale");
+        fs::create_dir_all(d.join(ART_DIR)).unwrap();
+        fs::write(
+            d.join("pixi.toml"),
+            "[workspace]\nname = \"t\"\n[dependencies]\npython = \"*\"\n",
+        )
+        .unwrap();
+        // not built
+        let env = Env::new("t", &rec(&d));
+        assert!(image_staleness(&env).not_built);
+
+        // built without image.json
+        fs::write(env.art().join(IMAGE_NAME), "").unwrap();
+        let s = image_staleness(&env);
+        assert!(!s.not_built && s.changed);
+        assert!(s.reasons.iter().any(|r| r.contains("no build metadata")));
+
+        // built with wrong pixi_env
+        let good_meta = Meta {
+            pixi_env: "other".into(),
+            manifest: env.manifest.clone(),
+            built_at: "2026-12-01T00:00:00+0000".into(),
+            fingerprint: compute_fingerprint(&env).unwrap(),
+            stat: stat_sig(&env),
+            ..Default::default()
+        };
+        write_json(&env.meta_path(), &good_meta).unwrap();
+        let s = image_staleness(&env);
+        assert!(s.changed && s.reasons.iter().any(|r| r.contains("other")));
+
+        // matching pixi_env, then manifest becomes invalid TOML
+        let mut meta = good_meta;
+        meta.pixi_env = "default".into();
+        write_json(&env.meta_path(), &meta).unwrap();
+        fs::write(d.join("pixi.toml"), "[broken").unwrap();
+        let s = image_staleness(&Env::new("t", &rec(&d)));
+        assert!(s.changed);
+
+        // manifest deleted
+        fs::remove_file(d.join("pixi.toml")).unwrap();
+        let s = image_staleness(&Env::new("t", &rec(&d)));
+        assert!(s.changed && s.reasons.iter().any(|r| r.contains("is missing")));
+
+        // non-pixi env is never stale once built
+        let mut wrec = rec(&d);
+        wrec.kind = Kind::Wrap;
+        let wenv = Env::new("w", &wrec);
+        let s = image_staleness(&wenv);
+        assert!(!s.not_built && !s.changed && !s.moved);
+    }
+
+    #[test]
+    fn cuda_requirement_picks_highest_semantic_version() {
+        let d = TempDir::new("cuda");
+        fs::write(
+            d.join("pixi.toml"),
+            "[workspace]\nname = \"g\"\n\
+             platforms = [{ platform = \"linux-64\", cuda = \"11.8\" }]\n\
+             [system-requirements]\ncuda = \"12.2\"\n\
+             [feature.hopper.system-requirements]\ncuda = { version = \"12.10\" }\n",
+        )
+        .unwrap();
+        let e = Env::new("g", &rec(&d));
+        // numeric comparison: 12.10 > 12.2 (lexicographic comparison would get this wrong)
+        assert_eq!(cuda_requirement(&e).as_deref(), Some("12.10"));
+    }
+
+    #[test]
+    fn env_for_dir_prefers_deepest_nested_project() {
+        let d = TempDir::new("nested");
+        let outer = d.join("outer");
+        let inner = outer.join("sub");
+        let leaf = inner.join("src");
+        fs::create_dir_all(&leaf).unwrap();
+        let mut reg = Registry::default();
+        reg.envs.insert(
+            "outer".into(),
+            Record {
+                path: d.join("store/outer"),
+                manifest: outer.join("pixi.toml"),
+                kind: Kind::Pixi,
+                pixi_env: "default".into(),
+                created: None,
+            },
+        );
+        reg.envs.insert(
+            "inner".into(),
+            Record {
+                path: d.join("store/inner"),
+                manifest: inner.join("pixi.toml"),
+                kind: Kind::Pixi,
+                pixi_env: "default".into(),
+                created: None,
+            },
+        );
+        assert_eq!(env_for_dir(&leaf, &reg).unwrap().name, "inner");
+        assert_eq!(env_for_dir(&outer, &reg).unwrap().name, "outer");
+        assert!(env_for_dir(&d, &reg).is_none());
+    }
+
+    #[test]
+    fn valid_name_rejects_path_separators_and_leading_punctuation() {
+        for ok in ["ml", "py3.12", "my_env-1", "A"] {
+            assert!(valid_name(ok), "{ok}");
+        }
+        for bad in ["", ".hidden", "-dash", "_under", "a/b", "a b", "a:b"] {
+            assert!(!valid_name(bad), "{bad}");
+        }
+    }
 }

@@ -881,7 +881,92 @@ mod tests {
 
     #[test]
     fn sizes() {
+        assert_eq!(human_size(0), "0B");
         assert_eq!(human_size(512), "512B");
+        assert_eq!(human_size(1023), "1023B");
+        assert_eq!(human_size(1024), "1.0K");
         assert_eq!(human_size(1536), "1.5K");
+        assert_eq!(human_size(1024 * 1024), "1.0M");
+        assert_eq!(human_size(2 * 1024 * 1024 * 1024), "2.0G");
+        assert_eq!(human_size(3 * 1024u64.pow(4)), "3.0T");
+    }
+
+    #[test]
+    fn expand_tilde_and_var_edge_cases() {
+        let h = Path::new("/home/tester");
+        let lookup = |k: &str| (k == "FOO").then(|| "/opt/foo".to_string());
+        assert_eq!(expand_with("~", h, &lookup), PathBuf::from("/home/tester"));
+        assert_eq!(
+            expand_with("~/sub/../env", h, &lookup),
+            PathBuf::from("/home/tester/env")
+        );
+        // ~other is not expanded to our home
+        assert_ne!(
+            expand_with("~other/x", h, &lookup),
+            PathBuf::from("/home/tester/x")
+        );
+        // unset and unclosed variables stay literal
+        assert_eq!(
+            expand_with("/a/$UNSET/${FOO/b", h, &lookup),
+            PathBuf::from("/a/$UNSET/${FOO/b")
+        );
+    }
+
+    #[test]
+    fn quoting_round_trips_through_sh() {
+        for s in ["", "a b", "it's", "$HOME`id`;|&*\\\n\"x\""] {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &format!("printf '%s' {}", q(s))])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), s);
+        }
+    }
+
+    #[test]
+    fn lock_file_blocks_concurrent_nonblocking_caller() {
+        let d = TempDir::new("lock");
+        let lock = d.join("test.lock");
+        let guard = lock_file(&lock, false, "unit test").unwrap();
+        let err = match lock_file(&lock, false, "unit test") {
+            Err(e) => e,
+            Ok(_) => panic!("expected lock contention"),
+        };
+        assert!(format!("{:#}", err).contains("unit test"), "{:#}", err);
+        drop(guard);
+        assert!(lock_file(&lock, false, "unit test").is_ok());
+    }
+
+    #[test]
+    fn sha256_and_malformed_json() {
+        let d = TempDir::new("sha");
+        assert_eq!(
+            sha256_bytes(b"hello"),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        let f = d.join("f.bin");
+        fs::write(&f, b"hello").unwrap();
+        assert_eq!(sha256_file(&f).unwrap(), sha256_bytes(b"hello"));
+        assert!(sha256_file(&d.join("missing")).is_err());
+
+        let bad = d.join("bad.json");
+        fs::write(&bad, "{not json").unwrap();
+        assert_eq!(read_json::<serde_json::Value>(&bad), None);
+    }
+
+    #[test]
+    fn is_executable_skips_directories() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = TempDir::new("exec");
+        let sub = d.join("dir_with_x");
+        fs::create_dir_all(&sub).unwrap();
+        assert!(!is_executable(&sub));
+        let plain = d.join("plain");
+        fs::write(&plain, "").unwrap();
+        fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable(&plain));
+        fs::set_permissions(&plain, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable(&plain));
     }
 }

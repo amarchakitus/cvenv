@@ -1522,123 +1522,7 @@ pub fn build(
     let previous = env
         .meta()
         .filter(|m| m.backend == Backend::Squashfuse && m.kind == Kind::Pixi);
-    // Shared envs: open the new mount point before the switch below, so others never meet a
-    // private one (`share::reapply` then does the rest). Envs without a sharing record may have
-    // been shared by cvenv <= 0.5.x, which recorded nothing; 0.6.0 and 0.6.1 kept their mount
-    // point's group/other bits on rebuilds. Keep them, and the group (and mark the env, for
-    // later rebuilds), when the previous image is from <= 0.6.1 and others can write the
-    // mount point (as sharing sets it). Everything else stays private (`PRIVATE_MOUNT_MODE`).
-    if let Some(spec) = env.share() {
-        // and the image: mksquashfs wrote it under the umask
-        let mount_point_ok = crate::share::open_mount_point(&mnt, &spec, false);
-        let image_ok = crate::share::open_file(&image, &spec);
-        if !mount_point_ok || !image_ok {
-            warn(&format!(
-                "could not open the new image or its mount point {} to the users the env is \
-                 shared with",
-                mnt.display()
-            ));
-        }
-    } else if env.share_record().is_none() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        // recorded by an earlier rebuild: applied as is (the old mount point may be busy)
-        let recorded = env.legacy_share();
-        let version = previous.as_ref().map(|m| m.cvenv_version.as_str());
-        // the mount point to check: one an earlier rebuild couldn't (in use), else the
-        // previous one if cvenv <= 0.6.1 made it
-        let probe = if recorded.is_some() {
-            None
-        } else {
-            env.legacy_share_probe().or_else(|| {
-                previous
-                    .as_ref()
-                    .filter(|_| {
-                        version.is_some_and(|v| built_before_0_6(v) || built_by_0_6_0_or_1(v))
-                    })
-                    .and_then(|m| m.mount_dir.clone())
-            })
-        };
-        // a mounted directory shows the image's root, not its own mode: release it first
-        let old = match probe {
-            Some(d) => {
-                if state(&d) != MountState::NotMounted {
-                    unmount(&d, false);
-                }
-                if state(&d) == MountState::NotMounted {
-                    // checked now (also if gone): nothing left to check later
-                    let _ = env.set_legacy_share_probe(None);
-                    fs::metadata(&d)
-                        .ok()
-                        .map(|md| (md.permissions().mode() & 0o077, md.gid()))
-                } else {
-                    // keep it for the next rebuild (this image is from 0.6.2: it wouldn't)
-                    let _ = env.set_legacy_share_probe(Some(d.clone()));
-                    warn_hint(
-                        &format!(
-                            "could not check whether env '{}' was shared by an older cvenv: \
-                             {} is in use",
-                            env.name,
-                            d.display()
-                        ),
-                        &format!(
-                            "the next rebuild checks again; if others use the env meanwhile, run \
-                             `cvenv share {} [--group GRP] [--world]`",
-                            env.name
-                        ),
-                    );
-                    None
-                }
-            }
-            None => None,
-        };
-        // sharing always made the mount point writable for others (fusermount needs it); the
-        // default umask doesn't, so read-only bits (0755) are not a share, nor group write
-        // for the user's own private group (umask 0002 with user private groups). Under
-        // umask 0002 with a shared primary group it was group-writable in 0.6.1 too: kept,
-        // with the warning.
-        let found = old
-            .filter(|&(bits, gid)| {
-                bits & 0o002 != 0
-                    || (bits & 0o020 != 0 && !crate::util::is_private_primary_group(gid))
-            })
-            .map(|(bits, gid)| crate::env::LegacyShare {
-                mode: 0o700 | bits,
-                gid: Some(gid),
-            });
-        if let Some(ls) = found {
-            let _ = env.set_legacy_share(ls);
-        }
-        if let Some(ls) = recorded.or(found) {
-            // the old share's group (`--group GRP`); where it can't be set, no group bits: they
-            // would open it to our primary group instead
-            let group_ok = |f: &Path| ls.gid.is_none_or(|g| crate::util::keep_group(f, g));
-            let mode = PRIVATE_MOUNT_MODE | (ls.mode & 0o077);
-            let without_group = |ok: bool| {
-                if ok {
-                    mode
-                } else {
-                    crate::util::group_as_other(mode)
-                }
-            };
-            let mnt_mode = without_group(group_ok(&mnt));
-            let _ = fs::set_permissions(&mnt, fs::Permissions::from_mode(mnt_mode));
-            // the image readable for the same users (`share::reapply` doesn't run: no record)
-            let img_mode = 0o600 | (without_group(group_ok(&image)) & 0o044);
-            let _ = fs::set_permissions(&image, fs::Permissions::from_mode(img_mode));
-            warn_hint(
-                &format!(
-                    "env '{}' has no recorded sharing; its mount point keeps the permissions \
-                     it had with an older cvenv ({:o})",
-                    env.name, mnt_mode
-                ),
-                &format!(
-                    "record it: `cvenv share {n} [--group GRP] [--world]`, or `cvenv share {n} \
-                     --private`",
-                    n = env.name
-                ),
-            );
-        }
-    }
+    apply_build_sharing(env, previous.as_ref(), &mnt, &image);
     // switch: new processes use the new image from here on; running ones keep the old mount
     env.save_meta(&meta)?;
     // only now: a failed build leaves the previous build's package list
@@ -1750,6 +1634,121 @@ fn gc_mount_root_with(root: &Path, keep: Duration) {
             }
         }
         let _ = fs::remove_dir(&id_dir); // only if nothing is left
+    }
+}
+
+/// Open a newly built squashfuse mount point and image according to the env's sharing
+/// record, or preserve permissions from cvenv <= 0.6.1 (which recorded no sharing).
+fn apply_build_sharing(env: &Env, previous: Option<&Meta>, mnt: &Path, image: &Path) {
+    if let Some(spec) = env.share() {
+        // and the image: mksquashfs wrote it under the umask
+        let mount_point_ok = crate::share::open_mount_point(mnt, &spec, false);
+        let image_ok = crate::share::open_file(image, &spec);
+        if !mount_point_ok || !image_ok {
+            warn(&format!(
+                "could not open the new image or its mount point {} to the users the env is \
+                 shared with",
+                mnt.display()
+            ));
+        }
+    } else if env.share_record().is_none() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // recorded by an earlier rebuild: applied as is (the old mount point may be busy)
+        let recorded = env.legacy_share();
+        let version = previous.map(|m| m.cvenv_version.as_str());
+        // the mount point to check: one an earlier rebuild couldn't (in use), else the
+        // previous one if cvenv <= 0.6.1 made it
+        let probe = if recorded.is_some() {
+            None
+        } else {
+            env.legacy_share_probe().or_else(|| {
+                previous
+                    .filter(|_| {
+                        version.is_some_and(|v| built_before_0_6(v) || built_by_0_6_0_or_1(v))
+                    })
+                    .and_then(|m| m.mount_dir.clone())
+            })
+        };
+        // a mounted directory shows the image's root, not its own mode: release it first
+        let old = match probe {
+            Some(d) => {
+                if state(&d) != MountState::NotMounted {
+                    unmount(&d, false);
+                }
+                if state(&d) == MountState::NotMounted {
+                    // checked now (also if gone): nothing left to check later
+                    let _ = env.set_legacy_share_probe(None);
+                    fs::metadata(&d)
+                        .ok()
+                        .map(|md| (md.permissions().mode() & 0o077, md.gid()))
+                } else {
+                    // keep it for the next rebuild (this image is from 0.6.2: it wouldn't)
+                    let _ = env.set_legacy_share_probe(Some(d.clone()));
+                    warn_hint(
+                        &format!(
+                            "could not check whether env '{}' was shared by an older cvenv: \
+                             {} is in use",
+                            env.name,
+                            d.display()
+                        ),
+                        &format!(
+                            "the next rebuild checks again; if others use the env meanwhile, run \
+                             `cvenv share {} [--group GRP] [--world]`",
+                            env.name
+                        ),
+                    );
+                    None
+                }
+            }
+            None => None,
+        };
+        // sharing always made the mount point writable for others (fusermount needs it); the
+        // default umask doesn't, so read-only bits (0755) are not a share, nor group write
+        // for the user's own private group (umask 0002 with user private groups). Under
+        // umask 0002 with a shared primary group it was group-writable in 0.6.1 too: kept,
+        // with the warning.
+        let found = old
+            .filter(|&(bits, gid)| {
+                bits & 0o002 != 0
+                    || (bits & 0o020 != 0 && !crate::util::is_private_primary_group(gid))
+            })
+            .map(|(bits, gid)| crate::env::LegacyShare {
+                mode: 0o700 | bits,
+                gid: Some(gid),
+            });
+        if let Some(ls) = found {
+            let _ = env.set_legacy_share(ls);
+        }
+        if let Some(ls) = recorded.or(found) {
+            // the old share's group (`--group GRP`); where it can't be set, no group bits: they
+            // would open it to our primary group instead
+            let group_ok = |f: &Path| ls.gid.is_none_or(|g| crate::util::keep_group(f, g));
+            let mode = PRIVATE_MOUNT_MODE | (ls.mode & 0o077);
+            let without_group = |ok: bool| {
+                if ok {
+                    mode
+                } else {
+                    crate::util::group_as_other(mode)
+                }
+            };
+            let mnt_mode = without_group(group_ok(mnt));
+            let _ = fs::set_permissions(mnt, fs::Permissions::from_mode(mnt_mode));
+            // the image readable for the same users (`share::reapply` doesn't run: no record)
+            let img_mode = 0o600 | (without_group(group_ok(image)) & 0o044);
+            let _ = fs::set_permissions(image, fs::Permissions::from_mode(img_mode));
+            warn_hint(
+                &format!(
+                    "env '{}' has no recorded sharing; its mount point keeps the permissions \
+                     it had with an older cvenv ({:o})",
+                    env.name, mnt_mode
+                ),
+                &format!(
+                    "record it: `cvenv share {n} [--group GRP] [--world]`, or `cvenv share {n} \
+                     --private`",
+                    n = env.name
+                ),
+            );
+        }
     }
 }
 
@@ -2069,5 +2068,189 @@ mod tests {
         fs::write(root.join("other/local/lib/libz.so.1"), "").unwrap();
         fs::write(plain.join("squashfuse_ll"), "").unwrap();
         assert!(squashfuse_lib_dirs(&plain.join("squashfuse_ll")).is_empty());
+    }
+
+    #[test]
+    fn legacy_share_policy_preserves_shares_and_ignores_private_envs() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = TempDir::new("legacy-share");
+        let env_dir = d.join("env");
+        fs::create_dir_all(env_dir.join(crate::env::ART_DIR)).unwrap();
+        let make_env = || {
+            Env::new(
+                "demo",
+                &crate::env::Record {
+                    path: env_dir.clone(),
+                    manifest: env_dir.join("pixi.toml"),
+                    kind: Kind::Pixi,
+                    pixi_env: "default".into(),
+                    created: None,
+                },
+            )
+        };
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let fresh_pair = |name: &str| {
+            let mnt = d.join(format!("mnt-{name}"));
+            let img = env_dir
+                .join(crate::env::ART_DIR)
+                .join(format!("image-{name}.sqfs"));
+            fs::create_dir_all(&mnt).unwrap();
+            fs::set_permissions(&mnt, fs::Permissions::from_mode(PRIVATE_MOUNT_MODE)).unwrap();
+            fs::write(&img, "sqfs").unwrap();
+            fs::set_permissions(&img, fs::Permissions::from_mode(0o600)).unwrap();
+            (mnt, img)
+        };
+
+        // 1. world-shared by 0.5.4 (old mount 0777, no share record): keeps bits & records legacy_share
+        let old_mnt = d.join("old-054");
+        fs::create_dir_all(&old_mnt).unwrap();
+        fs::set_permissions(&old_mnt, fs::Permissions::from_mode(0o777)).unwrap();
+        let env = make_env();
+        env.write_env_file().unwrap();
+        let prev_054 = Meta {
+            backend: Backend::Squashfuse,
+            kind: Kind::Pixi,
+            cvenv_version: "0.5.4".into(),
+            mount_dir: Some(old_mnt.clone()),
+            ..Default::default()
+        };
+        let (mnt1, img1) = fresh_pair("1");
+        apply_build_sharing(&env, Some(&prev_054), &mnt1, &img1);
+        assert_eq!(mode(&mnt1), 0o777);
+        assert_eq!(mode(&img1), 0o644);
+        assert!(env.share_record().is_none()); // never fabricates `share`
+        assert!(env.legacy_share().is_some());
+
+        // 2. recorded legacy_share re-applies without inspecting the old mount point
+        fs::set_permissions(&mnt1, fs::Permissions::from_mode(0o700)).unwrap();
+        let prev_new = Meta {
+            backend: Backend::Squashfuse,
+            kind: Kind::Pixi,
+            cvenv_version: "0.9.0".into(),
+            mount_dir: Some(mnt1.clone()),
+            ..Default::default()
+        };
+        let (mnt2, img2) = fresh_pair("2");
+        apply_build_sharing(&env, Some(&prev_new), &mnt2, &img2);
+        assert_eq!(mode(&mnt2), 0o777);
+        assert_eq!(mode(&img2), 0o644);
+
+        // 3. env explicitly marked private (`share: null`): stays 0711 even if prev was 0.6.1
+        env.set_share(None).unwrap();
+        assert!(env.legacy_share().is_none());
+        let prev_061 = Meta {
+            cvenv_version: "0.6.1".into(),
+            mount_dir: Some(old_mnt.clone()),
+            ..prev_054.clone()
+        };
+        let (mnt3, img3) = fresh_pair("3");
+        apply_build_sharing(&env, Some(&prev_061), &mnt3, &img3);
+        assert_eq!(mode(&mnt3), PRIVATE_MOUNT_MODE);
+        assert_eq!(mode(&img3), 0o600);
+
+        // 4. never-shared 0.5.4 env under umask 0022 (old mount 0755): NOT treated as shared
+        fs::remove_file(env.art().join(crate::env::ENV_FILE)).unwrap();
+        env.write_env_file().unwrap();
+        fs::set_permissions(&old_mnt, fs::Permissions::from_mode(0o755)).unwrap();
+        let (mnt4, img4) = fresh_pair("4");
+        apply_build_sharing(&env, Some(&prev_054), &mnt4, &img4);
+        assert_eq!(mode(&mnt4), PRIVATE_MOUNT_MODE);
+        assert_eq!(mode(&img4), 0o600);
+        assert!(env.legacy_share().is_none());
+    }
+
+    #[test]
+    fn drop_pixi_envs_link_only_removes_links_into_mount_id_dir() {
+        let d = TempDir::new("droplink");
+        let id_dir = d.join("mnt/id123");
+        let other = d.join("somewhere-else");
+        fs::create_dir_all(id_dir.join("build1")).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::create_dir_all(d.join("ws/.pixi")).unwrap();
+        let env = Env::new(
+            "t",
+            &crate::env::Record {
+                path: d.join("env"),
+                manifest: d.join("ws/pixi.toml"),
+                kind: Kind::Pixi,
+                pixi_env: "default".into(),
+                created: None,
+            },
+        );
+        let link = d.join("ws/.pixi/envs");
+        // link into id_dir: removed
+        std::os::unix::fs::symlink(id_dir.join("build1"), &link).unwrap();
+        drop_pixi_envs_link_under(&env, &id_dir);
+        assert!(fs::symlink_metadata(&link).is_err());
+        // link elsewhere: preserved
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        drop_pixi_envs_link_under(&env, &id_dir);
+        assert!(fs::symlink_metadata(&link).is_ok());
+        fs::remove_file(&link).unwrap();
+        // real directory: preserved
+        fs::create_dir_all(&link).unwrap();
+        drop_pixi_envs_link_under(&env, &id_dir);
+        assert!(link.is_dir());
+    }
+
+    #[test]
+    fn check_no_stage_leak_catches_leaks_and_skips_symlinks() {
+        let d = TempDir::new("stageleak");
+        let stage = Path::new("/tmp/cvenv-stage-999");
+        let prefix = d.join("prefix");
+        fs::create_dir_all(prefix.join("bin")).unwrap();
+        fs::create_dir_all(prefix.join("conda-meta")).unwrap();
+        fs::write(prefix.join("bin/ok"), "#!/mnt/env/bin/python\n").unwrap();
+        // symlinks are skipped even if target contains stage path
+        std::os::unix::fs::symlink(stage.join("bin/x"), prefix.join("bin/link")).unwrap();
+        assert!(check_no_stage_leak(&prefix, stage).is_ok());
+
+        fs::write(
+            prefix.join("bin/bad"),
+            format!("#!{}/bin/python\n", stage.display()),
+        )
+        .unwrap();
+        let err = check_no_stage_leak(&prefix, stage).unwrap_err();
+        assert!(err.downcast_ref::<crate::util::Hinted>().is_some());
+    }
+
+    #[test]
+    fn remove_artifacts_keeps_current_and_preserves_apptainer_on_switch() {
+        let d = TempDir::new("rmart");
+        let art = d.join(crate::env::ART_DIR);
+        fs::create_dir_all(art.join("inner-bin")).unwrap();
+        fs::write(art.join("image-old.sqfs"), "").unwrap();
+        fs::write(art.join("image-cur.sqfs"), "").unwrap();
+        fs::write(art.join("image-tmp.sqfs.partial"), "").unwrap();
+        fs::write(art.join("image.sif"), "").unwrap();
+        let env = Env::new(
+            "t",
+            &crate::env::Record {
+                path: d.path().to_path_buf(),
+                manifest: d.join("pixi.toml"),
+                kind: Kind::Pixi,
+                pixi_env: "default".into(),
+                created: None,
+            },
+        );
+        // switching TO Apptainer (current = None): removes all sqfs, keeps image.sif!
+        remove_artifacts(&env, None);
+        assert!(!art.join("image-old.sqfs").exists());
+        assert!(!art.join("image-cur.sqfs").exists());
+        assert!(!art.join("image-tmp.sqfs.partial").exists());
+        assert!(art.join("image.sif").exists());
+
+        // keeping a squashfuse build (current = Some): keeps image-cur.sqfs, removes image.sif
+        fs::write(art.join("image-old.sqfs"), "").unwrap();
+        fs::write(art.join("image-cur.sqfs"), "").unwrap();
+        let cur = Meta {
+            squash_image: Some("image-cur.sqfs".into()),
+            ..Default::default()
+        };
+        remove_artifacts(&env, Some(&cur));
+        assert!(!art.join("image-old.sqfs").exists());
+        assert!(art.join("image-cur.sqfs").exists());
+        assert!(!art.join("image.sif").exists());
+        assert!(!art.join("inner-bin").exists());
     }
 }

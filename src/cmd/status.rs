@@ -564,7 +564,13 @@ mod tests {
             registered: true,
             manifest: "/e/a/pixi.toml".into(),
             pixi_env: Some("default".into()),
-            companions: vec![],
+            companions: vec![CompanionInfo {
+                pixi_env: "ci".into(),
+                env: "a.ci".into(),
+                path: "/e/a/.cvenv/companions/ci".into(),
+                built: true,
+                up_to_date: true,
+            }],
             companion_of: None,
             source: None,
             linked: false,
@@ -577,7 +583,12 @@ mod tests {
             built_at: None,
             build_seconds: None,
             base_image: None,
-            mount: None,
+            mount: Some(MountInfo {
+                path: Some("/mnt/a".into()),
+                state: Some("mounted"),
+                error: None,
+                label: Some("mounted"),
+            }),
             squashfuse: None,
             auto_unmount: None,
             host_valid_paths: None,
@@ -630,6 +641,26 @@ mod tests {
                 "squashfuse",
                 "up_to_date"
             ]
+        );
+        // nested object keys are stable too (and MountInfo.label is skipped)
+        let mut mount_keys: Vec<&str> = v["mount"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        mount_keys.sort();
+        assert_eq!(mount_keys, ["error", "path", "state"]);
+        let mut comp_keys: Vec<&str> = v["companions"][0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        comp_keys.sort();
+        assert_eq!(
+            comp_keys,
+            ["built", "env", "path", "pixi_env", "up_to_date"]
         );
     }
 }

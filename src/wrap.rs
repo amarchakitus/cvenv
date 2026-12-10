@@ -204,20 +204,27 @@ fn scan_container(
     if !out.status.success() {
         bail!("could not run the container to list its executables");
     }
+    Ok(parse_container_scan(
+        &String::from_utf8_lossy(&out.stdout),
+        bin_dirs.is_empty(),
+    ))
+}
+
+fn parse_container_scan(stdout: &str, default_dirs: bool) -> BTreeMap<String, String> {
     let allow = |n: &str| {
         SYSTEM_ALLOW
             .iter()
             .any(|p| glob::Pattern::new(p).map(|g| g.matches(n)).unwrap_or(false))
     };
     let mut map = BTreeMap::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in stdout.lines() {
         let parts: Vec<&str> = line.split('\t').collect();
         match parts.as_slice() {
             ["@", name, path] => {
                 map.insert(name.to_string(), path.to_string());
             }
             [dir, name] => {
-                let system = bin_dirs.is_empty() && SYSTEM_DIRS.contains(dir);
+                let system = default_dirs && SYSTEM_DIRS.contains(dir);
                 if (!system || allow(name)) && !map.contains_key(*name) {
                     map.insert(
                         name.to_string(),
@@ -228,7 +235,7 @@ fn scan_container(
             _ => {}
         }
     }
-    Ok(map)
+    map
 }
 
 fn new_env_dir(name: &str, path: Option<String>) -> Result<PathBuf> {
@@ -1216,5 +1223,125 @@ mod tests {
             stored_base_image("base.sif"),
             format!("localimage://{}", cwd.join("base.sif").display())
         );
+    }
+
+    #[test]
+    fn check_replace_flags_allows_equivalent_and_refuses_mismatches() {
+        let d = crate::test_support::TempDir::new("repflags");
+        let real_env = d.join("real-env");
+        fs::create_dir_all(&real_env).unwrap();
+        std::os::unix::fs::symlink(&real_env, d.join("env-link")).unwrap();
+        let env = Env::new(
+            "old",
+            &Record {
+                path: real_env.clone(),
+                manifest: real_env.join("cvenv.toml"),
+                kind: Kind::WrapInstall,
+                pixi_env: String::new(),
+                created: None,
+            },
+        );
+        let meta = Meta {
+            backend: Backend::Apptainer,
+            base_image: "localimage:///opt/base.sif".into(),
+            bin_dirs: s(&["bin"]),
+            ..Default::default()
+        };
+        // equivalent flags (including symlinked --path, unprefixed .sif, trailing slash on bin-dir)
+        let ok_opts = InstallOpts {
+            backend: Some(Backend::Apptainer),
+            base_image: Some("/opt/base.sif".into()),
+            bin_dirs: s(&["./bin/"]),
+            replace: true,
+        };
+        check_replace_flags(
+            &env,
+            &meta,
+            &ok_opts,
+            Some(d.join("env-link").to_str().unwrap()),
+        )
+        .unwrap();
+
+        // mismatched flags are all reported together with a hint
+        let bad_opts = InstallOpts {
+            backend: Some(Backend::Squashfuse),
+            base_image: Some("docker://ubuntu:24.04".into()),
+            bin_dirs: s(&["sbin"]),
+            replace: true,
+        };
+        let err = check_replace_flags(&env, &meta, &bad_opts, Some("/other/env")).unwrap_err();
+        let msg = format!("{:#}", err);
+        assert!(err.downcast_ref::<crate::util::Hinted>().is_some());
+        for flag in ["--backend", "--base-image", "--bin-dir", "--path"] {
+            assert!(msg.contains(flag), "missing {flag} in: {msg}");
+        }
+
+        // squashfuse ignores --base-image
+        let sq_meta = Meta {
+            backend: Backend::Squashfuse,
+            ..meta
+        };
+        let sq_opts = InstallOpts {
+            backend: None,
+            base_image: Some("docker://anything".into()),
+            bin_dirs: vec![],
+            replace: true,
+        };
+        check_replace_flags(&env, &sq_meta, &sq_opts, None).unwrap();
+    }
+
+    #[test]
+    fn parse_container_scan_filters_system_dirs_and_honors_overrides() {
+        let out = "/opt/conda/bin\tpython\n\
+                   /usr/bin\tpython\n\
+                   /usr/bin\tls\n\
+                   /usr/bin\tpython3.12\n\
+                   @\tcustom\t/usr/bin/custom\n";
+        let def = parse_container_scan(out, true);
+        // first dir wins for python; ls in /usr/bin is excluded; python3.12 matches SYSTEM_ALLOW;
+        // explicit @ override is included
+        assert_eq!(
+            def.get("python").map(String::as_str),
+            Some("/opt/conda/bin/python")
+        );
+        assert!(!def.contains_key("ls"));
+        assert_eq!(
+            def.get("python3.12").map(String::as_str),
+            Some("/usr/bin/python3.12")
+        );
+        assert_eq!(
+            def.get("custom").map(String::as_str),
+            Some("/usr/bin/custom")
+        );
+
+        // explicit --bin-dir exposes everything in /usr/bin too
+        let explicit = parse_container_scan("/usr/bin\tls\n", false);
+        assert_eq!(explicit.get("ls").map(String::as_str), Some("/usr/bin/ls"));
+    }
+
+    #[test]
+    fn newest_change_handles_glob_metacharacters_and_list_host_bins_precedence() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::test_support::TempDir::new("wrap-tree");
+        let tree = d.join("env [1]");
+        fs::create_dir_all(tree.join("bin")).unwrap();
+        fs::create_dir_all(tree.join("alt")).unwrap();
+        fs::create_dir_all(tree.join("lib/python3.12/site-packages/pkg-1.0.dist-info")).unwrap();
+        fs::write(tree.join("bin/tool"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(tree.join("bin/tool"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(tree.join("bin/readme"), "not exec").unwrap();
+        fs::write(tree.join("alt/tool"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(tree.join("alt/tool"), fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("/no/such", tree.join("alt/dangling")).unwrap();
+
+        assert!(newest_change(&tree, &s(&["bin"])).is_some());
+        let bins = list_host_bins(&tree, &s(&["bin", "alt"]));
+        // first bin_dir wins for `tool`, non-exec skipped, dangling symlink included
+        assert_eq!(
+            bins.get("tool").map(String::as_str),
+            Some(tree.join("bin/tool").to_str().unwrap())
+        );
+        assert!(!bins.contains_key("readme"));
+        assert!(bins.contains_key("dangling"));
     }
 }

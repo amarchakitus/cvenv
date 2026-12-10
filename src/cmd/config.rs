@@ -178,19 +178,33 @@ mod tests {
 
     #[test]
     fn config_values_are_checked() {
+        assert!(validate("backend", "auto").is_ok());
+        assert!(validate("backend", "apptainer").is_ok());
         assert!(validate("backend", "Squashfuse").is_ok());
         assert!(validate("backend", "bogus").is_err());
-        assert!(validate("rebuild-mode", "slurm1").is_err());
+        assert!(validate("rebuild-mode", "local").is_ok());
         assert!(validate("rebuild-mode", "SLURM").is_ok());
+        assert!(validate("rebuild-mode", "slurm1").is_err());
+        assert!(validate("mount-mode", "auto").is_ok());
+        assert!(validate("mount-mode", "systemd").is_ok());
         assert!(validate("mount-mode", "direct").is_ok());
+        assert!(validate("mount-mode", "fuse").is_err());
+        assert!(validate("mount-timeout", "0").is_ok());
         assert!(validate("mount-timeout", "-1").is_err());
+        assert!(validate("mount-timeout", "abc").is_err());
+        assert!(validate("mount-retention", "0").is_ok());
         assert!(validate("mount-retention", "14").is_ok());
+        assert!(validate("mount-retention", "-1").is_err());
+        assert!(validate("mount-retention", &u64::MAX.to_string()).is_err());
         for k in [
             "store",
+            "mount-root",
+            "shared-install",
             "backend",
             "rebuild-mode",
             "mount-mode",
             "mount-timeout",
+            "mount-retention",
         ] {
             assert!(validate(k, " ").is_err(), "{k}");
         }
