@@ -7,6 +7,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `cvenv rebuild --companions` also rebuilds the images of the other pixi environments the env's
+  tasks use, even if they are up to date.
+
+### Changed
+
+- `cvenv rebuild --no-cache` rebuilds those images too, so it takes longer for envs whose tasks
+  use other pixi environments.
+
 ## [0.9.3] - 2026-12-10
 
 ### Changed

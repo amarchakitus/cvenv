@@ -148,7 +148,8 @@ for shim use, `up_to_date`, `issues`), `cvenv envs --json` (one object per env; 
   depend on tasks of other pixi environments (`depends-on = [{ task = "x", environment = "y" }]`)
   or name a `default-environment`: `cvenv rebuild` then also builds an image for each such
   environment (`<env>/.cvenv/companions/<pixi-env>/`; listed by `cvenv info`, moved, shared
-  and deleted with the env). If one is missing or out of date the env shows `stale`.
+  and deleted with the env). If one is missing or out of date the env shows `stale`;
+  `cvenv rebuild` builds only those, `cvenv rebuild --companions` (or `--no-cache`) all of them.
 - **Staleness check:** compares dependency-relevant manifest content + `pixi.lock` with the image,
   for the env's own pixi environment: dependencies added to or removed from other environments'
   features (outside its solve-group) don't make it stale. Editing tasks/description does not make an env stale. `CVENV_NO_STALE_WARNING=1` silences it.

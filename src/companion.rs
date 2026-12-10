@@ -230,15 +230,37 @@ pub fn issues(e: &Env) -> Vec<String> {
 }
 
 /// After `primary` was built: build the companion envs its tasks need that are missing or
-/// out of date, with the same backend.
+/// out of date, with the same backend (a registered env that serves as one and was built keeps
+/// its own). With `--companions` (or `--no-cache`, which builds from
+/// scratch) its own companions are built even if they are up to date; a separately registered
+/// env that serves as one is left to its own rebuild (it has its own backend, maybe its owner).
 pub fn build_required(primary: &Env, o: &RebuildOpts) -> Result<()> {
-    if primary.companion_of.is_some() || primary.kind != Kind::Pixi {
-        return Ok(());
+    let force = o.companions || o.no_cache;
+    let required = if primary.companion_of.is_some() || primary.kind != Kind::Pixi {
+        BTreeSet::new()
+    } else {
+        required_envs(primary)
+    };
+    if o.companions && required.is_empty() {
+        info(&format!(
+            "env '{}' uses no other pixi environments: --companions has nothing more to build",
+            primary.name
+        ));
     }
-    for env in required_envs(primary) {
+    for env in required {
         let c = companion(primary, &env);
         let s = image_staleness(&c);
-        if !(s.not_built || s.changed || s.moved) {
+        let own = c.companion_of.is_some();
+        if force && !own && !needs_build(&s, false) {
+            info(&format!(
+                "pixi environment '{}' runs in env '{}', which is up to date (`{}` rebuilds it)",
+                env,
+                c.name,
+                c.rebuild_hint()
+            ));
+            continue;
+        }
+        if !needs_build(&s, force && own) {
             continue;
         }
         info(&format!(
@@ -261,10 +283,17 @@ pub fn build_required(primary: &Env, o: &RebuildOpts) -> Result<()> {
             o.no_cache,
             o.keep_build_dir,
             o.incremental,
-            Some(primary.backend()),
+            // its own companions follow it, as does a registered env's first build; once
+            // built, a registered env keeps its backend
+            (own || !c.built()).then(|| primary.backend()),
         )?;
     }
     Ok(())
+}
+
+/// Whether `cvenv rebuild` builds a companion with this staleness.
+fn needs_build(s: &crate::env::Staleness, force: bool) -> bool {
+    force || s.not_built || s.changed || s.moved
 }
 
 /// `cvenv share` of `primary`: its companion envs too.
@@ -359,6 +388,30 @@ mod tests {
             args: args.iter().map(|a| a.to_string()).collect(),
             has_cmd,
             writes_cache: false,
+        }
+    }
+
+    #[test]
+    fn rebuild_builds_companions_when_stale_or_forced() {
+        use crate::env::Staleness;
+        let up_to_date = Staleness::default();
+        assert!(!needs_build(&up_to_date, false));
+        assert!(needs_build(&up_to_date, true));
+        for s in [
+            Staleness {
+                not_built: true,
+                ..Default::default()
+            },
+            Staleness {
+                changed: true,
+                ..Default::default()
+            },
+            Staleness {
+                moved: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(needs_build(&s, false));
         }
     }
 
