@@ -231,6 +231,14 @@ pub fn build_tmp_root() -> Result<PathBuf> {
     scratch_dir(&base)
 }
 
+/// Where `build_tmp_root` is, without creating it.
+pub fn build_tmp_path() -> PathBuf {
+    config::value("build-tmpdir")
+        .map(|v| expand(&v))
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join(format!("cvenv-{}", username()))
+}
+
 /// `<base>/cvenv-$USER`, created private.
 fn scratch_dir(base: &Path) -> Result<PathBuf> {
     let d = base.join(format!("cvenv-{}", username()));
@@ -611,15 +619,24 @@ pub fn build_env(
     backend: Option<Backend>,
 ) -> Result<()> {
     let started = std::time::SystemTime::now();
-    build_env_here(
+    // what it installs counts as used, for the pruning of the package cache: before the build
+    // (the lock as it was) and after it (as it is now), whether or not it succeeds
+    let mark = || {
+        if env.kind == Kind::Pixi && !fresh_cache {
+            crate::cache::mark_used(&crate::cache::dir(), env);
+        }
+    };
+    mark();
+    let built = build_env_here(
         env,
         update,
         fresh_cache,
         keep_build_dir,
         incremental,
         backend,
-    )
-    .map_err(|e| {
+    );
+    mark();
+    built.map_err(|e| {
         if e.downcast_ref::<crate::util::Hinted>().is_some() {
             return e;
         }
@@ -696,6 +713,12 @@ fn build_env_here(
             .unwrap_or_else(|| tmp_root.join("pixi-cache"))
     };
     fs::create_dir_all(&cache)?;
+    // nothing is pruned from the cache while this build uses it
+    let _cache_lock = if fresh_cache {
+        None
+    } else {
+        Some(crate::cache::hold(&cache)?)
+    };
 
     let base_hash = build_cfg_hash(env, &base);
     // copy of the current image to build from (the build replaces image.sif at the end)
@@ -1028,6 +1051,9 @@ pub fn rebuild(env: &Env, o: &RebuildOpts) -> Result<()> {
     // the other pixi environments its tasks run in (each its own image)
     crate::companion::build_required(env, o)?;
     crate::companion::remove_unused(env);
+    if !o.no_cache {
+        crate::cache::prune_after_build();
+    }
     Ok(())
 }
 

@@ -10,6 +10,7 @@
 //! symlinks to this binary, which dispatches on argv[0].
 
 mod build;
+mod cache;
 mod cmd;
 mod companion;
 mod config;
@@ -27,6 +28,7 @@ mod wrap;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use cmd::activate::{cmd_activate, cmd_deactivate};
+use cmd::cache::cmd_cache;
 use cmd::config::cmd_config;
 use cmd::init::cmd_init;
 use cmd::manage::{cmd_move, cmd_register, cmd_share, cmd_unregister};
@@ -287,6 +289,12 @@ enum Cmd {
         #[arg(long, short = 'y')]
         yes: bool,
     },
+    /// Show, prune or clean the package cache of builds
+    #[command(disable_help_subcommand = true)]
+    Cache {
+        #[command(subcommand)]
+        action: cmd::cache::CacheAction,
+    },
     /// Show or change settings
     #[command(after_help = config::keys_help(), disable_help_subcommand = true)]
     Config {
@@ -480,6 +488,7 @@ fn dispatch(argv: &[String]) -> Result<()> {
         Cmd::Deactivate => cmd_deactivate(),
         Cmd::Move { name, dest } => cmd_move(&name, &dest),
         Cmd::Unregister { name, delete, yes } => cmd_unregister(&name, delete, yes),
+        Cmd::Cache { action } => cmd_cache(action),
         Cmd::Config { action } => cmd_config(action),
         Cmd::SelfUpdate {
             check,

@@ -511,7 +511,7 @@ pub fn write_json<T: serde::Serialize>(path: &Path, v: &T) -> Result<()> {
     write_atomic(path, s.as_bytes(), None)
 }
 
-/// An exclusive `flock`, released on drop.
+/// A `flock` (exclusive unless taken with `lock_shared`), released on drop.
 pub struct FileLock {
     f: File,
 }
@@ -526,15 +526,100 @@ impl Drop for FileLock {
     }
 }
 
-pub fn lock_file(path: &Path, blocking: bool, what: &str) -> Result<FileLock> {
+fn open_lock(path: &Path) -> Result<File> {
     if let Some(d) = path.parent() {
         fs::create_dir_all(d)?;
     }
-    let f = OpenOptions::new()
+    OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-        .with_context(|| format!("opening lock {}", path.display()))?;
+        .with_context(|| format!("opening lock {}", path.display()))
+}
+
+/// A lock file others may share (the package cache's, maybe in a group's directory): created
+/// group-writable, and opened read-only where it can't be opened for writing (`flock` works
+/// on either).
+fn open_shared_lock(path: &Path) -> Result<File> {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(d) = path.parent() {
+        fs::create_dir_all(d)?;
+    }
+    let existed = path.exists();
+    match OpenOptions::new().create(true).append(true).open(path) {
+        Ok(f) => {
+            if !existed {
+                let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o664));
+            }
+            Ok(f)
+        }
+        Err(e) if path.exists() => File::open(path)
+            .map_err(|_| e)
+            .with_context(|| format!("opening lock {}", path.display())),
+        Err(e) => Err(e).with_context(|| format!("opening lock {}", path.display())),
+    }
+}
+
+/// The outcome of a lock attempt that didn't block (or gave up waiting).
+pub enum TryLock {
+    Locked(FileLock),
+    /// someone else holds it
+    Busy,
+    /// the filesystem doesn't support `flock`: nobody can tell who uses the file
+    Unsupported,
+}
+
+fn try_flock(f: File, op: libc::c_int) -> TryLock {
+    if unsafe { libc::flock(f.as_raw_fd(), op | libc::LOCK_NB) } == 0 {
+        return TryLock::Locked(FileLock { f });
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        Some(libc::EWOULDBLOCK) | Some(libc::EACCES) | Some(libc::EINTR) => TryLock::Busy,
+        _ => TryLock::Unsupported,
+    }
+}
+
+/// A shared lock on `path`, waiting for an exclusive holder to release it: many holders at
+/// once, none while someone holds it exclusively (e.g. builds using the package cache, which
+/// `cvenv cache clean` clears). On a filesystem without `flock` it holds nothing (and
+/// `try_lock_exclusive` says so).
+pub fn lock_shared(path: &Path) -> Result<FileLock> {
+    let f = open_shared_lock(path)?;
+    loop {
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH) } == 0 {
+            return Ok(FileLock { f });
+        }
+        let err = std::io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::ENOLCK) | Some(libc::EOPNOTSUPP) | Some(libc::EINVAL) => {
+                return Ok(FileLock { f })
+            }
+            _ => return Err(err).with_context(|| format!("locking {}", path.display())),
+        }
+    }
+}
+
+/// An exclusive lock on `path`, if it is free right now.
+pub fn try_lock_exclusive(path: &Path) -> Result<TryLock> {
+    Ok(try_flock(open_shared_lock(path)?, libc::LOCK_EX))
+}
+
+/// An exclusive lock on `path`, waiting up to `timeout` for others to release it.
+pub fn lock_exclusive_within(path: &Path, timeout: std::time::Duration) -> Result<TryLock> {
+    let t0 = std::time::Instant::now();
+    loop {
+        match try_lock_exclusive(path)? {
+            TryLock::Busy if t0.elapsed() < timeout => {
+                std::thread::sleep(std::time::Duration::from_millis(200))
+            }
+            other => return Ok(other),
+        }
+    }
+}
+
+pub fn lock_file(path: &Path, blocking: bool, what: &str) -> Result<FileLock> {
+    let f = open_lock(path)?;
     let flags = libc::LOCK_EX | if blocking { 0 } else { libc::LOCK_NB };
     let mut rc = unsafe { libc::flock(f.as_raw_fd(), flags) };
     // non-blocking: retry for ~100 ms, so a moment's hold (`cvenv info` probing whether a

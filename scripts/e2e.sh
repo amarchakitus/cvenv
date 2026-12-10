@@ -217,6 +217,21 @@ STORE_ENV="$(env_path My-Project)"
 assert_status My-Project ok pixi
 assert_file "$PROJ/pixi.lock"
 assert_dir "$STORE_ENV/.cvenv/companions/old/.cvenv"
+# the build marked the conda packages it installed as used in the package cache (by name)
+cv_out cache dir
+python3 - "$PROJ/pixi.lock" "$OUT/pkgs" "$HOST_PLATFORM" <<'PY' || fail "packages not marked as used in the package cache"
+import os, re, sys, time
+lock, pkgs, plat = sys.argv[1:]
+text = open(lock).read()
+env = re.search(r"\n  default:\n(.*?)(?=\n  \S|\npackages:)", text, re.S).group(1)
+sect = re.search(r"\n      %s:\n(.*?)(?=\n      [^-\s]|\Z)" % re.escape(plat), "\n" + env, re.S).group(1)
+names = [re.sub(r"\.(conda|tar\.bz2)$", "", u.rsplit("/", 1)[1]) for u in re.findall(r"- conda: (\S+)", sect)]
+assert names, "no conda packages in the lock"
+stale = [n for n in names if not os.path.isdir(os.path.join(pkgs, n))
+         or time.time() - os.path.getmtime(os.path.join(pkgs, n)) > 3600]
+assert not stale, "not marked as used: %s" % stale[:5]
+print("e2e: %d packages marked as used in the package cache" % len(names), file=sys.stderr)
+PY
 
 # ---------------------------------------------------------------------------
 step "run, shims, activate, tasks, companions, and PATH/pixi-config isolation"
