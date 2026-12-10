@@ -30,10 +30,11 @@ CI runs lint, MSRV checks, unit + CLI integration tests, static release builds, 
 `scripts/e2e.sh` runtime smoke suite (both backends on x86_64 and aarch64, plus SingularityCE)
 for pull requests that touch runtime code, plus shellcheck on `installation.sh` and `scripts/*.sh`.
 All checks must pass before merging. Pull requests that only touch documentation (Markdown, `docs/`
-except `docs/AGENTS.md`, which is built into the binary) run no jobs; `installation.sh`-only PRs
-run lint only; `tests/`-only and version-bump-only release PRs skip `e2e`. Since `main` only takes
-up-to-date rebased pull requests, pushes to `main` only run jobs needed to refresh caches
-(dependency lockfile updates or missing e2e caches).
+except `docs/AGENTS.md`, which is built into the binary) run no jobs; `installation.sh`-only and
+version-bump-only release PRs run lint only (`cargo clippy --locked` verifies `Cargo.toml` and
+`Cargo.lock` stay in sync, and the release tag runs tests and builds the binaries); `tests/`-only
+PRs skip `e2e`. Since `main` only takes up-to-date rebased pull requests, pushes to `main` only run
+jobs needed to refresh caches (dependency updates or evicted caches).
 
 ## Pull requests
 
