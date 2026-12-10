@@ -390,6 +390,12 @@ jobs:
             prefix=APPTAINER
             [ "$RUNTIME" = singularity ] && prefix=SINGULARITY
             echo "${prefix}_CACHEDIR=$RUNNER_TEMP/e2e-image-cache" >> "$GITHUB_ENV"
+            # Most of an image build is mksquashfs compressing the SIF with gzip; fast zstd takes a
+            # fraction of the time. SingularityCE has no such option: see "Install SingularityCE".
+            if [ "$RUNTIME" = apptainer ]; then
+              echo 'CVENV_BUILD_APPTAINER_ARGS=--mksquashfs-args="-comp zstd -Xcompression-level 1"' \
+                >> "$GITHUB_ENV"
+            fi
           fi
       # on main only whether they exist (`lookup-only`): it runs e2e just to save missing ones
       - name: Restore the conda package cache
@@ -501,6 +507,24 @@ jobs:
             echo "CVENV_APPTAINER=$(command -v singularity)"
             echo "CVENV_BUILD_APPTAINER_ARGS=--fakeroot"
           } >> "$GITHUB_ENV"
+          # SingularityCE always compresses SIFs with gzip (`-comp gzip`), which takes most of an
+          # image build; a mksquashfs wrapper (`mksquashfs path` in singularity.conf) uses fast
+          # lz4 instead (its image check rejects zstd), as `--mksquashfs-args` does for Apptainer
+          wrapper=/usr/local/libexec/cvenv-ci/mksquashfs
+          [ -x /usr/bin/mksquashfs ] || { echo "::error::no /usr/bin/mksquashfs"; exit 1; }
+          sudo install -D -m 755 /dev/stdin "$wrapper" <<'SH'
+          #!/bin/sh
+          prev=
+          for a in "$@"; do
+            shift
+            if [ "$prev" = -comp ]; then set -- "$@" lz4; else set -- "$@" "$a"; fi
+            prev=$a
+          done
+          exec /usr/bin/mksquashfs "$@"
+          SH
+          conf=/etc/singularity/singularity.conf
+          sudo sed -i '/^#* *mksquashfs path *=/d' "$conf"
+          echo "mksquashfs path = $wrapper" | sudo tee -a "$conf"
       - name: Allow unprivileged user namespaces
         if: env.RUN_E2E == 'true' && matrix.backend == 'apptainer'
         run: |
