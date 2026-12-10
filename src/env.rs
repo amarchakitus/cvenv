@@ -30,6 +30,17 @@ struct StatCache {
     built_at: String,
     fingerprint: Fingerprint,
     stat: StatSig,
+    /// A move since the build found harmless (`move_breaks`), and what it was checked with
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    move_ok: Option<MoveOk>,
+}
+
+/// The manifest's path and manifest/lock signature a harmless move was checked with: only a
+/// change of either (another move, a new task or path dependency) needs a new check.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct MoveOk {
+    manifest: PathBuf,
+    stat: StatSig,
 }
 /// Settings file of wrapped envs (they have no pixi manifest).
 pub const WRAP_CFG: &str = "cvenv.toml";
@@ -1124,7 +1135,7 @@ pub fn image_staleness(env: &Env) -> Staleness {
         ));
     }
     // a move that breaks nothing isn't worth a warning on every command
-    if let Some(old) = moved_from(env, &meta).filter(|_| move_matters(env)) {
+    if let Some(old) = moved_from(env, &meta).filter(|_| move_breaks(env, &meta)) {
         s.moved = true;
         s.reasons.push(format!(
             "env was moved since it was built (from {}); it still works, but pixi tasks and \
@@ -1139,7 +1150,7 @@ pub fn image_staleness(env: &Env) -> Staleness {
     let cache_path = env.art().join(STAT_CACHE);
     let cached = read_json::<StatCache>(&cache_path)
         .filter(|c| c.built_at == meta.built_at && c.fingerprint == meta.fingerprint);
-    if sig == meta.stat || cached.is_some_and(|c| c.stat == sig) {
+    if sig == meta.stat || cached.as_ref().is_some_and(|c| c.stat == sig) {
         return s;
     }
     if !env.manifest.is_file() {
@@ -1181,6 +1192,7 @@ pub fn image_staleness(env: &Env) -> Staleness {
                 built_at: meta.built_at.clone(),
                 fingerprint: meta.fingerprint.clone(),
                 stat: sig,
+                move_ok: cached.and_then(|c| c.move_ok),
             };
             let _ = write_json(&cache_path, &c);
         }
@@ -1193,6 +1205,37 @@ pub fn image_staleness(env: &Env) -> Staleness {
 pub fn moved_from(env: &Env, meta: &Meta) -> Option<PathBuf> {
     (env.is_pixi() && !crate::util::same_path(&meta.manifest, &env.manifest))
         .then(|| meta.manifest.clone())
+}
+
+/// Whether the move of `env` since the build of `meta` (`moved_from`) breaks part of it
+/// (`move_matters`). Checked once: the owner records a harmless move in stat.json, and it is
+/// only checked again when the manifest's path, the manifest or the lock change (a task or a
+/// path dependency added later is found then). Others check on every command.
+pub fn move_breaks(env: &Env, meta: &Meta) -> bool {
+    let path = env.art().join(STAT_CACHE);
+    let cache = read_json::<StatCache>(&path)
+        .filter(|c| c.built_at == meta.built_at && c.fingerprint == meta.fingerprint);
+    let ok = MoveOk {
+        manifest: env.manifest.clone(),
+        stat: stat_sig(env),
+    };
+    if cache.as_ref().and_then(|c| c.move_ok.as_ref()) == Some(&ok) {
+        return false;
+    }
+    if move_matters(env) {
+        return true;
+    }
+    if env.is_owner() && crate::util::is_writable(&env.art()) {
+        let mut c = cache.unwrap_or_else(|| StatCache {
+            built_at: meta.built_at.clone(),
+            fingerprint: meta.fingerprint.clone(),
+            stat: meta.stat.clone(), // what the image was built from: matches it
+            move_ok: None,
+        });
+        c.move_ok = Some(ok);
+        let _ = write_json(&path, &c);
+    }
+    false
 }
 
 /// Whether a move since the build breaks part of a pixi env: pixi tasks (pixi finds the
@@ -1630,6 +1673,7 @@ mod tests {
                     lock: meta.fingerprint.lock.clone(),
                 },
                 stat: stat_sig(&env),
+                move_ok: None,
             };
             write_json(&env.art().join(STAT_CACHE), &stale).unwrap();
             assert!(staleness(&env).reasons.is_empty());
@@ -1639,6 +1683,55 @@ mod tests {
         // a new build drops the cache
         env.save_meta(&meta).unwrap();
         assert!(!env.art().join(STAT_CACHE).exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn harmless_moves_are_checked_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("cvenv-test-moveonce-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join(ART_DIR)).unwrap();
+        let manifest = "[workspace]\nname = \"t\"\nchannels = [\"conda-forge\"]\n\
+                        platforms = [\"linux-64\"]\n\n[dependencies]\npython = \"*\"\n";
+        fs::write(d.join("pixi.toml"), manifest).unwrap();
+        fs::write(
+            d.join("pixi.lock"),
+            "version: 6\nenvironments:\n  default:\n    packages:\n      linux-64:\n      \
+             - conda: https://conda.anaconda.org/conda-forge/linux-64/python-3.12.0-h0.conda\n",
+        )
+        .unwrap();
+        let env = Env::new("t", &rec(&d));
+        fs::write(env.art().join(IMAGE_NAME), "").unwrap();
+        // built somewhere else: the env was copied here
+        let meta = Meta {
+            pixi_env: "default".into(),
+            manifest: PathBuf::from("/old/place/t/pixi.toml"),
+            built_at: "2026-12-03T12:00:00+0000".into(),
+            fingerprint: compute_fingerprint(&env).unwrap(),
+            stat: stat_sig(&env),
+            ..Default::default()
+        };
+        write_json(&env.meta_path(), &meta).unwrap();
+        let moved = |env: &Env| image_staleness(env).moved;
+        assert!(!moved(&env));
+        let cache: StatCache = read_json(&env.art().join(STAT_CACHE)).unwrap();
+        assert_eq!(cache.move_ok.as_ref().unwrap().manifest, env.manifest);
+        assert_eq!(cache.stat, meta.stat);
+        // settled: the lock isn't read again (unreadable now, which would count as a path
+        // dependency)
+        fs::set_permissions(d.join("pixi.lock"), fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(!moved(&env));
+        fs::set_permissions(d.join("pixi.lock"), fs::Permissions::from_mode(0o644)).unwrap();
+        // a task added later (not a dependency change): checked again, and it matters
+        fs::write(
+            d.join("pixi.toml"),
+            format!("{}\n[tasks]\nhi = \"echo hi\"\n", manifest),
+        )
+        .unwrap();
+        let env = Env::new("t", &rec(&d));
+        assert!(moved(&env));
+        assert!(moved(&env));
         let _ = fs::remove_dir_all(&d);
     }
 
