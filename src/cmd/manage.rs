@@ -142,13 +142,11 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
                     err, name
                 ));
             }
-        } else if env::lock_has_path_deps(
-            &moved.lock_path(),
-            &moved.pixi_env,
-            super::init::host_platform(),
-        )
-        .unwrap_or(true)
+        } else if moved
+            .meta()
+            .is_some_and(|m| env::moved_from(&moved, &m).is_some() && env::move_breaks(&moved, &m))
         {
+            // (a harmless move is recorded: commands don't check it again)
             info(&format!(
                 "editable/path dependencies need `cvenv rebuild --env {}`",
                 name
@@ -327,6 +325,10 @@ pub(crate) fn cmd_register(path: &str, name: Option<&str>) -> Result<()> {
         Ok(())
     })?;
     info(&format!("registered '{}' -> {}", e.name, e.path.display()));
+    // a copied env: check its move now, once, rather than on its first commands
+    if let Some(m) = e.meta().filter(|m| env::moved_from(&e, m).is_some()) {
+        env::move_breaks(&e, &m);
+    }
     if !util::is_writable(&e.art()) {
         info("the env is read-only for you: you can use it, its owner rebuilds it");
     }
