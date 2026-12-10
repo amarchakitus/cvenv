@@ -11,6 +11,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `cvenv rebuild --companions` also rebuilds the images of the other pixi environments the env's
   tasks use, even if they are up to date.
+- A build warns when the scratch directory (`build-tmpdir`) has less than 5 GB free, and a build
+  that runs out of disk space or quota, or a scratch directory that can't be created, says where
+  to look.
 
 ### Changed
 
