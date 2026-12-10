@@ -178,8 +178,15 @@ fn drop_link(p: &Path) {
 /// rename(2), falling back to copy + delete across filesystems. The copy keeps no ACLs:
 /// `cp -a` fails on filesystems without them.
 pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<()> {
-    if fs::rename(src, dst).is_ok() {
-        return Ok(());
+    match fs::rename(src, dst) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {}
+        Err(e) => bail!(
+            "moving {} to {} failed: {}",
+            src.display(),
+            dst.display(),
+            e
+        ),
     }
     info(&format!(
         "{} is on another filesystem: copying it, then deleting the original",
@@ -187,12 +194,12 @@ pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<()> {
     ));
     if let Err(err) = util::copy_tree(src, dst) {
         remove_tree(dst);
-        bail!(
-            "copying {} to {} failed: {:#}",
+        // (context, not a new error: a hint in `err` stays)
+        return Err(err.context(format!(
+            "copying {} to {} failed",
             src.display(),
-            dst.display(),
-            err
-        );
+            dst.display()
+        )));
     }
     remove_tree(src);
     Ok(())
