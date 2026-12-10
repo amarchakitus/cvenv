@@ -79,21 +79,27 @@ const MAX_DEPTH: u32 = 16;
 // tools
 // ---------------------------------------------------------------------------
 
+/// The squashfuse cvenv runs: the configured one if it is executable, else the first of
+/// `squashfuse_ll` and `squashfuse` on PATH. Quiet; `find_squashfuse` warns and fails.
+pub(crate) fn locate_squashfuse() -> Option<PathBuf> {
+    config::value("squashfuse")
+        .map(|v| expand(&v))
+        .filter(|p| is_executable(p))
+        .or_else(|| ["squashfuse_ll", "squashfuse"].into_iter().find_map(which))
+}
+
 pub fn find_squashfuse() -> Result<PathBuf> {
     if let Some(v) = config::value("squashfuse") {
         let p = expand(&v);
-        if is_executable(&p) {
-            return Ok(p);
+        if !is_executable(&p) {
+            warn(&format!(
+                "configured squashfuse {} is not executable; searching PATH",
+                p.display()
+            ));
         }
-        warn(&format!(
-            "configured squashfuse {} is not executable; searching PATH",
-            p.display()
-        ));
     }
-    for n in ["squashfuse_ll", "squashfuse"] {
-        if let Some(p) = which(n) {
-            return Ok(p);
-        }
+    if let Some(p) = locate_squashfuse() {
+        return Ok(p);
     }
     crate::bail_hint!(
         "install it (`pixi global install squashfuse`; installation.sh fetches it on \
@@ -340,7 +346,7 @@ fn mount_mode() -> Result<MountMode> {
 }
 
 /// The runtime directory of this user's systemd instance, if one is running here.
-fn systemd_user_runtime() -> Option<PathBuf> {
+pub(crate) fn systemd_user_runtime() -> Option<PathBuf> {
     which("systemd-run")?;
     let dir = std::env::var("XDG_RUNTIME_DIR")
         .ok()

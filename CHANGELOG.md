@@ -9,7 +9,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- `cvenv config` prints an aligned table colored like the help text.
+- `cvenv config` prints an aligned, colored table that shows the tool paths it finds and what
+  `auto` means on the current node.
 
 ## [0.9.1] - 2026-12-10
 

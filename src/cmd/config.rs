@@ -1,8 +1,11 @@
 //! `cvenv config`.
 
 use crate::config;
-use crate::util::{expand, info, stdout_is_tty};
+use crate::runtime::{apptainer_conf, locate_apptainer};
+use crate::squash::locate_squashfuse;
+use crate::util::{expand, info, is_executable, stdout_is_tty};
 use anyhow::{bail, Result};
+use std::path::PathBuf;
 
 #[derive(clap::Subcommand)]
 pub(crate) enum ConfigAction {
@@ -21,22 +24,60 @@ pub(crate) enum ConfigAction {
     Unset { key: String },
 }
 
-/// What an unset key means.
-fn default_of(key: &str) -> String {
+/// What an unset key means here, and whether that was detected on this node (a tool found)
+/// rather than a fixed default.
+fn default_of(key: &str) -> (String, bool) {
+    let found = |p: Option<PathBuf>| match p {
+        Some(p) => (p.display().to_string(), true),
+        None => ("(not found)".to_string(), false),
+    };
+    let fixed = |s: String| (s, false);
     match key {
-        "store" => config::store_dir().display().to_string(),
-        "backend" => "auto (Apptainer if installed, else squashfuse)".into(),
-        "rebuild-mode" => "local".into(),
-        "build-tmpdir" => "/tmp".into(),
-        "base-image" => crate::build::default_base_image(),
-        "mount-timeout" => crate::squash::DEFAULT_MOUNT_TIMEOUT.to_string(),
-        "mount-retention" => crate::squash::DEFAULT_MOUNT_RETENTION_DAYS.to_string(),
-        "mount-mode" => "auto".into(),
-        "mount-root" => crate::squash::mount_root().display().to_string(),
-        "repo" => crate::update::DEFAULT_REPO.into(),
-        "apptainer" | "apptainer-conf" | "squashfuse" | "pixi" => "(found automatically)".into(),
-        "shared-install" => "(none: shared envs' shims run your own cvenv)".into(),
-        _ => "(none)".into(),
+        "apptainer" => found(locate_apptainer()),
+        "squashfuse" => found(locate_squashfuse()),
+        "pixi" => found(crate::runtime::find_pixi().ok()),
+        "apptainer-conf" => found(locate_apptainer().and_then(|a| apptainer_conf(&a))),
+        // a built env keeps its backend
+        "backend" => fixed(match (locate_apptainer(), locate_squashfuse()) {
+            (Some(_), _) => "auto (new envs: apptainer on this node)".into(),
+            (None, Some(_)) => "auto (new envs: squashfuse on this node)".into(),
+            (None, None) => "auto (neither apptainer nor squashfuse found)".into(),
+        }),
+        "mount-mode" => fixed(if crate::squash::systemd_user_runtime().is_some() {
+            "auto (systemd on this node)".into()
+        } else {
+            "auto (direct on this node)".into()
+        }),
+        "store" => fixed(config::store_dir().display().to_string()),
+        "rebuild-mode" => fixed("local".into()),
+        "build-tmpdir" => fixed("/tmp".into()),
+        "base-image" => fixed(crate::build::default_base_image()),
+        "mount-timeout" => fixed(crate::squash::DEFAULT_MOUNT_TIMEOUT.to_string()),
+        "mount-retention" => fixed(crate::squash::DEFAULT_MOUNT_RETENTION_DAYS.to_string()),
+        "mount-root" => fixed(crate::squash::mount_root().display().to_string()),
+        "repo" => fixed(crate::update::DEFAULT_REPO.into()),
+        _ => fixed("(none)".into()),
+    }
+}
+
+/// `config get` of an unset key, for people: `(not set: none)`, not `(not set: (none))`.
+fn not_set(default: &str) -> String {
+    let d = default
+        .strip_prefix('(')
+        .and_then(|d| d.strip_suffix(')'))
+        .unwrap_or(default);
+    format!("(not set: {})", d)
+}
+
+/// A set tool path that cvenv can't use (it falls back to searching PATH).
+fn broken(key: &str, v: &str) -> Option<&'static str> {
+    let p = expand(v);
+    match key {
+        "apptainer" | "squashfuse" | "pixi" if !is_executable(&p) => Some("not executable"),
+        // find_pixi skips shims
+        "pixi" if crate::runtime::is_shim(&p) => Some("a cvenv shim"),
+        "apptainer-conf" if !p.is_file() => Some("not found"),
+        _ => None,
     }
 }
 
@@ -122,10 +163,25 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
                 .iter()
                 .map(|(k, _, _)| {
                     let (val, src) = match config::value_with_source(k) {
-                        Some((v, config::Source::Env(e))) => (v, format!("env {}", e)),
-                        Some((v, config::Source::Config)) => (v, "config".into()),
-                        Some((v, config::Source::InstallConf)) => (v, "install.conf".into()),
-                        None => (default_of(k), "default".into()),
+                        Some((v, src)) => {
+                            let src = match src {
+                                config::Source::Env(e) => format!("env {}", e),
+                                config::Source::Config => "config".into(),
+                                config::Source::InstallConf => "install.conf".into(),
+                            };
+                            // what `auto` means here, set or not
+                            let auto = matches!(*k, "backend" | "mount-mode")
+                                && v.trim().eq_ignore_ascii_case("auto");
+                            let v = if auto { default_of(k).0 } else { v };
+                            match broken(k, &v) {
+                                Some(why) => (format!("{} ({})", v, why), src),
+                                None => (v, src),
+                            }
+                        }
+                        None => match default_of(k) {
+                            (v, true) => (v, "detected".into()),
+                            (v, false) => (v, "default".into()),
+                        },
                     };
                     (*k, src, val)
                 })
@@ -164,7 +220,7 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
             match v {
                 Some(v) => println!("{}", v),
                 // scripts get an empty line for an unset key, people the default
-                None if stdout_is_tty() => println!("(not set: {})", default_of(key)),
+                None if stdout_is_tty() => println!("{}", not_set(&default_of(key).0)),
                 None => println!(),
             }
         }
@@ -249,6 +305,37 @@ mod tests {
             plain.replace_range(i..=j, "");
         }
         assert_eq!(plain, out);
+    }
+
+    #[test]
+    fn unusable_tool_paths_are_flagged() {
+        assert_eq!(
+            broken("apptainer", "/no/such/apptainer"),
+            Some("not executable")
+        );
+        assert_eq!(broken("pixi", "/no/such/pixi"), Some("not executable"));
+        assert_eq!(broken("apptainer-conf", "/no/such.conf"), Some("not found"));
+        assert_eq!(broken("squashfuse", "/bin/sh"), None);
+        assert_eq!(broken("store", "/no/such/dir"), None);
+        // an executable shim: find_pixi skips it
+        let d = crate::test_support::TempDir::new("config-shim");
+        crate::test_support::write_executable(&d.join("pixi"), "#!/bin/sh\n");
+        let pixi = d.join("pixi").display().to_string();
+        assert_eq!(broken("pixi", &pixi), None);
+        std::os::unix::fs::symlink("/bin/true", d.join(crate::env::SHIM_LINK)).unwrap();
+        assert_eq!(broken("pixi", &pixi), Some("a cvenv shim"));
+        assert_eq!(broken("squashfuse", &pixi), None);
+    }
+
+    #[test]
+    fn get_shows_defaults_without_nested_parentheses() {
+        assert_eq!(not_set("(not found)"), "(not set: not found)");
+        assert_eq!(not_set("(none)"), "(not set: none)");
+        assert_eq!(not_set("/tmp"), "(not set: /tmp)");
+        assert_eq!(
+            not_set("auto (new envs: apptainer on this node)"),
+            "(not set: auto (new envs: apptainer on this node))"
+        );
     }
 
     #[test]
