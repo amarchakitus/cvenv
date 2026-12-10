@@ -298,6 +298,33 @@ assert_eq "$rc" 7 "exit code of \`cvenv run\`"
     assert_eq "${CVENV_ACTIVE:-}" analysis "CVENV_ACTIVE after activate"
 )
 
+step "unset-env: the host's values are taken out of the env's commands"
+cd "$PROJ"
+cp pixi.toml "$T/pixi.toml.before-unset-env"
+# what the env's commands see of a host LD_LIBRARY_PATH: entries the backend adds itself
+# (Apptainer's /.singularity.d/libs) must stay, the host's must go
+show_env='import os; print(os.environ.get("LD_LIBRARY_PATH", "") + "|" + os.environ.get("CVENV_E2E_HOST", "unset"))'
+HOST_LD=/e2e/host/lib
+BASE="$(LD_LIBRARY_PATH=$HOST_LD CVENV_E2E_HOST=host "$BIN" run --env analysis python -c "$show_env")" ||
+    fail "cvenv run without unset-env failed"
+assert_contains "$BASE" "|host" "CVENV_E2E_HOST without unset-env"
+# the baseline's LD_LIBRARY_PATH without the host's entry
+WANT="$(printf '%s' "${BASE%|*}" | tr ':' '\n' | { grep -vx -e "$HOST_LD" -e '' || true; } | paste -sd: -)|unset"
+printf '\n[tool.cvenv]\nunset-env = ["LD_LIBRARY_PATH", "CVENV_E2E_HOST"]\n' >>pixi.toml
+OUT="$(LD_LIBRARY_PATH=$HOST_LD CVENV_E2E_HOST=host "$BIN" run --env analysis python -c "$show_env")" ||
+    fail "cvenv run with unset-env failed"
+assert_eq "$OUT" "$WANT" "LD_LIBRARY_PATH|CVENV_E2E_HOST via cvenv run with unset-env"
+OUT="$(cd / && LD_LIBRARY_PATH=$HOST_LD CVENV_E2E_HOST=host "$SHIM" -c "$show_env")" ||
+    fail "the shim with unset-env failed"
+assert_eq "$OUT" "$WANT" "LD_LIBRARY_PATH|CVENV_E2E_HOST via the shim with unset-env"
+# shellcheck disable=SC2016 # expanded by the shell in the env
+OUT="$(LD_LIBRARY_PATH=$HOST_LD CVENV_E2E_HOST=host "$BIN" shell --env analysis -c 'echo "${CVENV_E2E_HOST-unset}"')" ||
+    fail "cvenv shell with unset-env failed"
+assert_eq "$OUT" unset "CVENV_E2E_HOST in cvenv shell with unset-env"
+# runtime-only: no rebuild needed, the env isn't stale
+assert_status analysis ok pixi
+cp "$T/pixi.toml.before-unset-env" pixi.toml
+
 step "pixi task, shell-init, PATH isolation between envs"
 cv_out run --env analysis answer
 assert_eq "$OUT" 42 "pixi task via cvenv run"
