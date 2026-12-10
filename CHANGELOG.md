@@ -21,6 +21,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A moved or copied env warned "env was moved since it was built" on every command, even
   without pixi tasks or editable/path dependencies, the only things a move breaks. It now
   warns only when it has them.
+- `cvenv config --help` didn't list the actions (`list`, `get`, `set`, `unset`) or the keys;
+  it now shows both, with examples.
 
 ## [0.8.1] - 2026-12-09
 
