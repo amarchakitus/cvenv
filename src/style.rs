@@ -8,14 +8,18 @@ const PLACEHOLDER: &str = "36";
 
 /// Whether output to `fd` (1 stdout, 2 stderr) gets colors.
 pub fn enabled(fd: i32) -> bool {
-    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    enabled_with(unsafe { libc::isatty(fd) == 1 }, |k| std::env::var_os(k))
+}
+
+fn enabled_with(is_tty: bool, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let var = |k: &str| env(k).filter(|v| !v.is_empty());
     if var("NO_COLOR").is_some() {
         return false;
     }
     if var("CLICOLOR_FORCE").is_some_and(|v| v != "0") {
         return true;
     }
-    std::env::var("TERM").map_or(true, |t| t != "dumb") && unsafe { libc::isatty(fd) == 1 }
+    var("TERM").is_none_or(|t| t != "dumb") && is_tty
 }
 
 pub fn paint(on: bool, code: &str, text: &str) -> String {
@@ -59,8 +63,10 @@ fn word(on: bool, w: &str, literal: bool) -> String {
         .find(|c: char| !matches!(c, '[' | '(' | '|'))
         .unwrap_or(w.len());
     let end = w
-        .rfind(|c: char| !matches!(c, ']' | ')' | ',' | '.' | '|'))
-        .map_or(start, |i| i + 1)
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !matches!(c, ']' | ')' | ',' | '.' | '|'))
+        .map_or(start, |(i, c)| i + c.len_utf8())
         .max(start);
     let (pre, core, post) = (&w[..start], &w[start..end], &w[end..]);
     let letters = || core.chars().filter(|c| c.is_alphabetic());
@@ -213,5 +219,64 @@ mod tests {
         assert_eq!(c("<COMMAND>", false), paint(true, PLACEHOLDER, "<COMMAND>"));
         assert_eq!(c("options]", false), "options]"); // a plain word
         assert_eq!(c("add", true), paint(true, LITERAL, "add"));
+    }
+
+    #[test]
+    fn multibyte_utf8_words_do_not_panic() {
+        assert_eq!(word(true, "café", true), paint(true, LITERAL, "café"));
+        assert_eq!(
+            word(true, "[CAFÉ]", false),
+            format!("[{}]", paint(true, PLACEHOLDER, "CAFÉ"))
+        );
+        assert_eq!(word(true, "—", false), "—");
+        let text = "Usage: cvenv café [NAME—]\n";
+        assert_eq!(strip(&help(true, text)), text);
+    }
+
+    #[test]
+    fn color_env_precedence() {
+        let lookup = |pairs: &[(&str, &str)]| {
+            let owned: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            move |k: &str| {
+                owned
+                    .iter()
+                    .find(|(ek, _)| ek == k)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        };
+        assert!(enabled_with(true, lookup(&[])));
+        assert!(!enabled_with(false, lookup(&[])));
+        assert!(!enabled_with(true, lookup(&[("TERM", "dumb")])));
+        assert!(enabled_with(false, lookup(&[("CLICOLOR_FORCE", "1")])));
+        assert!(!enabled_with(false, lookup(&[("CLICOLOR_FORCE", "0")])));
+        assert!(!enabled_with(
+            true,
+            lookup(&[("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1")])
+        ));
+        // empty NO_COLOR has no effect per no-color.org
+        assert!(enabled_with(true, lookup(&[("NO_COLOR", "")])));
+    }
+
+    #[test]
+    fn help_sections_and_code_spans() {
+        assert_eq!(paint(true, HEADER, ""), "");
+        assert_eq!(code_spans(false, "run `cmd`"), "run `cmd`");
+        assert_eq!(
+            strip(&code_spans(true, "`a` and `b` and ``")),
+            "`a` and `b` and ``"
+        );
+        // unindented line ending with `:` containing backticks is prose, not a header
+        let line = "see `cvenv config`:";
+        assert!(!help(true, line).starts_with(&format!("\x1b[{}m", HEADER)));
+        assert_eq!(strip(&help(true, line)), line);
+        // indented example without trailing newline
+        let ex = "  cvenv init demo";
+        assert_eq!(
+            help(true, ex),
+            format!("  {}", paint(true, LITERAL, "cvenv init demo"))
+        );
     }
 }

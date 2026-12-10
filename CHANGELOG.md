@@ -10,6 +10,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Shims no longer treat a trailing-dot command named `pip3.` as `pip`.
+- Help text styling no longer panics on words ending in multi-byte UTF-8 characters.
 
 ## [0.9.0] - 2026-12-10
 
