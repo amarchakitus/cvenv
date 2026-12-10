@@ -1,0 +1,155 @@
+mod common;
+
+use common::{CmdResult, TestCtx, CVENV_BIN};
+use std::process::Command;
+
+#[test]
+fn top_level_help_version_and_agent_guide() {
+    let ctx = TestCtx::new("dispatch-top");
+    for args in [
+        &[][..],
+        &["-h"],
+        &["--help"],
+        &["help"],
+        &["help", "help"],
+        &["help", "-h"],
+    ] {
+        let r = ctx.run(args);
+        r.assert_ok();
+        assert!(r.stdout.contains("Usage: cvenv <COMMAND>"), "{:?}", args);
+    }
+    for args in [&["-V"][..], &["--version"], &["version"]] {
+        let r = ctx.run(args);
+        r.assert_ok();
+        assert_eq!(
+            r.stdout.trim(),
+            format!("cvenv {}", env!("CARGO_PKG_VERSION"))
+        );
+    }
+    let guide = ctx.run(&["agent-guide"]);
+    guide.assert_ok();
+    assert!(guide.stdout.contains("cvenv"));
+}
+
+#[test]
+fn help_subcommand_aliases_and_pass_through_help_need_no_env() {
+    let ctx = TestCtx::new("dispatch-help");
+    // help <cmd> rewrites to <cmd> --help, including `help self` -> `self-update --help`
+    let self_help = ctx.run(&["help", "self"]);
+    self_help.assert_ok();
+    assert!(self_help.stdout.contains("--verify-attestation"));
+
+    let shell_help = ctx.run(&["help", "shell"]);
+    shell_help.assert_ok();
+    assert!(shell_help.stdout.contains("Usage: cvenv shell"));
+
+    // pass-through commands print help cleanly without any active or registered env
+    for (args, needle) in [
+        (&["run", "--help"][..], "Usage: cvenv run"),
+        (&["exec", "--help"], "Usage: cvenv exec"),
+        (&["shell", "--help"], "Usage: cvenv shell"),
+        (&["add", "--help"], "Usage: cvenv add"),
+        (&["remove", "--help"], "Usage: cvenv remove"),
+        (&["rm", "--help"], "Usage: cvenv remove"),
+        (&["list", "--help"], "Usage: cvenv list"),
+    ] {
+        let r = ctx.run(args);
+        r.assert_ok();
+        assert!(r.stdout.contains(needle), "{:?}: {}", args, r.stdout);
+    }
+
+    // aliases resolve cleanly
+    ctx.run(&["build", "--help"]).assert_ok();
+    ctx.run(&["mv", "--help"]).assert_ok();
+    ctx.run(&["self", "update", "--help"]).assert_ok();
+    ctx.run(&["config", "show"]).assert_ok();
+}
+
+#[test]
+fn cli_flag_conflicts_and_value_validation() {
+    let ctx = TestCtx::new("dispatch-conflicts");
+    for args in [
+        &["share", "demo", "--private", "--world"][..],
+        &["share", "demo", "--private", "--group", "g"],
+        &["share", "demo", "--private", "--writable"],
+        &["rebuild", "--slurm", "--local"],
+        &["rebuild", "--backend", "podman"],
+        &["wrap-install", "demo", "/tmp", "--backend", "podman"],
+        &["init", "demo", "--vcs", "hg"],
+        &["no-such-command"],
+    ] {
+        ctx.run(args).assert_fail();
+    }
+}
+
+#[test]
+fn shell_init_validates_shell_and_skips_eval_on_help() {
+    let ctx = TestCtx::new("shell-init");
+    for args in [
+        &["shell-init"][..],
+        &["shell-init", "bash"],
+        &["shell-init", "zsh"],
+        &["shell-init", "/usr/bin/zsh"],
+    ] {
+        let r = ctx.run(args);
+        r.assert_ok();
+        assert!(r.stdout.contains("cvenv()"));
+    }
+
+    let bad = ctx.run(&["shell-init", "fish"]);
+    bad.assert_fail();
+    assert!(bad.stderr.contains("supports bash and zsh, not fish"));
+    assert!(bad.stderr.contains("hint:"));
+
+    // Real bash executing `eval "$(cvenv shell-init)"` must not eval help text
+    let out = Command::new("bash")
+        .args([
+            "--noprofile",
+            "--norc",
+            "-c",
+            "eval \"$(\"$1\" shell-init)\"; cvenv activate --help && cvenv deactivate -h",
+            "sh",
+            CVENV_BIN,
+        ])
+        .env("CVENV_CONFIG_DIR", &ctx.config)
+        .env("CVENV_STORE", &ctx.store)
+        .output()
+        .unwrap();
+    let r = CmdResult::new("bash shell-init help", out);
+    r.assert_ok();
+    assert!(r.stdout.contains("Usage: cvenv activate"), "{}", r.stdout);
+}
+
+#[test]
+fn unset_env_helper_strips_host_entries_and_carriers() {
+    let ctx = TestCtx::new("unset-env-bin");
+    // Host entry removed from colon-separated LD_LIBRARY_PATH, container entry kept;
+    // plain host variable unset; carrier variables removed from child env.
+    let out = ctx
+        .cvenv()
+        .args([
+            "__unset-env",
+            "LD_LIBRARY_PATH",
+            "HOST_ONLY",
+            "CLEANENV_VAR",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s|%s|%s|%s' \"${LD_LIBRARY_PATH-UNSET}\" \"${HOST_ONLY-UNSET}\" \"${CLEANENV_VAR-UNSET}\" \"${CVENV_UNSET_HOST_LD_LIBRARY_PATH-GONE}\"",
+        ])
+        .env("LD_LIBRARY_PATH", "/host/lib:/.singularity.d/libs")
+        .env("CVENV_UNSET_HOST_LD_LIBRARY_PATH", "/host/lib")
+        .env("HOST_ONLY", "from-host")
+        .env("CVENV_UNSET_HOST_HOST_ONLY", "from-host")
+        // CLEANENV_VAR has no carrier (as under apptainer --cleanenv): stays untouched
+        .env("CLEANENV_VAR", "from-image")
+        .output()
+        .unwrap();
+    let r = CmdResult::new("__unset-env", out);
+    r.assert_ok();
+    assert_eq!(r.stdout, "/.singularity.d/libs|UNSET|from-image|GONE");
+
+    // Missing `--` or missing command fails cleanly
+    ctx.run(&["__unset-env", "FOO"]).assert_fail();
+    ctx.run(&["__unset-env", "FOO", "--"]).assert_fail();
+}

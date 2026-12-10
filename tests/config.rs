@@ -1,0 +1,148 @@
+mod common;
+
+use common::{CmdResult, TestCtx};
+
+#[test]
+fn config_set_get_unset_list_and_path_expansion() {
+    let ctx = TestCtx::new("config-crud");
+
+    // default list shows every setting and marks `store` from env
+    let list = ctx.run(&["config"]);
+    list.assert_ok();
+    assert!(list.stdout.contains("[env CVENV_STORE]"));
+    assert!(list.stdout.contains("backend"));
+
+    // unset key prints an empty line on non-TTY
+    let unset_get = ctx.run(&["config", "get", "backend"]);
+    unset_get.assert_ok();
+    assert_eq!(unset_get.stdout, "\n");
+
+    // set and get a value (including hyphen-leading slurm-args)
+    ctx.run(&["config", "set", "backend", "squashfuse"])
+        .assert_ok();
+    assert_eq!(
+        ctx.run(&["config", "get", "backend"])
+            .assert_ok()
+            .stdout
+            .trim(),
+        "squashfuse"
+    );
+    ctx.run(&["config", "set", "slurm-args", "-p gpu --mem=32G"])
+        .assert_ok();
+    assert_eq!(
+        ctx.run(&["config", "get", "slurm-args"])
+            .assert_ok()
+            .stdout
+            .trim(),
+        "-p gpu --mem=32G"
+    );
+
+    // PATH_KEYS expand `~`
+    ctx.run(&["config", "set", "mount-root", "~/my-mnt"])
+        .assert_ok();
+    assert_eq!(
+        ctx.run(&["config", "get", "mount-root"])
+            .assert_ok()
+            .stdout
+            .trim(),
+        ctx.home.join("my-mnt").display().to_string()
+    );
+
+    // unset removes it from config.json
+    ctx.run(&["config", "unset", "backend"]).assert_ok();
+    assert_eq!(
+        ctx.run(&["config", "get", "backend"]).assert_ok().stdout,
+        "\n"
+    );
+}
+
+#[test]
+fn config_env_var_precedence_and_empty_fallthrough() {
+    let ctx = TestCtx::new("config-prec");
+    ctx.run(&["config", "set", "backend", "squashfuse"])
+        .assert_ok();
+
+    let out = ctx
+        .cvenv()
+        .args(["config", "get", "backend"])
+        .env("CVENV_BACKEND", "apptainer")
+        .output()
+        .unwrap();
+    let r = CmdResult::new("config get backend with env", out);
+    r.assert_ok();
+    assert_eq!(r.stdout.trim(), "apptainer");
+
+    // empty env var falls through to config.json
+    let out = ctx
+        .cvenv()
+        .args(["config", "get", "backend"])
+        .env("CVENV_BACKEND", "")
+        .output()
+        .unwrap();
+    let r = CmdResult::new("config get backend with empty env", out);
+    r.assert_ok();
+    assert_eq!(r.stdout.trim(), "squashfuse");
+}
+
+#[test]
+fn config_refuses_unknown_keys_and_invalid_values() {
+    let ctx = TestCtx::new("config-bad");
+
+    let unknown = ctx.run(&["config", "get", "no-such-key"]);
+    unknown.assert_fail();
+    assert!(unknown.stderr.contains("unknown key 'no-such-key'"));
+    assert!(unknown.stderr.contains("hint:"));
+
+    for (k, v, needle) in [
+        ("backend", "bogus", "invalid backend"),
+        ("rebuild-mode", "slurm1", "invalid rebuild-mode"),
+        ("mount-mode", "fuse", "invalid mount-mode"),
+        ("mount-timeout", "-5", "invalid mount-timeout"),
+        ("mount-retention", "nope", "invalid mount-retention"),
+        ("store", "   ", "store can't be empty"),
+    ] {
+        let r = ctx.run(&["config", "set", k, v]);
+        r.assert_fail();
+        assert!(r.stderr.contains(needle), "{k}={v}: {}", r.stderr);
+    }
+}
+
+#[test]
+fn config_changing_store_reports_mount_root_follow_only_when_unset() {
+    let ctx = TestCtx::new("config-store-mnt");
+    let new_store = ctx.root.join("other-store");
+
+    // unset CVENV_STORE so config.json controls `store` and `mount-root`
+    let out = ctx
+        .cvenv()
+        .env_remove("CVENV_STORE")
+        .args(["config", "set", "store", new_store.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let r = CmdResult::new("config set store", out);
+    r.assert_ok();
+    assert!(
+        r.stderr.contains("the mount root follows store"),
+        "{}",
+        r.stderr
+    );
+
+    // once mount-root is explicitly set, changing store no longer prints that notice
+    let fixed_mnt = ctx.root.join("fixed-mnt");
+    ctx.run(&["config", "set", "mount-root", fixed_mnt.to_str().unwrap()])
+        .assert_ok();
+    let third_store = ctx.root.join("third-store");
+    let out = ctx
+        .cvenv()
+        .env_remove("CVENV_STORE")
+        .args(["config", "set", "store", third_store.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let r = CmdResult::new("config set store with fixed mount-root", out);
+    r.assert_ok();
+    assert!(
+        !r.stderr.contains("the mount root follows store"),
+        "{}",
+        r.stderr
+    );
+}
