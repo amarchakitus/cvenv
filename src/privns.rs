@@ -258,6 +258,47 @@ pub fn mount_inside(sq: &Path, image: &Path, mnt: &Path) -> Result<()> {
     holder_mount(&holder, sq, image, mnt)
 }
 
+/// Mount `image` at `mnt` in this user's namespace (from outside it), check that the file
+/// `name` there reads `want` (through /proc/<holder>/root, its view of the files), and unmount
+/// it again: the compression probe where shared mounts don't work.
+pub fn probe_from_outside(sq: &Path, image: &Path, mnt: &Path, name: &str, want: &str) -> bool {
+    if known_unsupported()
+        || in_user_namespace()
+        || crate::squash::fuse_major(sq) == Some(2)
+        || !Path::new("/dev/fuse").exists()
+    {
+        return false;
+    }
+    // (a refusal of user namespaces is remembered, as for commands: not tried again until the
+    // node reboots)
+    let fail = |e: anyhow::Error| {
+        let why = format!("{:#}", e);
+        if refused(&why) {
+            mark_unsupported(&why);
+        }
+        false
+    };
+    let holder = match find_or_start_holder(false) {
+        Ok(h) => h,
+        Err(e) => return fail(e),
+    };
+    // resolved: an absolute link on the way would lead back to this namespace's view
+    let real = fs::canonicalize(mnt).unwrap_or_else(|_| mnt.to_path_buf());
+    if let Err(e) = holder_mount(&holder, sq, image, &real) {
+        return fail(e);
+    }
+    let seen = PathBuf::from(format!("/proc/{}/root", holder.pid))
+        .join(real.strip_prefix("/").unwrap_or(&real))
+        .join(name);
+    let ok = fs::read_to_string(seen).is_ok_and(|s| s == want);
+    let _ = request(
+        &holder.dir,
+        &format!("UNMOUNT\t{}", real.display()),
+        HOLDER_WAIT,
+    );
+    ok
+}
+
 /// Unmount `mnt` in the holder's namespace this process is in.
 pub fn unmount_inside(mnt: &Path) -> Result<()> {
     let holder = find_or_start_holder(true)?;

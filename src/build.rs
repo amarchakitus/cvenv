@@ -1119,11 +1119,8 @@ pub fn submit_slurm(env: &Env, o: &RebuildOpts) -> Result<()> {
         });
     let compression = crate::compression::for_slurm_job(backend, &build_apptainer_args(env));
     let export = match compression {
-        Some(c) => {
-            info(&format!(
-                "this node can't read zstd images: the job builds a {} image",
-                c.name()
-            ));
+        Some((c, why)) => {
+            info(&format!("{}: the job builds a {} image", why, c.name()));
             format!("export CVENV_COMPRESSION={}\n", c.name())
         }
         None => String::new(),
