@@ -17,6 +17,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- "is mounted by another user on this node" names the user.
 - `cvenv share` checks that those it shares with can reach everything an env needs before
   changing anything, and stops with each problem's fix instead of warning afterwards; where they
   can't run your cvenv and `shared-install` is unset, it sets it to `<store>/.cvenv-install`.

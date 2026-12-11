@@ -6,6 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
 
 pub fn stdout_is_tty() -> bool {
     unsafe { libc::isatty(1) == 1 }
@@ -811,6 +812,25 @@ pub fn is_private_primary_group(gid: u32) -> bool {
     let (name, members) = unsafe { (std::ffi::CStr::from_ptr((*g).gr_name), (*g).gr_mem) };
     let no_members = members.is_null() || unsafe { (*members).is_null() };
     no_members && name.to_string_lossy() == username()
+}
+
+/// A user's name for messages (`getent`: the static binary can't use NSS modules itself),
+/// else `uid N`.
+pub fn user_label(uid: u32) -> String {
+    Command::new("getent")
+        .args(["passwd", &uid.to_string()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split(':')
+                .next()
+                .map(|n| n.trim().to_string())
+        })
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| format!("uid {}", uid))
 }
 
 pub fn username() -> String {
