@@ -81,6 +81,16 @@ pub fn targets(e: &Env) -> (Vec<PathBuf>, Vec<PathBuf>) {
 /// Apply `spec` to the env's files and mount points. `verbose`: an explicit `cvenv share`
 /// (report progress, fail on errors); otherwise a best-effort re-apply after a build.
 pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
+    if !shareable_here() {
+        if verbose {
+            crate::bail_hint!(
+                "run it from outside cvenv commands (e.g. a new login shell)",
+                "can't share from inside a cvenv command"
+            );
+        }
+        warn_not_reapplied(e);
+        return Ok(());
+    }
     let who = if spec.world { "everyone" } else { "your group" };
     let (targets, mount_points) = targets(e);
     // a project directory outside the env is the user's own tree: its write bits stay
@@ -118,14 +128,8 @@ pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
         }
         if let Some(g) = group {
             // only what isn't the group's yet: on Lustre even a chgrp that changes nothing
-            // updates every storage server holding the file (slow for big images). Inside a
-            // private mount namespace the group shows as the overflow gid: those are skipped too
-            let overflow = overflow_gid().to_string();
-            let mut select = vec!["!", "-group", g];
-            if crate::privns::in_user_namespace() {
-                select.extend(["!", "-gid", overflow.as_str()]);
-            }
-            if !tree_cmd(t, &select, &["chgrp", g])? {
+            // updates every storage server holding the file (slow for big images)
+            if !tree_cmd(t, &["!", "-group", g], &["chgrp", g])? {
                 fail(format!("chgrp -R {} {} failed", g, t.display()))?;
             }
             // new files (rebuilds, `cvenv add`, ...) inherit the group; directories only:
@@ -178,18 +182,6 @@ pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
                 ),
                 &format!(
                     "`cvenv unmount --env {}` once nothing uses it, then `cvenv share` again",
-                    e.selector()
-                ),
-            );
-        } else if crate::privns::in_user_namespace() {
-            warn_hint(
-                &format!(
-                    "could not open the mount point {} to {} from inside a cvenv command",
-                    mp.display(),
-                    who
-                ),
-                &format!(
-                    "`cvenv share {}` again from outside cvenv commands (e.g. a new login shell)",
                     e.selector()
                 ),
             );
@@ -265,36 +257,34 @@ pub fn open_file(f: &Path, spec: &ShareSpec) -> bool {
     run("chmod", &[if spec.world { "g+r,o+r" } else { "g+r" }], f)
 }
 
-/// The gid that unmapped groups show as in a user namespace.
-fn overflow_gid() -> u32 {
-    fs::read_to_string("/proc/sys/kernel/overflowgid")
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(65534)
-}
-
 /// Give `p` the group `g` (a chgrp only if it hasn't got it: files made in a setgid directory
-/// inherit it, and inside a private mount namespace a chgrp to another group than the
-/// primary one fails).
+/// inherit it, and on Lustre a chgrp that changes nothing is slow).
 fn set_group(p: &Path, g: &str) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let m = fs::metadata(p).ok();
-    if group_gid(g).is_some_and(|gid| m.as_ref().is_some_and(|m| m.gid() == gid)) {
-        return true;
-    }
-    // inside a private mount namespace every group but the primary one shows as the overflow
-    // gid: a file there that isn't ours, or made in a setgid directory, has inherited it
-    if crate::privns::in_user_namespace() {
-        let overflow = overflow_gid();
-        let setgid_parent = p
-            .parent()
-            .and_then(|d| fs::metadata(d).ok())
-            .is_some_and(|d| d.mode() & 0o2000 != 0);
-        if m.is_some_and(|m| m.gid() == overflow) || setgid_parent {
-            return true;
-        }
-    }
-    run("chgrp", &[g], p)
+    let has = group_gid(g).is_some_and(|gid| fs::metadata(p).is_ok_and(|m| m.gid() == gid));
+    has || run("chgrp", &[g], p)
+}
+
+/// Inside a cvenv command's user namespace sharing can't be done right: only the primary
+/// group is mapped there, so every other group shows as the same overflow gid (a file's
+/// group can't be told), and a chgrp to another group fails.
+pub fn shareable_here() -> bool {
+    !crate::privns::in_user_namespace()
+}
+
+/// The warning for a build or move inside a user namespace whose sharing wasn't re-applied.
+pub fn warn_not_reapplied(e: &Env) {
+    warn_hint(
+        &format!(
+            "the sharing of '{}' was not re-applied from inside a cvenv command: its new files \
+             may not be open to those it is shared with",
+            e.name
+        ),
+        &format!(
+            "`cvenv share {}` from outside cvenv commands (e.g. a new login shell)",
+            e.selector()
+        ),
+    );
 }
 
 /// The `shared-install` directory, for those you share envs with when they can't reach your
@@ -532,6 +522,10 @@ fn sync_shared_install(
 
 /// After a build: re-apply the recorded sharing (new image, mount point, shims, ...).
 pub fn reapply(e: &Env) {
+    if e.share().is_some() && !shareable_here() {
+        warn_not_reapplied(e);
+        return;
+    }
     if let Some(spec) = e.share() {
         if let Err(err) = apply(e, &spec, false) {
             warn(&format!(
