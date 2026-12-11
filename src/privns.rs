@@ -907,11 +907,14 @@ fn handle(
                 None => "ERR the holder is shutting down".into(),
             }
         }
+        // (a probe's): unmounted, or, still in use (a squashfuse that hung while being read),
+        // dropped
         ["UNMOUNT", mnt] => {
-            state
-                .lock()
-                .unwrap()
-                .drop_mount(&crate::squash::canon(Path::new(mnt)));
+            let mnt = crate::squash::canon(Path::new(mnt));
+            let mut st = state.lock().unwrap();
+            if st.unmount(&mnt).is_err() {
+                st.drop_mount(&mnt);
+            }
             "OK".into()
         }
         // `cvenv unmount`: only if no process in the namespace uses it, or (lazy) detached
@@ -938,11 +941,19 @@ fn handle(
                     }
                     None => true,
                 };
+                // (the kernel has the last word: a file opened since the scan keeps it busy; a
+                // mount that can't be unmounted otherwise is dropped)
                 if recent || in_use {
                     "BUSY".into()
                 } else {
-                    st.drop_mount(&mnt);
-                    "OK".into()
+                    match st.unmount(&mnt) {
+                        Err(e) if e.raw_os_error() == Some(libc::EBUSY) => "BUSY".into(),
+                        Err(_) => {
+                            st.drop_mount(&mnt);
+                            "OK".into()
+                        }
+                        Ok(()) => "OK".into(),
+                    }
                 }
             }
         }
@@ -992,7 +1003,7 @@ impl HolderState {
     /// Unmount images no member has used for `timeout` seconds: like a shared mount's idle
     /// timeout (which squashfuse can't do for a mount it didn't make), so that replaced builds,
     /// whose image files are deleted but held open, don't stay mounted for as long as the
-    /// holder lives. A process that still had a file open there keeps it (lazy unmount).
+    /// holder lives. One with a file open there (opened since the scan) is kept.
     fn unmount_idle(&mut self, members: &[String]) {
         if self.timeout == 0 {
             return;
@@ -1013,10 +1024,17 @@ impl HolderState {
                     .is_none_or(|t| t.elapsed() >= Duration::from_secs(self.timeout))
             })
             .collect();
-        // lazily: a file opened there after the scan still reads; its squashfuse ends with
-        // the last one (`reap`)
+        // a file opened there since the scan keeps it busy: it stays (used now); one that
+        // can't be unmounted otherwise is detached, its squashfuse ending with the last
+        // open file (`reap`)
         for m in idle {
-            self.detach_lazily(&m);
+            match self.unmount(&m) {
+                Ok(()) => {}
+                Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {
+                    self.used.insert(m, Instant::now());
+                }
+                Err(_) => self.detach_lazily(&m),
+            }
         }
     }
 
@@ -1152,6 +1170,22 @@ impl HolderState {
                 bail!("{} did not answer within 20 s", sq.display())
             }
         }
+    }
+
+    /// Unmount `mnt` unless something has a file open there (the kernel decides: EBUSY);
+    /// its squashfuse then ends.
+    fn unmount(&mut self, mnt: &Path) -> std::io::Result<()> {
+        let t = std::ffi::CString::new(mnt.to_string_lossy().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        if unsafe { libc::umount2(t.as_ptr(), 0) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        self.used.remove(mnt);
+        if let Some(mut c) = self.children.remove(mnt) {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        Ok(())
     }
 
     /// Detach `mnt` (new lookups no longer reach it) but leave its squashfuse to serve the
