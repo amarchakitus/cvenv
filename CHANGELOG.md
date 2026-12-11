@@ -14,6 +14,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Envs shared from a directory others can't read keep their `[tool.cvenv]` settings for them
+  (`unset-env`, `env`, ...), which they used to lose.
 - squashfuse images are mounted privately for each user where the node allows unprivileged user
   namespaces, so several users can use a shared env on one node at once; all of a user's
   processes on the node still share one mount (`mount-mode = systemd` or `direct`: shared mounts

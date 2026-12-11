@@ -291,6 +291,11 @@ pub struct EnvFile {
     /// (in use): the next rebuild checks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_share_probe: Option<PathBuf>,
+    /// pixi envs: the manifest's `[tool.cvenv]` settings, for those who can run the env but
+    /// can't read its manifest (shared from a private directory). Kept up to date by builds,
+    /// `cvenv share`, and the owner's commands of a shared env.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<serde_json::Value>,
 }
 
 /// Mount point permissions of an env shared by cvenv <= 0.5.x (see `EnvFile::legacy_share`).
@@ -437,8 +442,44 @@ impl Env {
             share: self.share_record(),
             legacy_share: self.legacy_share(),
             legacy_share_probe: self.legacy_share_probe(),
+            settings: self.settings_to_save(),
         };
         write_json(&self.art().join(ENV_FILE), &ef)
+    }
+
+    /// The `[tool.cvenv]` settings to keep in env.json (None: not a pixi env, or its manifest
+    /// can't be read here).
+    fn settings_to_save(&self) -> Option<serde_json::Value> {
+        if !self.is_pixi() {
+            return None;
+        }
+        self.data().ok()?;
+        serde_json::to_value(self.cfg()).ok()
+    }
+
+    /// The settings kept in env.json (see `EnvFile::settings`).
+    fn saved_settings(&self) -> Option<toml::Table> {
+        let v = read_json::<EnvFile>(&self.art().join(ENV_FILE))?.settings?;
+        serde_json::from_value(v).ok()
+    }
+
+    /// Bring the settings kept in env.json of a shared env up to date with its manifest (they
+    /// change without a rebuild). Best effort, and only by the owner (a member of a group it is
+    /// shared with `--writable` with would make env.json theirs).
+    pub fn refresh_saved_settings(&self) {
+        if self.share().is_none() || !self.is_owner() || !crate::util::is_writable(&self.art()) {
+            return;
+        }
+        let Some(now) = self.settings_to_save() else {
+            return;
+        };
+        let path = self.art().join(ENV_FILE);
+        if let Some(mut ef) = read_json::<EnvFile>(&path) {
+            if ef.settings.as_ref() != Some(&now) {
+                ef.settings = Some(now);
+                let _ = write_json(&path, &ef);
+            }
+        }
     }
 
     /// The sharing recorded in env.json: None if not recorded (see `EnvFile::share`),
@@ -466,6 +507,7 @@ impl Env {
         ef.share = Some(share);
         ef.legacy_share = None;
         ef.legacy_share_probe = None;
+        ef.settings = self.settings_to_save().or(ef.settings);
         write_json(&path, &ef)
     }
 
@@ -534,6 +576,7 @@ impl Env {
             share: self.share_record(),
             legacy_share: self.legacy_share(),
             legacy_share_probe: self.legacy_share_probe(),
+            settings: self.settings_to_save(),
         };
         write_json(&self.art().join(ENV_FILE), &ef)?;
         Ok(id)
@@ -702,13 +745,16 @@ impl Env {
         if !self.is_pixi() {
             return self.data().cloned().unwrap_or_default();
         }
-        self.data()
-            .ok()
-            .and_then(|d| d.get("tool"))
-            .and_then(|t| t.get("cvenv"))
-            .and_then(|c| c.as_table())
-            .cloned()
-            .unwrap_or_default()
+        match self.data() {
+            Ok(d) => d
+                .get("tool")
+                .and_then(|t| t.get("cvenv"))
+                .and_then(|c| c.as_table())
+                .cloned()
+                .unwrap_or_default(),
+            // shared from a directory this user can't read: the copy kept in the env
+            Err(_) => self.saved_settings().unwrap_or_default(),
+        }
     }
 
     /// The table holding pixi keys (whole file for pixi.toml, `[tool.pixi]` for pyproject).
@@ -1870,6 +1916,7 @@ mod tests {
             share,
             legacy_share: None,
             legacy_share_probe: None,
+            settings: None,
         };
         assert!(!serde_json::to_string(&ef(None)).unwrap().contains("share"));
         assert!(serde_json::to_string(&ef(Some(None)))
@@ -2018,6 +2065,43 @@ mod tests {
         assert_eq!(find_manifest(&d), Some(py.clone()));
         fs::write(d.join("pixi.toml"), "").unwrap();
         assert_eq!(find_manifest(&d), Some(d.join("pixi.toml"))); // pixi.toml first
+    }
+
+    #[test]
+    fn settings_are_kept_for_those_who_cant_read_the_manifest() {
+        let d = TempDir::new("settings");
+        fs::write(
+            d.join("pixi.toml"),
+            "[workspace]\nname = \"t\"\n[tool.cvenv]\nunset-env = [\"LD_LIBRARY_PATH\"]\n",
+        )
+        .unwrap();
+        let e = Env::new("t", &rec(&d));
+        fs::create_dir_all(e.art()).unwrap();
+        e.write_env_file().unwrap();
+        // the manifest gone (as for someone who can't enter its directory): the kept copy
+        fs::remove_file(d.join("pixi.toml")).unwrap();
+        let other = Env::new("t", &rec(&d));
+        assert_eq!(other.cfg_str_list("unset-env"), ["LD_LIBRARY_PATH"]);
+        // a shared env's copy follows the manifest when the owner runs something
+        fs::write(
+            d.join("pixi.toml"),
+            "[workspace]\nname = \"t\"\n[tool.cvenv]\nunset-env = [\"PYTHONPATH\"]\n",
+        )
+        .unwrap();
+        let owner = Env::new("t", &rec(&d));
+        owner
+            .set_share(Some(ShareSpec {
+                group: None,
+                world: false,
+                read_only: true,
+            }))
+            .unwrap();
+        owner.refresh_saved_settings();
+        fs::remove_file(d.join("pixi.toml")).unwrap();
+        assert_eq!(
+            Env::new("t", &rec(&d)).cfg_str_list("unset-env"),
+            ["PYTHONPATH"]
+        );
     }
 
     #[test]
