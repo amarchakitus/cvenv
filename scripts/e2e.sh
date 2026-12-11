@@ -440,6 +440,11 @@ cv unregister legacy --delete --yes
 step "share across rebuilds, symlinked store, wrap (apptainer), and move"
 # ---------------------------------------------------------------------------
 [ "$BACKEND" != squashfuse ] || unmount_below "$STORE/.cvenv-mnt"
+# `cvenv share` refuses envs the group couldn't reach: mktemp made $T private
+chmod go+x "$T"
+cv_out share My-Project --group "$(id -gn)" --check
+assert_contains "$OUT" "ok       the env: $STORE_ENV" "share --check"
+case "$OUT" in *blocked*) fail "share --check found problems:"$'\n'"$OUT" ;; esac
 cv share My-Project --group "$(id -gn)"
 assert_group_bits "$STORE_ENV" r x
 assert_group_bits "$STORE_ENV/.cvenv/image.json" r

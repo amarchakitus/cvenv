@@ -9,13 +9,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `cvenv share NAME --check` reports whether those an env is shared with could use it,
+  `cvenv share NAME --rebuild` moves an env whose mount point they can't reach under the current
+  `mount-root` first, and `--force` shares despite the problems found.
 - `compression` setting (`auto`, `zstd`, `lz4`, `gzip`) for new images; `cvenv info` shows an
   image's compression.
 
 ### Changed
 
+- `cvenv share` checks that those it shares with can reach everything an env needs before
+  changing anything, and stops with each problem's fix instead of warning afterwards; where they
+  can't run your cvenv and `shared-install` is unset, it sets it to `<store>/.cvenv-install`.
 - Envs shared from a directory others can't read keep their `[tool.cvenv]` settings for them
   (`unset-env`, `env`, ...), which they used to lose.
+- Read-only sharing takes group write away from the env's `<env-id>` folder under the mount
+  root, and re-sharing no longer changes the group of files already in it (slow on Lustre).
 - squashfuse images are mounted privately for each user where the node allows unprivileged user
   namespaces, so several users can use a shared env on one node at once; all of a user's
   processes on the node still share one mount (`mount-mode = systemd` or `direct`: shared mounts

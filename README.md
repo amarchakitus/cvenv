@@ -78,7 +78,7 @@ to change), and keeps its images in `<store>/NAME`, away from the project.
 | `cvenv info`, `cvenv list [PATTERN]` | Shows env details (`--json` for scripts), or installed packages |
 | `cvenv task …` | Manages pixi tasks |
 | `cvenv move NAME DEST` | Moves an env to another directory |
-| `cvenv share NAME`, `cvenv register PATH` | Shares an env with your group (`--private` undoes it), or adds a shared one |
+| `cvenv share NAME`, `cvenv register PATH` | Shares an env with your group after checking they can use it (`--check` only checks, `--private` undoes it), or adds a shared one |
 | `cvenv unregister NAME [--delete]` | Forgets an env, optionally deleting its files |
 | `cvenv config [get\|set\|unset KEY [VALUE]]` | Shows or changes settings |
 | `cvenv cache dir\|size\|prune\|clean` | Shows, prunes or empties the package cache of builds |
@@ -138,6 +138,7 @@ re-squash with `cvenv rebuild --env oldenv` first.
 **Share an env with your group**
 
 ```bash
+cvenv share myenv --check             # could your group use it? (changes nothing)
 cvenv share myenv                     # as the owner: read-only for them, re-applied after rebuilds
 cvenv register /project/me/envs/myenv # as a group member, once
 cvenv share myenv --private           # undo
