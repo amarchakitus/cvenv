@@ -613,6 +613,8 @@ pub fn make_private(e: &Env) -> Result<()> {
 pub struct Audience {
     pub gid: u32,
     pub world: bool,
+    /// sharing gives the directories it opens this group (`--group`)
+    pub regroups: bool,
     /// "your group" / "group lab" / "everyone"
     pub label: String,
 }
@@ -643,6 +645,7 @@ pub fn audience(e: &Env, spec: &ShareSpec) -> Result<Audience> {
     Ok(Audience {
         gid,
         world: spec.world,
+        regroups: spec.group.is_some(),
         label,
     })
 }
@@ -926,18 +929,20 @@ fn blocked_problem(dirs: &[PathBuf], aud: &Audience) -> Option<(String, String)>
 /// as it is (`--check` changes nothing; a copy that doesn't exist yet would be made readable).
 fn shared_tools(update: bool, planned: Option<&Path>) -> (PathBuf, Option<PathBuf>) {
     let own_sq = || squash::find_squashfuse().ok();
+    // the copy `sync_shared_install` makes in the copy dir `d` of a squashfuse installation.sh
+    // unpacked
+    let copied_sq = |d: &Path| {
+        let sq = crate::config::value("squashfuse").map(|v| crate::util::expand(&v))?;
+        let repo = crate::config::repo_dir()?;
+        sq.starts_with(repo.join("opt"))
+            .then(|| sq.strip_prefix(&repo).ok().map(|rel| d.join(rel)))
+            .flatten()
+    };
     // `--check` where `cvenv share` would set `shared-install` itself: the copies it would
-    // make (of cvenv, and of a squashfuse installation.sh unpacked, as `sync_shared_install`)
+    // make
     if let Some(dir) = planned.filter(|_| !update) {
         let d = dir.join(crate::util::username());
-        let sq = crate::config::value("squashfuse").map(|v| crate::util::expand(&v));
-        let copied = match (crate::config::repo_dir(), &sq) {
-            (Some(repo), Some(sq)) if sq.starts_with(repo.join("opt")) => {
-                sq.strip_prefix(&repo).ok().map(|rel| d.join(rel))
-            }
-            _ => None,
-        };
-        return (d.join("bin/cvenv"), copied.or_else(own_sq));
+        return (d.join("bin/cvenv"), copied_sq(&d).or_else(own_sq));
     }
     if update {
         return match shared_install() {
@@ -953,7 +958,11 @@ fn shared_tools(update: bool, planned: Option<&Path>) -> (PathBuf, Option<PathBu
                 .find_map(|l| l.trim().strip_prefix("export CVENV_INSTALL_SQUASHFUSE="))
                 .map(|v| PathBuf::from(crate::config::unquote_shell(v.trim())))
                 .filter(|p| !p.as_os_str().is_empty());
-            (d.join("bin/cvenv"), sq.or_else(own_sq))
+            // (no copy yet: the one sharing will make)
+            (
+                d.join("bin/cvenv"),
+                sq.or_else(|| copied_sq(&d)).or_else(own_sq),
+            )
         }
         None => (crate::config::exe_path(), own_sq()),
     }
@@ -1035,7 +1044,7 @@ pub fn check(e: &Env, aud: &Audience, update: bool, planned: Option<&Path>) -> V
                 mp.ancestors()
                     .skip(1)
                     .take(2)
-                    .filter(|d| crate::util::owned_by_me(d) == Some(true))
+                    .filter(|d| opened_by_sharing(d, aud))
                     .map(Path::to_path_buf)
                     .collect()
             };
@@ -1093,10 +1102,19 @@ pub fn check(e: &Env, aud: &Audience, update: bool, planned: Option<&Path>) -> V
 }
 
 /// Whether `aud` could reach a mount root `root` once shared: the directories on the way, and
-/// it, unless it is yours (sharing lets them enter it, as `open_mount_point` does).
+/// it, unless sharing opens it to them.
 pub fn mount_root_reachable(root: &Path, aud: &Audience) -> bool {
     blocked_on_the_way(root, aud, &[]).is_empty()
-        && (crate::util::owned_by_me(root) == Some(true) || can_reach_dir(root, aud))
+        && (opened_by_sharing(root, aud) || can_reach_dir(root, aud))
+}
+
+/// Whether sharing lets `aud` enter the directory `d` (as `open_mount_point` does): it is
+/// yours, and everyone may enter it then, or it gets their group, or already has it (else
+/// `g+x` only opens it to its own group).
+fn opened_by_sharing(d: &Path, aud: &Audience) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    crate::util::owned_by_me(d) == Some(true)
+        && (aud.world || aud.regroups || fs::metadata(d).is_ok_and(|m| m.gid() == aud.gid))
 }
 
 /// Whether `aud` can reach the directory `d` (enter every directory on the way, and it).
@@ -1113,10 +1131,35 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn sharing_opens_your_directories_only_to_their_group_or_with_one() {
+        use std::os::unix::fs::MetadataExt;
+        let t = TempDir::new("cvenv-share-open");
+        let own = fs::metadata(t.path()).unwrap().gid();
+        let aud = |gid, world, regroups| Audience {
+            gid,
+            world,
+            regroups,
+            label: "g".into(),
+        };
+        let other = own.wrapping_add(1);
+        // `g+x` opens it to its own group, not to another one
+        assert!(opened_by_sharing(t.path(), &aud(own, false, false)));
+        assert!(!opened_by_sharing(t.path(), &aud(other, false, false)));
+        // `--group` gives it theirs; `--world` lets everyone in
+        assert!(opened_by_sharing(t.path(), &aud(other, false, true)));
+        assert!(opened_by_sharing(t.path(), &aud(other, true, false)));
+        // not yours: sharing can't change it (as root, `/` is yours)
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(!opened_by_sharing(Path::new("/"), &aud(0, true, true)));
+        }
+    }
+
+    #[test]
     fn access_goes_by_the_files_group_and_acl() {
         let g = |gid| Audience {
             gid,
             world: false,
+            regroups: false,
             label: "g".into(),
         };
         // a member of group 100, on a file of group 100 (group bits) or of another (other bits)
@@ -1126,6 +1169,7 @@ mod tests {
         let world = Audience {
             gid: 100,
             world: true,
+            regroups: false,
             label: "everyone".into(),
         };
         assert!(!allows(0o750, 100, &world, 0o1));
