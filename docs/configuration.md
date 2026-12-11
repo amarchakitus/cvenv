@@ -150,6 +150,11 @@ are in: if those let them in after all, `--force` shares anyway.
   commands, as its `[tool.cvenv]` settings are kept in `<env>/.cvenv/env.json` (updated by
   builds, `cvenv share` and your commands), but not its pixi tasks, and not rebuild it.
   `cvenv share` warns about this without stopping.
+- **Members kept out by an ACL entry of their own** (`setfacl -m u:bob:-` on a directory on the
+  way, or on one of the files): the kernel goes by such an entry before the group's, so those
+  members can't use the env although the group can. `cvenv share` names them and gives the
+  `setfacl` that lets them in, without stopping (such an entry may be deliberate). Only on
+  filesystems with POSIX ACLs.
 
 With private mounts (see [backends](backends.md#mounting)) the mount point only has to be
 enterable for them; it stays writable for them only for nodes where they get shared mounts.

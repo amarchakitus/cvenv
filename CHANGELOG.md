@@ -11,9 +11,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `cvenv unmount [--env NAME] [--lazy]` (alias `umount`) releases an env's squashfuse images on
   this node, private or shared, if nothing uses them.
-- `cvenv share NAME --check` reports whether those an env is shared with could use it,
-  `cvenv share NAME --rebuild` moves an env whose mount point they can't reach under the current
-  `mount-root` first, and `--force` shares despite the problems found.
+- `cvenv share NAME --check` reports whether those an env is shared with could use it (also
+  members of the group a POSIX ACL entry of their own keeps out), `cvenv share NAME --rebuild`
+  moves an env whose mount point they can't reach under the current `mount-root` first, and
+  `--force` shares despite the problems found.
 - `compression` setting (`auto`, `zstd`, `lz4`, `gzip`) for new images; `cvenv info` shows an
   image's compression.
 
