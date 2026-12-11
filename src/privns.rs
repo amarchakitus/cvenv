@@ -75,7 +75,7 @@ fn hostname() -> String {
     String::from_utf8_lossy(&buf[..end]).into_owned()
 }
 
-fn boot_id() -> String {
+pub(crate) fn boot_id() -> String {
     fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .map(|s| s.trim().to_string())
         .unwrap_or_default()
@@ -262,7 +262,9 @@ pub fn mount_inside(sq: &Path, image: &Path, mnt: &Path) -> Result<()> {
 /// `name` there reads `want` (through /proc/<holder>/root, its view of the files), and unmount
 /// it again: the compression probe where shared mounts don't work.
 pub fn probe_from_outside(sq: &Path, image: &Path, mnt: &Path, name: &str, want: &str) -> bool {
-    if known_unsupported()
+    // (as for commands: with `mount-mode = private` a refusal is not remembered, nor heeded)
+    let forced = crate::squash::private_mounts_forced();
+    if (!forced && known_unsupported())
         || in_user_namespace()
         || crate::squash::fuse_major(sq) == Some(2)
         || !Path::new("/dev/fuse").exists()
@@ -273,7 +275,7 @@ pub fn probe_from_outside(sq: &Path, image: &Path, mnt: &Path, name: &str, want:
     // node reboots)
     let fail = |e: anyhow::Error| {
         let why = format!("{:#}", e);
-        if refused(&why) {
+        if !forced && refused(&why) {
             mark_unsupported(&why);
         }
         false
@@ -290,7 +292,15 @@ pub fn probe_from_outside(sq: &Path, image: &Path, mnt: &Path, name: &str, want:
     let seen = PathBuf::from(format!("/proc/{}/root", holder.pid))
         .join(real.strip_prefix("/").unwrap_or(&real))
         .join(name);
-    let ok = fs::read_to_string(seen).is_ok_and(|s| s == want);
+    // (on a thread: a squashfuse that hangs must not hang `cvenv config`)
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(fs::read_to_string(seen));
+    });
+    let want = want.to_string();
+    let ok = rx
+        .recv_timeout(Duration::from_secs(20))
+        .is_ok_and(|r| r.is_ok_and(|s| s == want));
     let _ = request(
         &holder.dir,
         &format!("UNMOUNT\t{}", real.display()),
@@ -1047,6 +1057,8 @@ impl HolderState {
             // keeps us out of it, but we can mount over it, which is the point of this
             MountState::Foreign => {}
         }
+        // (dropping a stale one forgot it: it's being asked for now)
+        self.used.insert(mnt.to_path_buf(), Instant::now());
         let fuse = fs::OpenOptions::new()
             .read(true)
             .write(true)

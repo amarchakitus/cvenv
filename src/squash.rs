@@ -383,6 +383,11 @@ enum MountMode {
     Direct,
 }
 
+/// Whether `mount-mode` is `private` (private mounts only, no fallback).
+pub(crate) fn private_mounts_forced() -> bool {
+    matches!(mount_mode(), Ok(MountMode::Private))
+}
+
 /// Whether `mount-mode` lets commands mount privately (`auto` or `private`).
 pub(crate) fn private_mounts_allowed() -> bool {
     matches!(mount_mode(), Ok(MountMode::Auto | MountMode::Private))

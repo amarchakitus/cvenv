@@ -93,10 +93,6 @@ pub struct ApptainerChoice {
     pub image: Option<Compression>,
 }
 
-/// The compression of a SIF built by `app`, with the user's `build-apptainer-args`
-/// `user_args`. Apptainer's gzip stays when it can't be told otherwise (SingularityCE, an
-/// Apptainer without `--mksquashfs-args`), and the user's own mksquashfs arguments (in
-/// `user_args`, or Apptainer's `*_MKSQUASHFS_ARGS` variables) take precedence.
 /// The user's own mksquashfs arguments for Apptainer: in `build-apptainer-args`, or Apptainer's
 /// `*_MKSQUASHFS_ARGS` variables.
 fn user_decides(user_args: &[String]) -> bool {
@@ -108,6 +104,10 @@ fn user_decides(user_args: &[String]) -> bool {
             .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
 }
 
+/// The compression of a SIF built by `app`, with the user's `build-apptainer-args`
+/// `user_args`. Apptainer's gzip stays when it can't be told otherwise (SingularityCE, an
+/// Apptainer without `--mksquashfs-args`), and the user's own mksquashfs arguments (in
+/// `user_args`, or Apptainer's `*_MKSQUASHFS_ARGS` variables) take precedence.
 pub fn for_apptainer(app: &Path, user_args: &[String]) -> ApptainerChoice {
     if user_decides(user_args) {
         return ApptainerChoice {
@@ -338,25 +338,29 @@ fn probe_key(mksquashfs: &Path, sq: &Path, c: Compression) -> String {
 }
 
 /// Whether `reader` opens an image of compression `c` packed by `mksquashfs`. Squashfuse probes
-/// that worked are kept in `PROBES_FILE` in the scratch directory (node-local, like the result);
-/// a failed one runs again next time (it may have failed for want of scratch space).
+/// are kept in `PROBES_FILE` in the scratch directory (node-local, like the result): one that
+/// worked for as long as the tools stay the same, one that failed until the node reboots.
 fn reads(mksquashfs: &Path, reader: &Reader, c: Compression) -> bool {
     let ok = match reader {
         Reader::Kernel => kernel_reads(c),
         Reader::Squashfuse(sq) => {
             let key = probe_key(mksquashfs, sq, c);
+            // a failed probe holds until the node reboots (a probe may start a holder: not
+            // again for every listing); tools that change get a new key anyway
+            let failed_key = format!("{} | failed since boot {}", key, crate::privns::boot_id());
             let file = crate::build::build_tmp_path().join(PROBES_FILE);
             let mut seen: BTreeMap<String, bool> =
                 crate::util::read_json(&file).unwrap_or_default();
             if seen.get(&key) == Some(&true) {
                 return true;
             }
-            let ok = probe_mount(mksquashfs, sq, c);
-            if ok {
-                seen.insert(key, true);
-                // best effort: without it the next listing just probes again
-                let _ = crate::util::write_json(&file, &seen);
+            if seen.contains_key(&failed_key) {
+                return false;
             }
+            let ok = probe_mount(mksquashfs, sq, c);
+            seen.insert(if ok { key } else { failed_key }, ok);
+            // best effort: without it the next listing just probes again
+            let _ = crate::util::write_json(&file, &seen);
             ok
         }
     };
