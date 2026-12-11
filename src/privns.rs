@@ -1152,6 +1152,9 @@ impl HolderState {
     fn mount(&mut self, sq: &Path, image: &Path, mnt: &Path) -> Result<()> {
         let real = crate::squash::canon(mnt);
         self.mount_at(sq, image, &real)?;
+        // its idle time starts again: it isn't unmounted just as the command asking for it
+        // starts to use it (only once mounted: failed requests leave nothing behind)
+        self.used.insert(real.clone(), Instant::now());
         if mnt != real {
             self.aliases.insert(mnt.to_path_buf(), real);
         }
@@ -1160,9 +1163,6 @@ impl HolderState {
 
     fn mount_at(&mut self, sq: &Path, image: &Path, mnt: &Path) -> Result<()> {
         self.reap();
-        // its idle time starts again: it isn't unmounted just as the command asking for it
-        // starts to use it
-        self.used.insert(mnt.to_path_buf(), Instant::now());
         if self.children.contains_key(mnt) && state(mnt) == MountState::Mounted {
             return Ok(());
         }
@@ -1188,8 +1188,6 @@ impl HolderState {
             // keeps us out of it, but we can mount over it, which is the point of this
             MountState::Foreign => {}
         }
-        // (dropping a stale one forgot it: it's being asked for now)
-        self.used.insert(mnt.to_path_buf(), Instant::now());
         let fuse = fs::OpenOptions::new()
             .read(true)
             .write(true)
