@@ -918,8 +918,13 @@ fn ensure_mounted_for_command(env: &Env, mnt: &Path) -> Result<()> {
         if !image.is_file() {
             bail!("image {} is missing", image.display());
         }
-        // (an empty directory of our own: created again if missing, as for shared mounts)
-        if managed && fs::symlink_metadata(mnt).is_err() {
+        // a stale shared mount of ours (its squashfuse killed, e.g. at the end of a job)
+        if state(mnt) == MountState::Stale {
+            unmount(mnt, true);
+        }
+        // (an empty directory of our own: created again if missing, as for shared mounts; not
+        // where something is mounted: a stale or another user's mount can't be stat'ed)
+        if managed && state(mnt) == MountState::NotMounted && fs::symlink_metadata(mnt).is_err() {
             fs::create_dir_all(mnt)
                 .with_context(|| format!("recreating the mount point {}", mnt.display()))?;
         }
