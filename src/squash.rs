@@ -287,6 +287,40 @@ fn mount_count_in(table: &str, mnt: &Path) -> usize {
         .count()
 }
 
+/// The uid that made the FUSE mount at `mnt` (`user_id=` in the mount table; the top one if
+/// several are stacked).
+pub fn mount_owner(mnt: &Path) -> Option<u32> {
+    let table = fs::read_to_string("/proc/self/mounts").ok()?;
+    owner_in(&table, &canon(mnt))
+}
+
+fn owner_in(table: &str, mnt: &Path) -> Option<u32> {
+    table
+        .lines()
+        .filter(|l| {
+            l.split(' ')
+                .nth(1)
+                .is_some_and(|f| Path::new(&unescape_mount_field(f)) == mnt)
+        })
+        .filter_map(|l| {
+            l.split(' ')
+                .nth(3)?
+                .split(',')
+                .find_map(|o| o.strip_prefix("user_id="))?
+                .parse()
+                .ok()
+        })
+        .next_back()
+}
+
+/// "another user", or who that is: their name (or uid) for messages.
+pub fn mounted_by(mnt: &Path) -> String {
+    match mount_owner(mnt) {
+        Some(uid) => crate::util::user_label(uid),
+        None => "another user".into(),
+    }
+}
+
 pub fn state(mnt: &Path) -> MountState {
     let table = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
     if mount_count_in(&table, &canon(mnt)) == 0 {
@@ -760,8 +794,9 @@ pub fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<()> {
             MountState::NotMounted => break,
             MountState::Foreign => crate::bail_hint!(
                 "use another node, or wait until the mount is idle and goes away by itself",
-                "{} is mounted by another user on this node",
-                mnt.display()
+                "{} is mounted by {} on this node",
+                mnt.display(),
+                mounted_by(mnt)
             ),
             MountState::Stale => {
                 // left behind by a killed squashfuse (e.g. at the end of a Slurm job)
@@ -1898,6 +1933,14 @@ mod tests {
             2
         );
         assert_eq!(mount_count_in(table, Path::new("/x/my env/.cvenv/mnt")), 0);
+        // whose mount it is: `user_id=`, of the top one when two are stacked
+        let table =
+            "squashfuse_ll /m/b1 fuse.squashfuse_ll ro,nosuid,user_id=1001,group_id=50 0 0\n\
+                     squashfuse_ll /m/b1 fuse.squashfuse_ll ro,user_id=1002,group_id=50 0 0\n\
+                     proc /proc proc rw 0 0\n";
+        assert_eq!(owner_in(table, Path::new("/m/b1")), Some(1002));
+        assert_eq!(owner_in(table, Path::new("/proc")), None);
+        assert_eq!(owner_in(table, Path::new("/m")), None);
     }
 
     #[test]
