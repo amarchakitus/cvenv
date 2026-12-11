@@ -728,16 +728,75 @@ fn path_allows(p: &Path, m: &fs::Metadata, aud: &Audience, need: u32) -> bool {
     // everyone: a file's group that is its owner's alone (a user-private group) keeps nobody
     // out by its group bits
     let private_group = || aud.world && user_private_group(m.gid(), m.uid());
-    match read_acl(p).ok().flatten().and_then(|b| parse_acl(&b)) {
-        Some(mut acl) => {
-            // (never consulted: the owner goes by the owner's entry, root by nothing)
-            acl.users.retain(|&(uid, _)| uid != m.uid() && uid != 0);
-            acl.allows(m.gid(), aud, need) || (private_group() && acl.allows_others(need))
-        }
+    match effective_acl(p, m) {
+        Some(acl) => acl.allows(m.gid(), aud, need) || (private_group() && acl.allows_others(need)),
         None => {
             allows(m.mode(), m.gid(), aud, need) || (private_group() && m.mode() & need == need)
         }
     }
+}
+
+/// The POSIX ACL of `p` (metadata `m`), without the named-user entries the kernel never
+/// consults (the owner goes by the owner's entry, root by none).
+fn effective_acl(p: &Path, m: &fs::Metadata) -> Option<Acl> {
+    use std::os::unix::fs::MetadataExt;
+    let mut acl = read_acl(p).ok().flatten().and_then(|b| parse_acl(&b))?;
+    acl.users.retain(|&(uid, _)| uid != m.uid() && uid != 0);
+    Some(acl)
+}
+
+/// The named users of `acl` that are members of `aud`'s group and that their own entry keeps
+/// from doing `need` to a file of group `file_gid`, where the group may: (uid, permissions).
+/// Not those only the mask limits (sharing's chmod sets it), nor where the whole group is kept
+/// out (reported for the group). None for everyone (`allows` counts them).
+fn denied_members(acl: &Acl, file_gid: u32, aud: &Audience, need: u32) -> Vec<(u32, u32)> {
+    if aud.world || !acl.allows(file_gid, aud, need) {
+        return vec![];
+    }
+    acl.users
+        .iter()
+        .filter(|&&(_, perm)| perm & need != need)
+        .filter(|&&(uid, _)| in_group(uid, aud.gid))
+        .copied()
+        .collect()
+}
+
+/// Whether user `uid` is in group `gid`: their primary group (getent passwd), or one of the
+/// others (`id -G`, which asks the system's group sources, unlike a group's member list).
+/// Unknown users: no.
+fn in_group(uid: u32, gid: u32) -> bool {
+    // (two lookups per named user: once per check run)
+    static SEEN: std::sync::Mutex<std::collections::BTreeMap<(u32, u32), bool>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    if let Some(&known) = SEEN.lock().unwrap().get(&(uid, gid)) {
+        return known;
+    }
+    let found = look_up_in_group(uid, gid);
+    SEEN.lock().unwrap().insert((uid, gid), found);
+    found
+}
+
+fn look_up_in_group(uid: u32, gid: u32) -> bool {
+    let quiet = |c: &mut Command| {
+        c.stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+    };
+    let Some(pw) = quiet(Command::new("getent").args(["passwd", &uid.to_string()])) else {
+        return false;
+    };
+    let f: Vec<&str> = pw.lines().next().unwrap_or("").split(':').collect();
+    let Some(primary) = f.get(3) else {
+        return false;
+    };
+    if primary.trim().parse() == Ok(gid) {
+        return true;
+    }
+    // (by uid: a name may stand for another account in another source)
+    quiet(Command::new("id").args(["-G", &uid.to_string()]))
+        .is_some_and(|ids| ids.split_whitespace().any(|g| g.parse::<u32>() == Ok(gid)))
 }
 
 /// Whether group `gid` is a user-private group of `uid`: named after them, with no members
@@ -997,14 +1056,23 @@ fn world_acl_fix(d: &Path) -> Option<String> {
     (!entries.is_empty()).then(|| entries.join(","))
 }
 
+/// ACL permissions `p` as `setfacl` writes them (`r-x`).
+fn perm_str(p: u32) -> String {
+    format!(
+        "{}{}{}",
+        if p & 4 != 0 { "r" } else { "-" },
+        if p & 2 != 0 { "w" } else { "-" },
+        if p & 1 != 0 { "x" } else { "-" }
+    )
+}
+
+/// ACL permissions `p` with x added (`r-x`).
+fn with_x(p: u32) -> String {
+    perm_str(p | 1)
+}
+
 fn world_acl_entries(acl: &Acl, owner: u32) -> Vec<String> {
-    let rwx = |p: u32| {
-        format!(
-            "{}{}x",
-            if p & 4 != 0 { "r" } else { "-" },
-            if p & 2 != 0 { "w" } else { "-" }
-        )
-    };
+    let rwx = with_x;
     let mut entries = vec![];
     for &(uid, p) in &acl.users {
         if uid != owner && uid != 0 && p & 1 == 0 {
@@ -1180,7 +1248,92 @@ pub fn check(e: &Env, aud: &Audience, update: bool, planned: Option<&Path>) -> V
             minor: true,
         });
     }
+    out.extend(members_kept_out(&out, aud));
     out
+}
+
+/// Members of `aud`'s group that a named-user ACL entry of their own keeps out of a path of
+/// `checks` (or a directory on the way: also those sharing opens, which its chmod can't open
+/// to them): a minor problem, as such an entry may be deliberate. None for everyone (their
+/// entries are among everyone's), or if there are none.
+fn members_kept_out(checks: &[Check], aud: &Audience) -> Option<Check> {
+    use std::os::unix::fs::MetadataExt;
+    if aud.world {
+        return None;
+    }
+    // path, what they need there, and the members its entries keep from it (uid, perms)
+    type KeptOut = (PathBuf, u32, Vec<(u32, u32)>);
+    let mut found: Vec<KeptOut> = vec![];
+    let mut seen: Vec<PathBuf> = vec![];
+    for c in checks {
+        for path in [c.path.clone(), crate::util::canonical(&c.path)] {
+            for (i, d) in path.ancestors().enumerate() {
+                if seen.iter().any(|s| s == d) {
+                    continue;
+                }
+                seen.push(d.to_path_buf());
+                let Ok(m) = fs::metadata(d) else {
+                    continue;
+                };
+                // the path itself: read (and run a program); on the way: enter
+                let need = if i == 0 && m.is_file() { 0o5 } else { 0o1 };
+                if let Some(acl) = effective_acl(d, &m) {
+                    let denied = denied_members(&acl, m.gid(), aud, need);
+                    if !denied.is_empty() {
+                        found.push((d.to_path_buf(), need, denied));
+                    }
+                }
+            }
+        }
+    }
+    let first = found.first()?.0.clone();
+    let names = |ds: &[(u32, u32)]| {
+        ds.iter()
+            .map(|&(uid, _)| crate::util::user_label(uid))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let msg = found
+        .iter()
+        .map(|(d, _, ds)| format!("{} can't reach {}", names(ds), d.display()))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let fix = if crate::util::which("setfacl").is_some() {
+        let cmds = found
+            .iter()
+            .map(|(d, need, ds)| {
+                let entries: Vec<String> = ds
+                    .iter()
+                    .map(|&(uid, p)| format!("u:{}:{}", uid, perm_str(p | need)))
+                    .collect();
+                format!("setfacl -m {} {}", entries.join(","), crate::util::qp(d))
+            })
+            .collect::<Vec<_>>()
+            .join(" && ");
+        let others = found
+            .iter()
+            .any(|(d, _, _)| crate::util::owned_by_me(d) == Some(false));
+        format!(
+            "if that isn't deliberate, `{}`{}",
+            cmds,
+            if others {
+                " (by their owner: not all of them are yours)"
+            } else {
+                ""
+            }
+        )
+    } else {
+        "if that isn't deliberate, their owner can change those entries (setfacl)".into()
+    };
+    Some(Check {
+        what: "members kept out by an ACL entry of their own",
+        problem: Some((
+            format!("{}: an ACL entry of their own keeps them out", msg),
+            fix,
+        )),
+        path: first,
+        minor: true,
+    })
 }
 
 /// `what` of the check of the env's own mount point, and of a companion's (`--rebuild` fixes
@@ -1293,6 +1446,57 @@ mod tests {
         if unsafe { libc::geteuid() } != 0 {
             assert!(!opened_by_sharing(Path::new("/"), &aud(0, true, true)));
         }
+    }
+
+    #[test]
+    fn group_members_with_an_entry_of_their_own_go_by_it() {
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        let g = |gid| Audience {
+            gid,
+            world: false,
+            regroups: false,
+            label: "g".into(),
+        };
+        // (no passwd entry, e.g. a sandbox: membership can't be told)
+        if !in_group(uid, gid) {
+            return;
+        }
+        assert!(!in_group(uid, u32::MAX - 7));
+        // the group may enter (g::r-x), but this member's own entry (---) keeps them out
+        let acl = Acl {
+            users: vec![(uid, 0), (u32::MAX - 9, 0)],
+            group_obj: 5,
+            groups: vec![],
+            mask: Some(5),
+            other: 0,
+        };
+        assert!(acl.allows(gid, &g(gid), 0o1));
+        assert_eq!(denied_members(&acl, gid, &g(gid), 0o1), [(uid, 0)]);
+        // not one of theirs, or an entry that lets them in: not denied
+        assert!(denied_members(&acl, gid, &g(u32::MAX - 7), 0o1).is_empty());
+        let open = Acl {
+            users: vec![(uid, 1)],
+            ..acl
+        };
+        assert!(denied_members(&open, gid, &g(gid), 0o1).is_empty());
+        assert_eq!(with_x(4), "r-x");
+        assert_eq!(perm_str(0o1 | 0o5), "r-x");
+        // only the mask keeps them out (sharing's chmod sets it): not reported
+        let masked = Acl {
+            users: vec![(uid, 7)],
+            mask: Some(4),
+            ..open
+        };
+        assert!(denied_members(&masked, gid, &g(gid), 0o4).is_empty());
+        // the whole group is kept out: reported for the group, not for them
+        let shut = Acl {
+            users: vec![(uid, 0)],
+            group_obj: 0,
+            groups: vec![],
+            mask: None,
+            other: 0,
+        };
+        assert!(denied_members(&shut, gid, &g(gid), 0o1).is_empty());
     }
 
     #[test]
