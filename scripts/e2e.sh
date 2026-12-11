@@ -14,6 +14,7 @@
 #   CVENV_E2E_BACKEND  squashfuse (default) or apptainer
 #   CVENV_E2E_KEEP=1   keep the temporary directory (printed at the end) for debugging
 #   CVENV_E2E_COMPRESSION  the compression image.json must record (zstd, lz4, gzip, or none)
+#   CVENV_E2E_MOUNTS   squashfuse: whether mounts must be private or shared (default: either)
 #   CVENV_E2E_ACTUAL_COMPRESSION  the compression the image has, if a mksquashfs wrapper
 #                      changes it behind cvenv's back (default: what image.json records)
 #   CVENV_PIXI, CVENV_SQUASHFUSE, CVENV_APPTAINER, CVENV_PIXI_CACHE,
@@ -130,6 +131,10 @@ cleanup() {
     local rc=$?
     trap - ERR
     cd /
+    # the holders of private mount namespaces (they would only quit after mount-timeout)
+    for p in "$T"/tmp/*/ns-*/pid; do
+        [ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null || true
+    done
     unmount_below "$T"
     if [ "${CVENV_E2E_KEEP:-}" = 1 ]; then
         echo "e2e: kept $T" >&2
@@ -260,6 +265,36 @@ step "run, shims, activate, tasks, companions, and PATH/pixi-config isolation"
 # ---------------------------------------------------------------------------
 cv_out run --env My-Project python -c "import six, iniconfig, sys; print(sys.version_info[:2])"
 assert_eq "$OUT" "(3, 12)" "python version via cvenv run"
+# private mounts are invisible on the host; shared ones are listed in its mount table
+if [ "$BACKEND" = squashfuse ] && [ -n "${CVENV_E2E_MOUNTS-}" ]; then
+    MP="$(mount_point_of My-Project)"
+    cv_out info --env My-Project --json
+    state="$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["mount"]["state"])' "$OUT")"
+    on_host="$(awk -v m="$MP" '$5 == m {f = 1} END {print f ? "yes" : "no"}' /proc/self/mountinfo)"
+    case "$CVENV_E2E_MOUNTS:$state:$on_host" in
+        private:private:no | shared:mounted:yes) ;;
+        *) fail "expected a $CVENV_E2E_MOUNTS mount of $MP: cvenv info says '$state', on the host's mount table: $on_host" ;;
+    esac
+    echo "e2e: $CVENV_E2E_MOUNTS mounts" >&2
+    if [ "$CVENV_E2E_MOUNTS" = private ]; then
+        # a relative path from the working directory crosses into the private mount
+        OUT="$(cd "$(dirname "$MP")" && "$BIN" run --env My-Project ls "$(basename "$MP")")"
+        [ -n "$OUT" ] || fail "a relative path into $MP shows an empty directory inside the namespace"
+        # a cvenv command run by one in the namespace mounts through its holder
+        # shellcheck disable=SC2016 # expanded by the inner bash
+        cv_out run --env My-Project bash -c '"$0" run --env My-Project python -c "print(42)"' "$BIN"
+        assert_eq "$OUT" 42 "a nested cvenv command in the private namespace"
+        # a mount made on the node after the namespace was created still shows up in it
+        LATE="$T/work/late-mount"
+        mkdir -p "$LATE"
+        sq="${CVENV_SQUASHFUSE:-$(command -v squashfuse_ll || command -v squashfuse)}"
+        images=("$STORE_ENV"/.cvenv/image-*.sqfs)
+        "$sq" "${images[0]}" "$LATE"
+        cv_out run --env My-Project ls "$LATE"
+        [ -n "$OUT" ] || fail "a mount made on the node after the namespace's doesn't show up in it"
+        fusermount3 -u "$LATE" 2>/dev/null || fusermount -u "$LATE"
+    fi
+fi
 SHIM="$STORE_ENV/.cvenv/bin/python"
 [ -x "$SHIM" ] || fail "shim $SHIM is missing"
 (cd / && "$SHIM" -c "import six, iniconfig") || fail "the shim $SHIM can't import the packages"

@@ -362,9 +362,11 @@ jobs:
       matrix:
         # Keep this matrix in sync with the e2e cache-key list in the `changes` job above.
         include:
-          - { backend: squashfuse, arch: x86_64, runner: ubuntu-24.04 }
+          # private mounts (user namespaces allowed) on x86_64, the fallback to shared ones on
+          # aarch64 (Ubuntu's AppArmor restricts unprivileged user namespaces)
+          - { backend: squashfuse, arch: x86_64, runner: ubuntu-24.04, mounts: private }
           - { backend: apptainer, arch: x86_64, runner: ubuntu-24.04 }
-          - { backend: squashfuse, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { backend: squashfuse, arch: aarch64, runner: ubuntu-24.04-arm, mounts: shared }
           - { backend: apptainer, arch: aarch64, runner: ubuntu-24.04-arm }
           # SingularityCE (only x86_64 packages); cvenv drives it through the same backend
           - { backend: apptainer, arch: x86_64, runner: ubuntu-24.04, runtime: singularity }
@@ -529,16 +531,19 @@ jobs:
           sudo sed -i '/^#* *mksquashfs path *=/d' "$conf"
           echo "mksquashfs path = $wrapper" | sudo tee -a "$conf"
       - name: Allow unprivileged user namespaces
-        if: env.RUN_E2E == 'true' && matrix.backend == 'apptainer'
+        if: env.RUN_E2E == 'true' && (matrix.backend == 'apptainer' || matrix.mounts == 'private')
         run: |
           # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          "${CVENV_APPTAINER:-apptainer}" --version
+          if [ "$BACKEND" = apptainer ]; then "${CVENV_APPTAINER:-apptainer}" --version; fi
+        env:
+          BACKEND: ${{ matrix.backend }}
       - name: scripts/e2e.sh
         if: env.RUN_E2E == 'true'
         run: bash scripts/e2e.sh "$RUNNER_TEMP/bin/cvenv"
         env:
           CVENV_E2E_BACKEND: ${{ matrix.backend }}
+          CVENV_E2E_MOUNTS: ${{ matrix.mounts }}
       # saved from main only: caches saved by a pull request are visible to it alone
       - name: Save the conda package cache
         if: env.RUN_E2E == 'true' && github.ref == 'refs/heads/main' && steps.pkgs.outputs.cache-hit != 'true'
