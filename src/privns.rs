@@ -93,12 +93,17 @@ fn holder_key(systemd: bool, job: Option<&str>, step: Option<&str>) -> String {
 /// The directory of the holder a command started here would use (node-local scratch; the
 /// host name guards against a `build-tmpdir` on shared storage): `<scratch>/ns-<host>-<key>`.
 fn holder_dir(systemd: bool) -> Result<PathBuf> {
-    let job = std::env::var("SLURM_JOB_ID").ok().filter(|s| !s.is_empty());
+    let job = slurm_job();
     let step = std::env::var("SLURM_STEP_ID")
         .ok()
         .filter(|s| !s.is_empty());
     let key = holder_key(systemd, job.as_deref(), step.as_deref());
     Ok(crate::build::build_tmp_root()?.join(format!("ns-{}-{}", hostname(), key)))
+}
+
+/// The Slurm job this process runs in (an empty SLURM_JOB_ID counts as none).
+fn slurm_job() -> Option<String> {
+    std::env::var("SLURM_JOB_ID").ok().filter(|s| !s.is_empty())
 }
 
 /// The user's systemd instance, if a holder may run under it: it must share this process's
@@ -306,10 +311,25 @@ fn find_or_start_holder(inside: bool) -> Result<Holder> {
         return own_namespace_holder();
     }
     let systemd = usable_systemd();
+    // a job step whose systemd-run failed before uses its own holder: don't try (and wait for)
+    // systemd again for every command of the step
+    if systemd.is_some() && slurm_job().is_some() {
+        if let Ok(dir) = holder_dir(false) {
+            if let Some((pid, ns)) = alive(&dir, Duration::from_secs(5)) {
+                return Ok(Holder { pid, ns, dir });
+            }
+        }
+    }
+    join_or_start(systemd)
+}
+
+/// The holder for `systemd` (the user's instance, or none) on this node, started if needed.
+fn join_or_start(systemd: Option<PathBuf>) -> Result<Holder> {
     let dir = holder_dir(systemd.is_some())?;
     if dir.join(SOCK).as_os_str().len() > SOCKET_PATH_MAX {
-        bail!(
-            "the socket path {} is too long for a Unix socket (shorten build-tmpdir)",
+        crate::bail_hint!(
+            "`cvenv config set build-tmpdir DIR` with a shorter path (node-local)",
+            "the socket path {} is too long for a Unix socket",
             dir.join(SOCK).display()
         );
     }
@@ -341,6 +361,12 @@ fn find_or_start_holder(inside: bool) -> Result<Holder> {
                     "{:#}: starting the private mount holder directly",
                     e
                 ));
+            }
+            // started from a Slurm job, it dies with the job step: then it must not be the one
+            // every other job and login on the node joins, but the step's own
+            if slurm_job().is_some() {
+                drop(_l);
+                return join_or_start(None);
             }
             start(&dir, None)?;
         }
@@ -754,6 +780,7 @@ fn serve(
     let uid = state.lock().unwrap().uid;
     let mut last_used = Instant::now();
     let mut last_check = Instant::now();
+    let mut said_no_proc = false;
     loop {
         let mut pfd = libc::pollfd {
             fd: listener.as_raw_fd(),
@@ -776,13 +803,26 @@ fn serve(
         st.reap();
         if last_check.elapsed() >= Duration::from_secs(15) {
             last_check = Instant::now();
-            let members = st.members(&me, my_ns);
-            if !members.is_empty() {
-                last_used = Instant::now();
-            } else if timeout > 0 && last_used.elapsed() >= Duration::from_secs(timeout) {
-                return Ok(());
+            match st.members(&me, my_ns) {
+                // can't tell who uses what: in use (said once, in holder.log)
+                None => {
+                    if !said_no_proc {
+                        said_no_proc = true;
+                        eprintln!(
+                            "cvenv: can't read /proc: mounts stay until this holder is stopped"
+                        );
+                    }
+                    last_used = Instant::now();
+                }
+                Some(members) => {
+                    if !members.is_empty() {
+                        last_used = Instant::now();
+                    } else if timeout > 0 && last_used.elapsed() >= Duration::from_secs(timeout) {
+                        return Ok(());
+                    }
+                    st.unmount_idle(&members);
+                }
             }
-            st.unmount_idle(&members);
         }
     }
 }
@@ -837,8 +877,13 @@ fn handle(
             } else {
                 let me = std::process::id().to_string();
                 let ns = ns_inode("self", "mnt").unwrap_or(0);
-                let members = st.members(&me, ns);
-                if recent || paths_in_use(&members, std::slice::from_ref(&mnt)).contains(&mnt) {
+                let in_use = match st.members(&me, ns) {
+                    Some(members) => {
+                        paths_in_use(&members, std::slice::from_ref(&mnt)).contains(&mnt)
+                    }
+                    None => true,
+                };
+                if recent || in_use {
                     "BUSY".into()
                 } else {
                     st.drop_mount(&mnt);
@@ -870,17 +915,17 @@ struct HolderState {
 
 impl HolderState {
     /// The pids of the processes in the namespace other than the holder and its squashfuse
-    /// processes. Can't read /proc: one made-up member, so nothing is taken for unused.
-    fn members(&self, me: &str, ns: u64) -> Vec<String> {
+    /// processes. None: /proc can't be read (then nothing may be taken for unused).
+    fn members(&self, me: &str, ns: u64) -> Option<Vec<String>> {
         let ours: Vec<String> = self.children.values().map(|c| c.id().to_string()).collect();
-        let Ok(rd) = fs::read_dir("/proc") else {
-            return vec!["self".into()];
-        };
-        rd.filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .filter(|p| p.bytes().all(|b| b.is_ascii_digit()) && p != me && !ours.contains(p))
-            .filter(|p| ns_inode(p, "mnt") == Some(ns))
-            .collect()
+        let rd = fs::read_dir("/proc").ok()?;
+        Some(
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|p| p.bytes().all(|b| b.is_ascii_digit()) && p != me && !ours.contains(p))
+                .filter(|p| ns_inode(p, "mnt") == Some(ns))
+                .collect(),
+        )
     }
 
     /// Unmount images no member has used for `timeout` seconds: like a shared mount's idle
@@ -942,11 +987,24 @@ impl HolderState {
         if !image.is_file() {
             bail!("image {} is missing", image.display());
         }
-        if !mnt.is_dir() {
-            bail!("mount point {} is missing", mnt.display());
-        }
-        if state(mnt) != MountState::NotMounted {
-            detach(mnt); // left over (e.g. a squashfuse that was killed)
+        match state(mnt) {
+            MountState::NotMounted if !mnt.is_dir() => {
+                bail!("mount point {} is missing", mnt.display());
+            }
+            MountState::NotMounted => {}
+            // left over in here (e.g. a squashfuse that was killed); a stale shared mount of
+            // the node's is locked into the namespace: then mounted over
+            // (a squashfuse of ours that hangs: killed and reaped, not left running)
+            MountState::Stale | MountState::Mounted => {
+                if self.children.contains_key(mnt) {
+                    self.drop_mount(mnt);
+                } else {
+                    detach(mnt);
+                }
+            }
+            // another user's shared mount (it reaches the namespace from the node's): FUSE
+            // keeps us out of it, but we can mount over it, which is the point of this
+            MountState::Foreign => {}
         }
         let fuse = fs::OpenOptions::new()
             .read(true)
