@@ -70,8 +70,10 @@ fn setting() -> Option<Compression> {
 /// What opens an image when it is used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Reader {
-    /// a squashfuse binary (cvenv's squashfuse backend, or unprivileged Apptainer)
+    /// the squashfuse of cvenv's squashfuse backend (mounts as `mount-mode` says)
     Squashfuse(PathBuf),
+    /// the squashfuse of an unprivileged Apptainer (it doesn't go by `mount-mode`)
+    ApptainerFuse(PathBuf),
     /// the kernel's squashfs (Apptainer installed setuid)
     Kernel,
 }
@@ -310,7 +312,7 @@ fn apptainer_reader(app: &Path) -> Option<Reader> {
         .map(|d| d.join("bin/squashfuse_ll"))
         .find(|p| crate::util::is_executable(p))
         .or_else(|| ["squashfuse_ll", "squashfuse"].into_iter().find_map(which))
-        .map(Reader::Squashfuse)
+        .map(Reader::ApptainerFuse)
 }
 
 /// `allow setuid` in apptainer.conf (default yes).
@@ -343,8 +345,21 @@ fn probe_key(mksquashfs: &Path, sq: &Path, c: Compression) -> String {
 fn reads(mksquashfs: &Path, reader: &Reader, c: Compression) -> bool {
     let ok = match reader {
         Reader::Kernel => kernel_reads(c),
-        Reader::Squashfuse(sq) => {
-            let key = probe_key(mksquashfs, sq, c);
+        Reader::Squashfuse(sq) | Reader::ApptainerFuse(sq) => {
+            // where shared mounts fail, the probe may mount privately (cvenv's squashfuse: if
+            // `mount-mode` lets it)
+            let private = matches!(reader, Reader::ApptainerFuse(_))
+                || crate::squash::private_mounts_allowed();
+            // (a probe that could mount privately is kept apart from one that couldn't)
+            let key = format!(
+                "{} | {}",
+                probe_key(mksquashfs, sq, c),
+                if private {
+                    "private mounts"
+                } else {
+                    "shared mounts only"
+                }
+            );
             // a failed probe holds until the node reboots (a probe may start a holder: not
             // again for every listing); tools that change get a new key anyway
             let failed_key = format!("{} | failed since boot {}", key, crate::privns::boot_id());
@@ -357,7 +372,7 @@ fn reads(mksquashfs: &Path, reader: &Reader, c: Compression) -> bool {
             if seen.contains_key(&failed_key) {
                 return false;
             }
-            let ok = probe_mount(mksquashfs, sq, c);
+            let ok = probe_mount(mksquashfs, sq, c, private);
             seen.insert(if ok { key } else { failed_key }, ok);
             // best effort: without it the next listing just probes again
             let _ = crate::util::write_json(&file, &seen);
@@ -393,17 +408,17 @@ fn kernel_reads(c: Compression) -> bool {
 
 /// Pack a one-file image with `c` and mount it with `sq`: whether the file reads back. No
 /// FUSE on this node, or no scratch space: no.
-fn probe_mount(mksquashfs: &Path, sq: &Path, c: Compression) -> bool {
+fn probe_mount(mksquashfs: &Path, sq: &Path, c: Compression, private: bool) -> bool {
     let Ok(root) = crate::build::build_tmp_root() else {
         return false;
     };
     let dir = root.join(format!("compression-probe-{}", std::process::id()));
-    let ok = probe_mount_in(&dir, mksquashfs, sq, c);
+    let ok = probe_mount_in(&dir, mksquashfs, sq, c, private);
     crate::util::remove_tree(&dir);
     ok
 }
 
-fn probe_mount_in(dir: &Path, mksquashfs: &Path, sq: &Path, c: Compression) -> bool {
+fn probe_mount_in(dir: &Path, mksquashfs: &Path, sq: &Path, c: Compression, private: bool) -> bool {
     use crate::squash::{state, unmount, MountState};
     let (src, img, mnt) = (dir.join("src"), dir.join("probe.sqfs"), dir.join("mnt"));
     if fs::create_dir_all(&src).is_err()
@@ -442,12 +457,9 @@ fn probe_mount_in(dir: &Path, mksquashfs: &Path, sq: &Path, c: Compression) -> b
     mount.arg(&img).arg(&mnt);
     if !quiet(&mut mount) {
         // no shared mounts here (e.g. no setuid fusermount): the images may still be mounted
-        // privately, so ask the holder (where `mount-mode` lets cvenv's squashfuse mount
-        // privately; Apptainer's squashfuse doesn't go by it). This may start a holder, even
-        // for a `cvenv config` listing; it quits after `mount-timeout` like any other.
-        let ours = crate::squash::locate_squashfuse().as_deref() == Some(sq);
-        return (!ours || crate::squash::private_mounts_allowed())
-            && crate::privns::probe_from_outside(sq, &img, &mnt, "probe", "cvenv");
+        // privately, so ask the holder (`private`). This may start a holder, even for a
+        // `cvenv config` listing; it quits after `mount-timeout` like any other.
+        return private && crate::privns::probe_from_outside(sq, &img, &mnt, "probe", "cvenv");
     }
     let ok = fs::read_to_string(mnt.join("probe")).is_ok_and(|s| s == "cvenv");
     if state(&mnt) != MountState::NotMounted && !unmount(&mnt, false) {
@@ -507,7 +519,13 @@ mod tests {
     fn a_missing_squashfuse_or_mksquashfs_reads_nothing() {
         let d = crate::test_support::TempDir::new("compression");
         let none = Path::new("/no/such/binary");
-        assert!(!probe_mount_in(&d.join("a"), none, none, Compression::Zstd));
+        assert!(!probe_mount_in(
+            &d.join("a"),
+            none,
+            none,
+            Compression::Zstd,
+            true
+        ));
         assert_eq!(auto(none, None), Compression::Gzip);
     }
 }
