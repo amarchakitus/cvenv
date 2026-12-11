@@ -175,7 +175,8 @@ pub fn in_holder_namespace() -> bool {
     match *seen {
         Some((n, inside)) if n == ns => inside,
         _ => {
-            let inside = in_user_namespace() && holder_of_this_namespace(HOLDER_WAIT).is_some();
+            let inside =
+                in_user_namespace() && holder_of_this_namespace(HOLDER_WAIT, false).is_some();
             *seen = Some((ns, inside));
             inside
         }
@@ -407,7 +408,7 @@ fn find_or_start_holder(inside: bool) -> Result<Holder> {
     // systemd again for every command of the step
     if systemd.is_some() && slurm_job().is_some() {
         if let Ok(dir) = holder_dir(false) {
-            if let Some((pid, ns)) = alive(&dir, Duration::from_secs(5)) {
+            if let Some((pid, ns)) = alive_to_join(&dir, Duration::from_secs(5)) {
                 return Ok(Holder { pid, ns, dir });
             }
         }
@@ -428,14 +429,14 @@ fn join_or_start(systemd: Option<PathBuf>) -> Result<Holder> {
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     let _l = crate::util::lock_file(&dir.join("lock"), true, "the private mount holder")?;
-    if let Some((pid, ns)) = alive(&dir, Duration::from_secs(5)) {
+    if let Some((pid, ns)) = alive_to_join(&dir, Duration::from_secs(5)) {
         return Ok(Holder { pid, ns, dir });
     }
     // a holder whose process still runs is busy or stuck, not gone: never start a second one
     // (it would take over the socket, and commands already in the first namespace couldn't
     // join the second)
     if let Some(pid) = holder_process(&dir) {
-        return match alive(&dir, HOLDER_WAIT) {
+        return match alive_to_join(&dir, HOLDER_WAIT) {
             Some((pid, ns)) => Ok(Holder { pid, ns, dir }),
             None => bail!(
                 "the private mount holder (process {}) doesn't answer (see {})",
@@ -467,7 +468,7 @@ fn join_or_start(systemd: Option<PathBuf>) -> Result<Holder> {
     }
     let t0 = Instant::now();
     loop {
-        if let Some((pid, ns)) = alive(&dir, Duration::from_secs(5)) {
+        if let Some((pid, ns)) = alive_to_join(&dir, Duration::from_secs(5)) {
             return Ok(Holder { pid, ns, dir });
         }
         if let Ok(e) = fs::read_to_string(dir.join(ERR)) {
@@ -486,19 +487,24 @@ fn join_or_start(systemd: Option<PathBuf>) -> Result<Holder> {
 /// The holder of the namespace this process is in: among this node's holders (whatever key
 /// the command that joined it used), the one that reports this mount namespace.
 fn own_namespace_holder() -> Result<Holder> {
-    match holder_of_this_namespace(HOLDER_WAIT) {
+    match holder_of_this_namespace(HOLDER_WAIT, true) {
         Some(h) => Ok(h),
         None => bail!("the private mount holder of this namespace is gone"),
     }
 }
 
-/// The holder whose mount namespace this process is in (each answers within `wait`).
-fn holder_of_this_namespace(wait: Duration) -> Option<Holder> {
+/// The holder whose mount namespace this process is in (each answers within `wait`; `join`:
+/// to use it, see `alive_to_join`).
+fn holder_of_this_namespace(wait: Duration, join: bool) -> Option<Holder> {
     let me = ns_inode("self", "mnt")?;
     holder_dirs().into_iter().find_map(|dir| {
-        alive(&dir, wait)
-            .filter(|&(_, ns)| ns == me)
-            .map(|(pid, ns)| Holder { pid, ns, dir })
+        if join {
+            alive_to_join(&dir, wait)
+        } else {
+            alive(&dir, wait)
+        }
+        .filter(|&(_, ns)| ns == me)
+        .map(|(pid, ns)| Holder { pid, ns, dir })
     })
 }
 
@@ -520,12 +526,23 @@ fn holder_dirs() -> Vec<PathBuf> {
 /// within `wait` (through its socket: with `hidepid`, processes in its namespace can't see it
 /// in /proc).
 fn alive(dir: &Path, wait: Duration) -> Option<(i32, u64)> {
+    answers(dir, wait, "PING")
+}
+
+/// `alive`, for a command about to use the holder: HELLO, which (unlike PING) counts as a use,
+/// so that it doesn't quit before the command's mount request arrives. (A holder of an older
+/// cvenv only knows PING.)
+fn alive_to_join(dir: &Path, wait: Duration) -> Option<(i32, u64)> {
+    answers(dir, wait, "HELLO").or_else(|| alive(dir, wait))
+}
+
+fn answers(dir: &Path, wait: Duration, req: &str) -> Option<(i32, u64)> {
     let pid: i32 = fs::read_to_string(dir.join(PID))
         .ok()?
         .trim()
         .parse()
         .ok()?;
-    let pong = request(dir, "PING", wait).ok()?;
+    let pong = request(dir, req, wait).ok()?;
     parse_pong(&pong).filter(|&(p, _)| p == pid)
 }
 
@@ -888,6 +905,8 @@ fn serve(
     let pong = format!("PONG {} {}", me, my_ns);
     let uid = state.lock().unwrap().uid;
     let mut last_used = Instant::now();
+    // when a command last said it is about to use the holder (HELLO)
+    let hello = Arc::new(Mutex::new(Instant::now()));
     let mut last_check = Instant::now();
     let mut said_no_proc = false;
     loop {
@@ -897,11 +916,12 @@ fn serve(
             revents: 0,
         };
         if unsafe { libc::poll(&mut pfd, 1, 2000) } > 0 {
+            // (a request alone, e.g. a PING of `cvenv info`, doesn't keep it: a mount does)
             if let Ok((s, _)) = listener.accept() {
-                last_used = Instant::now();
                 let (state, mounter, pong) = (state.clone(), mounter.clone(), pong.clone());
+                let hello = hello.clone();
                 std::thread::spawn(move || {
-                    let _ = handle(&state, &mounter, s, uid, &pong);
+                    let _ = handle(&state, &mounter, s, uid, &pong, &hello);
                 });
             }
         }
@@ -924,6 +944,12 @@ fn serve(
                     last_used = Instant::now();
                 }
                 Some(members) => {
+                    // a mount just handed out counts: its command may not have joined yet; so
+                    // does a command about to ask for one
+                    if let Some(&t) = st.used.values().max() {
+                        last_used = last_used.max(t);
+                    }
+                    last_used = last_used.max(*hello.lock().unwrap());
                     if !members.is_empty() {
                         last_used = Instant::now();
                     } else if timeout > 0 && last_used.elapsed() >= Duration::from_secs(timeout) {
@@ -942,6 +968,7 @@ fn handle(
     s: UnixStream,
     uid: u32,
     pong: &str,
+    hello: &Mutex<Instant>,
 ) -> Result<()> {
     if peer_uid(&s) != Some(uid) {
         return Ok(());
@@ -954,6 +981,10 @@ fn handle(
     let fields: Vec<&str> = line.split('\t').collect();
     let answer = match fields.as_slice() {
         ["PING"] => pong.to_string(),
+        ["HELLO"] => {
+            *hello.lock().unwrap() = Instant::now();
+            pong.to_string()
+        }
         ["MOUNT", sq, image, mnt] => {
             let (tx, rx) = std::sync::mpsc::channel();
             let job = (sq.into(), image.into(), mnt.into(), tx);
