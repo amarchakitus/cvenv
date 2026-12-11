@@ -13,7 +13,9 @@
 # Environment:
 #   CVENV_E2E_BACKEND  squashfuse (default) or apptainer
 #   CVENV_E2E_KEEP=1   keep the temporary directory (printed at the end) for debugging
-#   CVENV_E2E_COMPRESSION  the compression the first image must have (zstd, lz4, gzip, or none)
+#   CVENV_E2E_COMPRESSION  the compression image.json must record (zstd, lz4, gzip, or none)
+#   CVENV_E2E_ACTUAL_COMPRESSION  the compression the image has, if a mksquashfs wrapper
+#                      changes it behind cvenv's back (default: what image.json records)
 #   CVENV_PIXI, CVENV_SQUASHFUSE, CVENV_APPTAINER, CVENV_PIXI_CACHE,
 #   CVENV_BUILD_APPTAINER_ARGS   passed to cvenv as usual
 set -eEuo pipefail   # -E: the ERR trap below also fires in functions and subshells
@@ -219,10 +221,10 @@ assert_status My-Project ok pixi
 assert_file "$PROJ/pixi.lock"
 assert_dir "$STORE_ENV/.cvenv/companions/old/.cvenv"
 # the image is compressed as image.json records, and as CI expects `auto` to pick
-# (CVENV_E2E_COMPRESSION: zstd, lz4, gzip, or none for "left to Apptainer")
-python3 - "$STORE_ENV/.cvenv" "${CVENV_E2E_COMPRESSION-}" <<'PY' || fail "unexpected image compression"
+# (CVENV_E2E_COMPRESSION: zstd, lz4, gzip, or none for "the user's mksquashfs arguments")
+python3 - "$STORE_ENV/.cvenv" "${CVENV_E2E_COMPRESSION-}" "${CVENV_E2E_ACTUAL_COMPRESSION-}" <<'PY' ||
 import json, os, sys
-art, want = sys.argv[1:]
+art, want, want_actual = sys.argv[1:]
 m = json.load(open(os.path.join(art, "image.json")))
 recorded = m.get("compression") or "none"
 img = os.path.join(art, m.get("squash_image") or "image.sif")
@@ -231,10 +233,12 @@ with open(img, "rb") as f:
 i = head.find(b"hsqs")
 assert i >= 0, "no squashfs in %s" % img
 actual = {1: "gzip", 4: "xz", 5: "lz4", 6: "zstd"}.get(int.from_bytes(head[i + 20:i + 22], "little"), "?")
-assert recorded in ("none", actual), "image.json says %s, the image is %s" % (recorded, actual)
+assert actual == (want_actual or (actual if recorded == "none" else recorded)), \
+    "image.json says %s, the image is %s" % (recorded, actual)
 assert not want or recorded == want, "expected %s, got %s" % (want, recorded)
 print("e2e: image compression %s (recorded: %s)" % (actual, recorded), file=sys.stderr)
 PY
+    fail "unexpected image compression"
 # the build marked the conda packages it installed as used in the package cache (by name)
 cv_out cache dir
 python3 - "$PROJ/pixi.lock" "$OUT/pkgs" "$HOST_PLATFORM" <<'PY' || fail "packages not marked as used in the package cache"
