@@ -185,7 +185,7 @@ pub fn repo_dir() -> Option<PathBuf> {
 
 /// One shell word as written by `printf %q` (or by hand): '...', "...", $'...' (bash ANSI-C,
 /// used for non-printable characters) and backslash escapes, possibly concatenated.
-fn unquote_shell(v: &str) -> String {
+pub(crate) fn unquote_shell(v: &str) -> String {
     let v = v.trim();
     let mut out = String::new();
     let mut it = v.char_indices().peekable();

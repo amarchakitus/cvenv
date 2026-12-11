@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const COMPANIONS_DIR: &str = "companions";
 
-fn platform() -> &'static str {
+pub(crate) fn platform() -> &'static str {
     crate::cmd::init::host_platform()
 }
 

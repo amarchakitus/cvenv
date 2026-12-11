@@ -126,17 +126,36 @@ every rebuild, so new files get the same permissions. `cvenv share NAME --privat
 project directory outside the env stays readable, and its write permissions are never changed;
 cvenv prints the command to close it.
 
-For others to run a shared env, they must be able to reach three things: the env directory, the
-cvenv binary its shims run (yours) and, on squashfuse, its mount point under your `mount-root`
-(and the squashfuse cvenv mounts with). If your cvenv sits in a home directory others can't
-enter, set `shared-install` to a directory they can read (`cvenv config set shared-install
-/project/lab/cvenv`): `cvenv share` then keeps a copy of cvenv in `DIR/<user>/` (and of the
-squashfuse that installation.sh installed), readable by everyone, points the shared envs' shims
-and activate script at it, and `cvenv self-update` updates it. Several people can use the same
-directory. If cvenv can't update the copy (permissions, quota), it warns, and the shims keep the
-copy they have; with no copy yet, they run your own cvenv. The mount point can't move after a build (packages record its
-path): with `mount-root` in such a home, set it to a directory others can enter and rebuild.
-`cvenv share` warns about anything they can't reach.
+For others to run a shared env, they must be able to reach the env directory, the cvenv binary
+its shims run (yours), and on squashfuse its mount point under your `mount-root` and the
+squashfuse cvenv mounts with. `cvenv share` checks all of them first, as a member of the group
+who isn't you (by each directory's group and POSIX ACL, not only its permission bits), and
+changes nothing if they couldn't use the env: it lists every problem with its fix.
+`cvenv share NAME --check` runs the same checks and only reports them (`ok`, `blocked`, or
+`limited`). The checks only know the group you share with, not the other groups its members
+are in: if those let them in after all, `--force` shares anyway.
+
+- **Your cvenv out of their reach** (e.g. in your home): set `shared-install` to a directory they
+  can read (`cvenv config set shared-install /project/lab/cvenv`). If it's unset, `cvenv share`
+  sets it to `<store>/.cvenv-install` itself when they can reach the store. cvenv keeps a copy
+  of itself in `DIR/<user>/` (and of the squashfuse that installation.sh installed), readable by
+  everyone, points the shared envs' shims and activate script at it, and `cvenv self-update`
+  updates it. Several people can use the same directory. If cvenv can't update the copy
+  (permissions, quota), it warns, and the shims keep the copy they have.
+- **The mount point out of their reach:** it can't move after a build (packages record its path).
+  `cvenv share NAME --rebuild` rebuilds the env first, so that it is mounted under the current
+  `mount-root`; if they can't reach that either, `cvenv config set mount-root DIR` (a directory
+  they can enter) first.
+- **The manifest out of their reach** (a project in your home): they can still run the env's
+  commands, as its `[tool.cvenv]` settings are kept in `<env>/.cvenv/env.json` (updated by
+  builds, `cvenv share` and your commands), but not its pixi tasks, and not rebuild it.
+  `cvenv share` warns about this without stopping.
+
+With private mounts (see [backends](backends.md#mounting)) the mount point only has to be
+enterable for them; it stays writable for them only for nodes where they get shared mounts.
+Read-only sharing also takes group write away from the env's `<env-id>` folder under the mount
+root, so nobody else can delete or replace its mount points (the mount root itself keeps its
+permissions: others may keep their mount points there too).
 
 Only the env's owner can rebuild, move, delete or share it, even if others can write to it: a
 build points the env's commands at the builder's own cvenv and, on squashfuse, mounts it under

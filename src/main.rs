@@ -220,8 +220,19 @@ enum Cmd {
         #[arg(long)]
         writable: bool,
         /// Undo sharing: make the env private again and stop re-applying it after rebuilds
-        #[arg(long, conflicts_with_all = ["world", "group", "writable"])]
+        #[arg(long, conflicts_with_all = ["world", "group", "writable", "check", "rebuild", "force"])]
         private: bool,
+        /// Only check whether they could use the env (changes nothing)
+        #[arg(long)]
+        check: bool,
+        /// Rebuild the env first if they can't reach its mount point (it moves under the
+        /// current mount-root)
+        #[arg(long, conflicts_with = "check")]
+        rebuild: bool,
+        /// Share even if the checks say they couldn't use the env (they only know the group,
+        /// not the other groups its members are in)
+        #[arg(long, conflicts_with = "check")]
+        force: bool,
     },
     /// List registered envs
     Envs {
@@ -456,7 +467,21 @@ fn dispatch(argv: &[String]) -> Result<()> {
             group,
             writable,
             private,
-        } => cmd_share(&env, world, group.as_deref(), writable, private),
+            check,
+            rebuild,
+            force,
+        } => cmd_share(
+            &env,
+            world,
+            group.as_deref(),
+            writable,
+            private,
+            cmd::manage::ShareOpts {
+                check_only: check,
+                rebuild,
+                force,
+            },
+        ),
         Cmd::Envs { json } => cmd_envs(json),
         Cmd::Info { env, json } => cmd_info(env.as_deref(), json),
         Cmd::Rebuild {

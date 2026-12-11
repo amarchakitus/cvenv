@@ -107,12 +107,14 @@ pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
             continue;
         }
         if let Some(g) = group {
-            if !tree_cmd(t, &[], &["chgrp", g])? {
+            // only what isn't the group's yet: on Lustre even a chgrp that changes nothing
+            // updates every storage server holding the file (slow for big images)
+            if !tree_cmd(t, &["!", "-group", g], &["chgrp", g])? {
                 fail(format!("chgrp -R {} {} failed", g, t.display()))?;
             }
             // new files (rebuilds, `cvenv add`, ...) inherit the group; directories only:
             // setgid on a regular file means something else
-            if !tree_cmd(t, &["-type", "d"], &["chmod", "g+s"])? {
+            if !tree_cmd(t, &["-type", "d", "!", "-perm", "-2000"], &["chmod", "g+s"])? {
                 fail(format!(
                     "chmod g+s on the directories of {} failed",
                     t.display()
@@ -171,7 +173,7 @@ pub fn open_mount_point(mp: &Path, spec: &ShareSpec, wrap_install: bool) -> bool
     if !wrap_install {
         // `<mount-root>/<env-id>` and `<mount-root>` must be enterable (best effort:
         // the mount root may belong to someone else)
-        for d in mp.ancestors().skip(1).take(2) {
+        for (i, d) in mp.ancestors().skip(1).take(2).enumerate() {
             // group traversal only with the share's group (else it opens our primary group)
             let group_ok = group.is_none_or(|g| run("chgrp", &[g], d));
             let bits = match (group_ok, spec.world) {
@@ -183,6 +185,12 @@ pub fn open_mount_point(mp: &Path, spec: &ShareSpec, wrap_install: bool) -> bool
             };
             if let Some(bits) = bits {
                 run("chmod", &[bits], d);
+            }
+            // read-only: nobody else may delete or replace this env's mount points (its builds
+            // create them; only the mount point itself needs write, for shared mounts). Not the
+            // mount root: others may make their own `<env-id>` there (a lab-wide mount-root).
+            if i == 0 && spec.read_only && crate::util::owned_by_me(d) == Some(true) {
+                run("chmod", &[if spec.world { "go-w" } else { "g-w" }], d);
             }
         }
         // the mount point is the user's own tree for wrap-install envs: leave its group.
@@ -521,12 +529,584 @@ pub fn make_private(e: &Env) -> Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// checks: can those an env is shared with use it?
+// ---------------------------------------------------------------------------
+
+/// Who an env is shared with: the members of a group (by gid), or everyone.
+#[derive(Clone, Debug)]
+pub struct Audience {
+    pub gid: u32,
+    pub world: bool,
+    /// "your group" / "group lab" / "everyone"
+    pub label: String,
+}
+
+/// The audience of `spec` for `e`: the group of `--group` (looked up with `getent`), else the
+/// env directory's own group (the one its files are opened to).
+pub fn audience(e: &Env, spec: &ShareSpec) -> Result<Audience> {
+    use std::os::unix::fs::MetadataExt;
+    let gid = match &spec.group {
+        Some(g) => group_gid(g).ok_or_else(|| {
+            crate::util::hinted(
+                format!("group '{}' not found", g),
+                "`id -Gn` lists your groups",
+            )
+        })?,
+        None => fs::metadata(&e.path)
+            .with_context(|| format!("reading {}", e.path.display()))?
+            .gid(),
+    };
+    let label = if spec.world {
+        "everyone".to_string()
+    } else {
+        match &spec.group {
+            Some(g) => format!("group {}", g),
+            None => "your group".to_string(),
+        }
+    };
+    Ok(Audience {
+        gid,
+        world: spec.world,
+        label,
+    })
+}
+
+/// The gid of group `name` (a number is taken as is). `getent`: the static binary can't use
+/// the system's NSS modules (LDAP groups) itself.
+fn group_gid(name: &str) -> Option<u32> {
+    if let Ok(n) = name.parse() {
+        return Some(n);
+    }
+    let out = Command::new("getent")
+        .args(["group", name])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    parse_getent_gid(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The name of group `gid` (`getent`, as for `group_gid`).
+fn group_name(gid: u32) -> Option<String> {
+    let out = Command::new("getent")
+        .args(["group", &gid.to_string()])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()?
+        .split(':')
+        .next()
+        .map(String::from)
+        .filter(|n| !n.is_empty())
+}
+
+/// `name:x:gid:members` -> gid
+fn parse_getent_gid(line: &str) -> Option<u32> {
+    line.lines().next()?.split(':').nth(2)?.trim().parse().ok()
+}
+
+/// Whether `aud` may do `need` (r 4, w 2, x 1) to a file whose mode and group are `mode` and
+/// `gid`, as one of them who isn't its owner: everyone goes by the "other" bits; a group goes
+/// by the group bits only where the file is that group's (members may be in no other group).
+fn allows(mode: u32, gid: u32, aud: &Audience, need: u32) -> bool {
+    let bits = if aud.world {
+        mode & 0o7
+    } else if gid == aud.gid {
+        (mode >> 3) & 0o7
+    } else {
+        mode & 0o7
+    };
+    bits & need == need
+}
+
+/// Whether `aud` may do `need` to `p`: by its POSIX ACL where it has one (evaluated as the
+/// kernel does), else by its mode (`allows`).
+fn path_allows(p: &Path, m: &fs::Metadata, aud: &Audience, need: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match read_acl(p).ok().flatten().and_then(|b| parse_acl(&b)) {
+        Some(acl) => acl.allows(m.gid(), aud, need),
+        None => allows(m.mode(), m.gid(), aud, need),
+    }
+}
+
+/// The parts of a POSIX ACL that decide what a group member who isn't the owner (or a named
+/// user) may do.
+#[derive(Debug, PartialEq, Eq)]
+struct Acl {
+    /// the owning group's entry
+    group_obj: u32,
+    /// named groups: (gid, permissions)
+    groups: Vec<(u32, u32)>,
+    /// limits every group entry (absent in a minimal ACL)
+    mask: Option<u32>,
+    other: u32,
+}
+
+impl Acl {
+    /// As the kernel decides for one of `aud` (in no group but theirs): the group entries that
+    /// match (the owning group's, if the file is theirs; a named entry for their group) grant
+    /// it if one does (limited by the mask); if one matched but none grants, it is denied
+    /// (the "other" entry is not consulted); if none matched, the "other" entry decides.
+    fn allows(&self, file_gid: u32, aud: &Audience, need: u32) -> bool {
+        if aud.world {
+            return self.other & need == need;
+        }
+        let mask = self.mask.unwrap_or(0o7);
+        let mut matched = false;
+        let mut granted = false;
+        let mut consider = |perm: u32| {
+            matched = true;
+            granted |= perm & mask & need == need;
+        };
+        if file_gid == aud.gid {
+            consider(self.group_obj);
+        }
+        for &(gid, perm) in &self.groups {
+            if gid == aud.gid {
+                consider(perm);
+            }
+        }
+        if matched {
+            granted
+        } else {
+            self.other & need == need
+        }
+    }
+}
+
+/// The kernel's ACL format: a version (2), then entries of tag (u16), permissions (u16) and
+/// id (u32), little-endian.
+fn parse_acl(b: &[u8]) -> Option<Acl> {
+    const GROUP_OBJ: u16 = 0x04;
+    const GROUP: u16 = 0x08;
+    const MASK: u16 = 0x10;
+    const OTHER: u16 = 0x20;
+    if b.len() < 4 || u32::from_le_bytes(b[..4].try_into().ok()?) != 2 {
+        return None;
+    }
+    let mut acl = Acl {
+        group_obj: 0,
+        groups: vec![],
+        mask: None,
+        other: 0,
+    };
+    for e in b[4..].as_chunks::<8>().0 {
+        let tag = u16::from_le_bytes([e[0], e[1]]);
+        let perm = u16::from_le_bytes([e[2], e[3]]) as u32;
+        let id = u32::from_le_bytes([e[4], e[5], e[6], e[7]]);
+        match tag {
+            GROUP_OBJ => acl.group_obj = perm,
+            GROUP => acl.groups.push((id, perm)),
+            MASK => acl.mask = Some(perm),
+            OTHER => acl.other = perm,
+            _ => {}
+        }
+    }
+    Some(acl)
+}
+
+/// The POSIX ACL of `p`: Ok(None) if it has none, Err if its filesystem has no POSIX ACLs (NFSv4,
+/// Lustre without `acl`).
+fn read_acl(p: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let name = c"system.posix_acl_access";
+    let path = std::ffi::CString::new(p.as_os_str().as_encoded_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let get = |buf: &mut [u8]| unsafe {
+        libc::getxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    // its size first (an ACL can have many entries); again if it grew in between
+    for _ in 0..3 {
+        let size = get(&mut []);
+        if size < 0 {
+            break;
+        }
+        let mut buf = vec![0u8; size as usize];
+        let n = get(&mut buf);
+        if n >= 0 {
+            buf.truncate(n as usize);
+            return Ok(Some(buf));
+        }
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::ERANGE) {
+            break;
+        }
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::ENODATA) => Ok(None),
+        _ => Err(e),
+    }
+}
+
+/// Whether `setfacl` could give a group access to `d`: its filesystem has POSIX ACLs, and the
+/// tool is installed.
+fn setfacl_works(d: &Path) -> bool {
+    read_acl(d).is_ok() && crate::util::which("setfacl").is_some()
+}
+
+/// The directories on the way to `p` (and to its resolved path, for a path through a link)
+/// that `aud` can't enter, except those in `fixed` (which sharing opens itself).
+fn blocked_on_the_way(p: &Path, aud: &Audience, fixed: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = vec![];
+    let real = crate::util::canonical(p);
+    // (their resolved paths too: the walk below goes along both)
+    let fixed: Vec<PathBuf> = fixed
+        .iter()
+        .flat_map(|f| [f.clone(), crate::util::canonical(f)])
+        .collect();
+    for path in [p.to_path_buf(), real] {
+        for d in path.ancestors().skip(1) {
+            if d == Path::new("/") || fixed.iter().any(|f| f == d) || out.iter().any(|o| o == d) {
+                continue;
+            }
+            if let Ok(m) = fs::metadata(d) {
+                if !path_allows(d, &m, aud, 0o1) {
+                    out.push(d.to_path_buf());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One thing those an env is shared with need, as checked.
+#[derive(Debug)]
+pub struct Check {
+    /// what it is ("the env", "the cvenv binary the shims run", ...)
+    pub what: &'static str,
+    pub path: PathBuf,
+    /// None: fine; else what is wrong and how to fix it
+    pub problem: Option<(String, String)>,
+    /// a problem that only limits them (they can use the env, not everything of it)
+    pub minor: bool,
+}
+
+/// The fix for directories `dirs` that `aud` can't enter: chmod them (group bits help only
+/// where a directory is the group's; elsewhere an ACL entry for the group does, where the
+/// filesystem has ACLs, else letting everyone enter), or ask their owner.
+fn enter_fix(dirs: &[PathBuf], aud: &Audience) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let list = |ds: &[&PathBuf]| {
+        ds.iter()
+            .map(|d| crate::util::qp(d))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let cmd = if aud.world {
+        format!("chmod o+x {}", list(&dirs.iter().collect::<Vec<_>>()))
+    } else {
+        let (theirs, other): (Vec<&PathBuf>, Vec<&PathBuf>) = dirs
+            .iter()
+            .partition(|d| fs::metadata(d).is_ok_and(|m| m.gid() == aud.gid));
+        let mut cmds = vec![];
+        if !theirs.is_empty() {
+            cmds.push(format!("chmod g+x {}", list(&theirs)));
+        }
+        let (acl, plain): (Vec<&PathBuf>, Vec<&PathBuf>) =
+            other.into_iter().partition(|d| setfacl_works(d));
+        if !acl.is_empty() {
+            let name = group_name(aud.gid).unwrap_or_else(|| aud.gid.to_string());
+            cmds.push(format!("setfacl -m g:{}:x {}", name, list(&acl)));
+        }
+        if !plain.is_empty() {
+            // (not the group's, no ACLs: entering, not listing, for everyone)
+            cmds.push(format!("chmod o+x {}", list(&plain)));
+        }
+        cmds.join(" && ")
+    };
+    if dirs
+        .iter()
+        .any(|d| crate::util::owned_by_me(d) == Some(false))
+    {
+        format!("`{}` (by their owner: not all of them are yours)", cmd)
+    } else {
+        format!("`{}`", cmd)
+    }
+}
+
+fn blocked_problem(dirs: &[PathBuf], aud: &Audience) -> Option<(String, String)> {
+    (!dirs.is_empty()).then(|| {
+        (
+            format!(
+                "{} can't enter {}",
+                aud.label,
+                dirs.iter()
+                    .map(|d| d.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            enter_fix(dirs, aud),
+        )
+    })
+}
+
+/// What the shims of a shared env will run: the cvenv binary and squashfuse (None: theirs).
+/// `update`: bring the `shared-install` copy up to date first (`cvenv share`); else look at it
+/// as it is (`--check` changes nothing; a copy that doesn't exist yet would be made readable).
+fn shared_tools(update: bool, planned: Option<&Path>) -> (PathBuf, Option<PathBuf>) {
+    let own_sq = || squash::find_squashfuse().ok();
+    // `--check` where `cvenv share` would set `shared-install` itself: the copies it would
+    // make (of cvenv, and of a squashfuse installation.sh unpacked, as `sync_shared_install`)
+    if let Some(dir) = planned.filter(|_| !update) {
+        let d = dir.join(crate::util::username());
+        let sq = crate::config::value("squashfuse").map(|v| crate::util::expand(&v));
+        let copied = match (crate::config::repo_dir(), &sq) {
+            (Some(repo), Some(sq)) if sq.starts_with(repo.join("opt")) => {
+                sq.strip_prefix(&repo).ok().map(|rel| d.join(rel))
+            }
+            _ => None,
+        };
+        return (d.join("bin/cvenv"), copied.or_else(own_sq));
+    }
+    if update {
+        return match shared_install() {
+            Some(s) => (s.exe, s.squashfuse.or_else(own_sq)),
+            None => (crate::config::exe_path(), own_sq()),
+        };
+    }
+    match shared_install_dir() {
+        Some(d) => {
+            let conf = fs::read_to_string(d.join("etc/install.conf")).unwrap_or_default();
+            let sq = conf
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("export CVENV_INSTALL_SQUASHFUSE="))
+                .map(|v| PathBuf::from(crate::config::unquote_shell(v.trim())))
+                .filter(|p| !p.as_os_str().is_empty());
+            (d.join("bin/cvenv"), sq.or_else(own_sq))
+        }
+        None => (crate::config::exe_path(), own_sq()),
+    }
+}
+
+/// Whether `aud` could run `f`, or (a `shared-install` copy not made yet) reach the directory
+/// it would be made in.
+fn can_run_or_make(f: &Path, aud: &Audience) -> bool {
+    if f.exists() {
+        return can_run(f, aud);
+    }
+    let base = f.ancestors().find(|a| a.exists()).unwrap_or(Path::new("/"));
+    can_reach_dir(base, aud)
+}
+
+/// Whether `aud` can run the file `f` (read and execute it, and reach it).
+pub fn can_run(f: &Path, aud: &Audience) -> bool {
+    fs::metadata(f).is_ok_and(|m| path_allows(f, &m, aud, 0o5))
+        && blocked_on_the_way(f, aud, &[]).is_empty()
+}
+
+/// Everything `aud` needs to use `e` once it is shared: the directories on the way to the env
+/// (the env itself is opened by sharing), the cvenv binary its shims run, squashfuse, the
+/// directories on the way to the image's mount point (the mount point and its two parents
+/// are opened by sharing, where they are yours) and to the manifest.
+/// `planned`: the `shared-install` directory `cvenv share` would set (for `--check`).
+pub fn check(e: &Env, aud: &Audience, update: bool, planned: Option<&Path>) -> Vec<Check> {
+    let (exe, shared_sq) = shared_tools(update, planned);
+    let mut out = vec![];
+    out.push(Check {
+        what: "the env",
+        path: e.path.clone(),
+        problem: blocked_problem(&blocked_on_the_way(&e.path, aud, &[]), aud),
+        minor: false,
+    });
+    out.push(Check {
+        what: "the cvenv binary its commands run",
+        problem: (!can_run_or_make(&exe, aud)).then(|| {
+            (
+                format!("{} can't run {}", aud.label, exe.display()),
+                "`cvenv config set shared-install DIR` (a directory they can read): `cvenv \
+                 share` keeps a copy of cvenv there for them"
+                    .into(),
+            )
+        }),
+        path: exe,
+        minor: false,
+    });
+    let squashfuse = e.backend() == Backend::Squashfuse && e.built();
+    if squashfuse {
+        if let Some(sq) = shared_sq {
+            out.push(Check {
+                what: "squashfuse",
+                problem: (!can_run_or_make(&sq, aud)).then(|| {
+                    (
+                        format!("{} can't run {}", aud.label, sq.display()),
+                        "`cvenv config set shared-install DIR` (it copies squashfuse too), or \
+                         `cvenv config set squashfuse PATH` to one they can run"
+                            .into(),
+                    )
+                }),
+                path: sq,
+                minor: false,
+            });
+        }
+    }
+    if let Some(mp) = e.meta().and_then(|m| {
+        if e.kind == Kind::WrapInstall {
+            m.install_path
+        } else {
+            m.mount_dir
+        }
+    }) {
+        if squashfuse {
+            // sharing opens `<mount-root>/<id>` and the mount root where they are yours
+            let fixed: Vec<PathBuf> = if e.kind == Kind::WrapInstall {
+                vec![]
+            } else {
+                mp.ancestors()
+                    .skip(1)
+                    .take(2)
+                    .filter(|d| crate::util::owned_by_me(d) == Some(true))
+                    .map(Path::to_path_buf)
+                    .collect()
+            };
+            let blocked = blocked_on_the_way(&mp, aud, &fixed);
+            // (a wrap-install env is mounted at its original tree: a rebuild doesn't move it)
+            let movable = e.kind != Kind::WrapInstall;
+            out.push(Check {
+                what: "the image's mount point",
+                problem: blocked_problem(&blocked, aud).map(|(msg, fix)| {
+                    if !movable {
+                        return (msg, fix);
+                    }
+                    (
+                        msg,
+                        format!(
+                            "{}; or mount it where they can: `cvenv share {} --rebuild` (after \
+                             `cvenv config set mount-root DIR` if they can't reach {} either)",
+                            fix,
+                            e.selector(),
+                            squash::mount_root().display()
+                        ),
+                    )
+                }),
+                path: mp,
+                minor: false,
+            });
+        }
+    }
+    if e.is_pixi() && !e.manifest_inside() && e.companion_of.is_none() {
+        let md = e.manifest_dir();
+        let blocked = blocked_on_the_way(&md, aud, &[]);
+        let tasks = !crate::env::tasks_for(e, &e.pixi_env, crate::companion::platform()).is_empty();
+        out.push(Check {
+            what: "the manifest",
+            problem: blocked_problem(&blocked, aud).map(|(msg, fix)| {
+                (
+                    format!(
+                        "{}: they can run the env's commands (its settings are kept in the env), \
+                         but {}not rebuild it",
+                        msg,
+                        if tasks {
+                            "not its pixi tasks, and "
+                        } else {
+                            ""
+                        }
+                    ),
+                    fix,
+                )
+            }),
+            path: md,
+            minor: true,
+        });
+    }
+    out
+}
+
+/// Whether `aud` could reach a mount root `root` once shared: the directories on the way, and
+/// it, unless it is yours (sharing lets them enter it, as `open_mount_point` does).
+pub fn mount_root_reachable(root: &Path, aud: &Audience) -> bool {
+    blocked_on_the_way(root, aud, &[]).is_empty()
+        && (crate::util::owned_by_me(root) == Some(true) || can_reach_dir(root, aud))
+}
+
+/// Whether `aud` can reach the directory `d` (enter every directory on the way, and it).
+pub fn can_reach_dir(d: &Path, aud: &Audience) -> bool {
+    blocked_on_the_way(d, aud, &[]).is_empty()
+        && fs::metadata(d).map_or(true, |m| path_allows(d, &m, aud, 0o1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn access_goes_by_the_files_group_and_acl() {
+        let g = |gid| Audience {
+            gid,
+            world: false,
+            label: "g".into(),
+        };
+        // a member of group 100, on a file of group 100 (group bits) or of another (other bits)
+        assert!(allows(0o750, 100, &g(100), 0o5));
+        assert!(!allows(0o750, 200, &g(100), 0o1));
+        assert!(allows(0o751, 200, &g(100), 0o1));
+        let world = Audience {
+            gid: 100,
+            world: true,
+            label: "everyone".into(),
+        };
+        assert!(!allows(0o750, 100, &world, 0o1));
+        assert!(allows(0o755, 100, &world, 0o5));
+        assert_eq!(parse_getent_gid("lab:x:4242:alice,bob\n"), Some(4242));
+        assert_eq!(parse_getent_gid(""), None);
+        // version 2; user_obj rwx, group 4242 r-x, mask --x, other ---
+        let acl: Vec<u8> = [2u32.to_le_bytes().to_vec()]
+            .into_iter()
+            .chain(
+                [
+                    (0x01u16, 7u16, 0u32),
+                    (0x08, 5, 4242),
+                    (0x10, 1, 0),
+                    (0x20, 0, 0),
+                ]
+                .map(|(t, p, id)| {
+                    [
+                        t.to_le_bytes().to_vec(),
+                        p.to_le_bytes().to_vec(),
+                        id.to_le_bytes().to_vec(),
+                    ]
+                    .concat()
+                }),
+            )
+            .flatten()
+            .collect();
+        let acl = parse_acl(&acl).unwrap();
+        // the named entry for 4242 grants r-x, limited by the mask to --x
+        assert!(acl.allows(100, &g(4242), 0o1));
+        assert!(!acl.allows(100, &g(4242), 0o4));
+        // the owning group's entry (---) matches group 100: no fallback to "other"
+        assert!(!acl.allows(100, &g(100), 0o1));
+        // no entry matches group 7: "other" (---) decides
+        assert!(!acl.allows(100, &g(7), 0o1));
+        assert_eq!(parse_acl(&[1, 0, 0, 0]), None);
+        // mode 0700 + `setfacl -m g:4242:rx` shows as 0750 (the mask), but the owning group
+        // 100 has nothing
+        let acl = Acl {
+            group_obj: 0,
+            groups: vec![(4242, 5)],
+            mask: Some(5),
+            other: 1,
+        };
+        assert!(!acl.allows(100, &g(100), 0o1));
+        assert!(acl.allows(100, &g(4242), 0o5));
+        // an entry that denies a group doesn't fall back to "other" (--x)
+        let deny = Acl {
+            group_obj: 5,
+            groups: vec![(4242, 0)],
+            mask: Some(5),
+            other: 1,
+        };
+        assert!(!deny.allows(100, &g(4242), 0o1));
+        assert!(deny.allows(100, &g(7), 0o1));
+    }
 
     #[test]
     fn tree_commands_skip_symlinks() {
