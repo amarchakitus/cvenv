@@ -97,14 +97,19 @@ pub struct ApptainerChoice {
 /// `user_args`. Apptainer's gzip stays when it can't be told otherwise (SingularityCE, an
 /// Apptainer without `--mksquashfs-args`), and the user's own mksquashfs arguments (in
 /// `user_args`, or Apptainer's `*_MKSQUASHFS_ARGS` variables) take precedence.
-pub fn for_apptainer(app: &Path, user_args: &[String]) -> ApptainerChoice {
-    let user_decides = user_args
+/// The user's own mksquashfs arguments for Apptainer: in `build-apptainer-args`, or Apptainer's
+/// `*_MKSQUASHFS_ARGS` variables.
+fn user_decides(user_args: &[String]) -> bool {
+    user_args
         .iter()
         .any(|a| a == "--mksquashfs-args" || a.starts_with("--mksquashfs-args="))
         || ["APPTAINER_MKSQUASHFS_ARGS", "SINGULARITY_MKSQUASHFS_ARGS"]
             .iter()
-            .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
-    if user_decides {
+            .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+}
+
+pub fn for_apptainer(app: &Path, user_args: &[String]) -> ApptainerChoice {
+    if user_decides(user_args) {
         return ApptainerChoice {
             pass: None,
             image: None,
@@ -200,26 +205,43 @@ pub fn for_apptainer_mount(app: &Path, mksquashfs: &Path) -> Compression {
     }
 }
 
-/// For a Slurm build submitted from this node: gzip when `compression` is `auto` and this node
-/// can't read zstd images of `backend`, so the job (which only checks its own node) builds an
-/// image this node can mount too. None: let the job decide.
-pub fn for_slurm_job(backend: crate::env::Backend, user_args: &[String]) -> Option<Compression> {
+/// For a Slurm build submitted from this node: gzip, and why, when `compression` is `auto` and
+/// this node can't read zstd images of `backend`, so the job (which only checks its own node)
+/// builds an image this node can mount too. None: let the job decide.
+pub fn for_slurm_job(
+    backend: crate::env::Backend,
+    user_args: &[String],
+) -> Option<(Compression, &'static str)> {
     if config::value("compression").is_some_and(|v| !v.trim().eq_ignore_ascii_case("auto")) {
         return None;
     }
-    let here = match backend {
+    let gzip = |why| Some((Compression::Gzip, why));
+    match backend {
         crate::env::Backend::Squashfuse => {
             // without the tools here, this node can't tell
             let mk = crate::wrap::find_mksquashfs().ok()?;
             let sq = crate::squash::locate_squashfuse()?;
-            auto(&mk, Some(&Reader::Squashfuse(sq)))
+            match auto(&mk, Some(&Reader::Squashfuse(sq))) {
+                Compression::Gzip => gzip("this node's squashfuse can't read zstd images"),
+                _ => None,
+            }
         }
         crate::env::Backend::Apptainer => {
             let app = crate::runtime::locate_apptainer()?;
-            for_apptainer(&app, user_args).image?
+            if user_decides(user_args) {
+                return None;
+            }
+            // (compute nodes may run an Apptainer that can make zstd images)
+            if crate::build::is_singularity(&app) {
+                return gzip("SingularityCE here can't read zstd images");
+            }
+            let mk = apptainer_mksquashfs(&app)?;
+            match auto(&mk, apptainer_reader(&app).as_ref()) {
+                Compression::Gzip => gzip("this node's Apptainer can't read zstd images"),
+                _ => None,
+            }
         }
-    };
-    (here == Compression::Gzip).then_some(Compression::Gzip)
+    }
 }
 
 /// What `auto` picks on this node, for the `cvenv config` listing: e.g. `auto (on this node:
@@ -415,7 +437,13 @@ fn probe_mount_in(dir: &Path, mksquashfs: &Path, sq: &Path, c: Compression) -> b
     crate::squash::squashfuse_env(&mut mount, sq);
     mount.arg(&img).arg(&mnt);
     if !quiet(&mut mount) {
-        return false;
+        // no shared mounts here (e.g. no setuid fusermount): the images may still be mounted
+        // privately, so ask the holder (where `mount-mode` lets cvenv's squashfuse mount
+        // privately; Apptainer's squashfuse doesn't go by it). This may start a holder, even
+        // for a `cvenv config` listing; it quits after `mount-timeout` like any other.
+        let ours = crate::squash::locate_squashfuse().as_deref() == Some(sq);
+        return (!ours || crate::squash::private_mounts_allowed())
+            && crate::privns::probe_from_outside(sq, &img, &mnt, "probe", "cvenv");
     }
     let ok = fs::read_to_string(mnt.join("probe")).is_ok_and(|s| s == "cvenv");
     if state(&mnt) != MountState::NotMounted && !unmount(&mnt, false) {
