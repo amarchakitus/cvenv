@@ -12,6 +12,7 @@ holds `registry.json` (your envs) and `runtimes.json`, where cvenv remembers whe
 |---|---|
 | `store` | Directory in which new envs are created |
 | `backend` | `auto` (default), `apptainer` or `squashfuse` |
+| `compression` | How new images are compressed: `auto` (default), `zstd`, `lz4` or `gzip` (see [Image compression](#image-compression)) |
 | `rebuild-mode` | Where `cvenv rebuild` builds by default: `local` or `slurm` |
 | `slurm-args` | sbatch arguments for Slurm builds, e.g. `-A myacct -p mypart` (shell words: `--comment="my build"` works) |
 | `build-tmpdir` | Node-local scratch directory for builds (default `/tmp`) |
@@ -30,6 +31,25 @@ holds `registry.json` (your envs) and `runtimes.json`, where cvenv remembers whe
 
 Every key can also be set for a single command with an environment variable:
 `CVENV_` followed by the key in upper case with `-` replaced by `_` (for example `CVENV_STORE`).
+
+## Image compression
+
+Each time an image is mounted, commands decompress whatever they read from it for the first time:
+about a gigabyte of libraries for `import torch`. zstd decompresses several times faster than gzip
+(mksquashfs's default) at about the same size, so with `compression = auto` new images use zstd
+wherever whatever opens them can read it, and gzip elsewhere. cvenv finds out by packing a tiny
+zstd image and mounting it the way the env's images will be mounted: with your squashfuse, or
+for Apptainer with the squashfuse it ships (or through the kernel, when Apptainer is installed
+setuid). `cvenv config` shows what `auto` picks on the current node.
+
+- SingularityCE always compresses with gzip and can't read zstd: its images stay gzip.
+- An Apptainer `--mksquashfs-args` in `build-apptainer-args` takes precedence.
+- `auto` checks the node that builds the image; a Slurm build also checks the node that
+  submits it, and builds gzip if that one can't read zstd. On a cluster whose nodes differ more
+  (an older kernel or squashfuse on some), or for images other sites with older tools must
+  open, set `compression = gzip`. A squashfuse that can't read an image says so when mounting.
+- `cvenv info` shows an image's compression. Images built before keep theirs until their next
+  rebuild; changing `compression` doesn't make envs stale.
 
 ## Package cache
 

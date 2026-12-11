@@ -43,6 +43,7 @@ fn default_of(key: &str) -> (String, bool) {
             (None, Some(_)) => "auto (new envs: squashfuse on this node)".into(),
             (None, None) => "auto (neither apptainer nor squashfuse found)".into(),
         }),
+        "compression" => fixed(crate::compression::auto_summary()),
         "mount-mode" => fixed(if crate::squash::systemd_user_runtime().is_some() {
             "auto (systemd on this node)".into()
         } else {
@@ -95,8 +96,9 @@ fn broken(key: &str, v: &str) -> Option<&'static str> {
 /// empty path becomes the current directory).
 fn validate(key: &str, v: &str) -> Result<()> {
     let t = v.trim().to_lowercase();
-    const CHOICE_KEYS: [&str; 6] = [
+    const CHOICE_KEYS: [&str; 7] = [
         "backend",
+        "compression",
         "rebuild-mode",
         "mount-mode",
         "mount-timeout",
@@ -112,6 +114,7 @@ fn validate(key: &str, v: &str) -> Result<()> {
     }
     let ok = match key {
         "backend" => t == "auto" || crate::env::Backend::parse(&t).is_some(),
+        "compression" => t == "auto" || crate::compression::Compression::parse(&t).is_some(),
         "rebuild-mode" => matches!(t.as_str(), "local" | "slurm"),
         "mount-mode" => matches!(t.as_str(), "auto" | "systemd" | "direct"),
         "mount-timeout" => t.parse::<u64>().is_ok(),
@@ -124,6 +127,7 @@ fn validate(key: &str, v: &str) -> Result<()> {
     if !ok {
         let expected = match key {
             "backend" => "auto, apptainer or squashfuse",
+            "compression" => "auto, zstd, lz4 or gzip",
             "rebuild-mode" => "local or slurm",
             "mount-mode" => "auto, systemd or direct",
             _ => "a whole number (0 or more)",
@@ -181,7 +185,7 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
                                 config::Source::InstallConf => "install.conf".into(),
                             };
                             // what `auto` means here, set or not
-                            let auto = matches!(*k, "backend" | "mount-mode")
+                            let auto = matches!(*k, "backend" | "mount-mode" | "compression")
                                 && v.trim().eq_ignore_ascii_case("auto");
                             let v = if auto { default_of(k).0 } else { v };
                             match broken(k, &v) {

@@ -197,6 +197,9 @@ struct Info {
     image: PathBuf,
     /// bytes
     image_size: Option<u64>,
+    /// how the image was compressed (gzip, zstd, lz4); None: not recorded (gzip, before
+    /// cvenv 0.9.5) or not cvenv's (a wrapped image)
+    compression: Option<String>,
     built_at: Option<String>,
     build_seconds: Option<f64>,
     /// apptainer only
@@ -324,6 +327,9 @@ fn collect_info(e: &Env) -> Info {
         backend: built.then(|| e.backend().label()),
         image: e.image(),
         image_size: image_size(e),
+        compression: built
+            .then(|| meta.as_ref().and_then(|m| m.compression.clone()))
+            .flatten(),
         built_at: built
             .then(|| meta.as_ref().map(|m| m.built_at.clone()))
             .flatten(),
@@ -449,8 +455,12 @@ pub(crate) fn cmd_info(name: Option<&str>, json: bool) -> Result<()> {
     }
     if i.built {
         println!(
-            "image size  : {}",
-            i.image_size.map(human_size).unwrap_or_else(|| "?".into())
+            "image size  : {}{}",
+            i.image_size.map(human_size).unwrap_or_else(|| "?".into()),
+            i.compression
+                .as_deref()
+                .map(|c| format!(" ({})", c))
+                .unwrap_or_default()
         );
         if let (Some(at), Some(secs)) = (&i.built_at, i.build_seconds) {
             println!("built at    : {} ({}s)", at, secs);
@@ -580,6 +590,7 @@ mod tests {
             backend: None,
             image: "/e/a/.cvenv/image.sif".into(),
             image_size: None,
+            compression: None,
             built_at: None,
             build_seconds: None,
             base_image: None,
@@ -620,6 +631,7 @@ mod tests {
                 "commands",
                 "companion_of",
                 "companions",
+                "compression",
                 "conda",
                 "gpu_flags",
                 "host_valid_paths",

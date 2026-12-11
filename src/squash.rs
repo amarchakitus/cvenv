@@ -185,7 +185,7 @@ fn squashfuse_ld_path(bin: &Path) -> Option<String> {
     Some(v.join(":"))
 }
 
-fn squashfuse_env(c: &mut Command, bin: &Path) {
+pub(crate) fn squashfuse_env(c: &mut Command, bin: &Path) {
     if let Some(ld) = squashfuse_ld_path(bin) {
         c.env("LD_LIBRARY_PATH", ld);
     }
@@ -453,6 +453,16 @@ fn is_nonempty_refusal(e: &anyhow::Error) -> bool {
 
 /// A clearer error when FUSE refused to mount over a non-empty directory.
 fn explain_mount_error(e: anyhow::Error, sq: &Path, mnt: &Path) -> anyhow::Error {
+    // squashfuse: "Squashfs image uses zstd compression, this version supports only zlib, ..."
+    if format!("{:#}", e).contains("compression, this version supports only") {
+        return e.context(crate::util::Hinted {
+            msg: format!(
+                "{} can't read this image's compression (it was built on a node that can)",
+                sq.display()
+            ),
+            hint: "`cvenv config set compression gzip`, then rebuild the env".into(),
+        });
+    }
     if !is_nonempty_refusal(&e) {
         return e;
     }
@@ -1450,10 +1460,12 @@ pub fn build(
             "squashing {} (single file for the whole env)",
             prefix.display()
         ));
+        let compression = crate::compression::for_squashfuse(&mksquashfs);
         let mut mk = Command::new(&mksquashfs);
         mk.arg(&stage)
             .arg(&partial)
-            .args(["-noappend", "-no-progress", "-no-xattrs"]);
+            .args(["-noappend", "-no-progress", "-no-xattrs"])
+            .args(compression.mksquashfs_args());
         if mksquashfs_has_quiet(&mksquashfs) {
             mk.arg("-quiet"); // squashfs-tools >= 4.4; older ones (e.g. EL8's 4.3) reject it
         }
@@ -1499,6 +1511,7 @@ pub fn build(
                 mount_dir: Some(mnt.clone()),
                 activation,
                 path_prepend,
+                compression: Some(compression.name().into()),
                 ..Default::default()
             },
         ))
@@ -2036,6 +2049,12 @@ mod tests {
         let e = anyhow!("fusermount: mountpoint is not empty\nfusermount: if you are sure this is safe, use the 'nonempty' mount option");
         let msg = format!("{:#}", explain_mount_error(e, sq, Path::new("/t/env")));
         assert!(msg.contains("can't mount over /t/env"), "{}", msg);
+        let e = explain_mount_error(
+            anyhow!("Squashfs image uses zstd compression, this version supports only zlib."),
+            sq,
+            Path::new("/t/env"),
+        );
+        assert!(format!("{:#}", e).contains("can't read this image's compression"));
         let e = explain_mount_error(anyhow!("mountpoint is not empty"), sq, Path::new("/t/env"));
         let hint = e
             .downcast_ref::<crate::util::Hinted>()
