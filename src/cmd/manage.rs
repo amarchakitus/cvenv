@@ -213,6 +213,104 @@ pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `cvenv unmount`: release the env's images (and its companions') on this node, private or
+/// shared, if nothing uses them (`lazy`: detach them anyway).
+pub(crate) fn cmd_unmount(sel: Option<&str>, lazy: bool) -> Result<()> {
+    use squash::MountState;
+    let e = resolve_env(sel, true, true)?;
+    if crate::privns::in_user_namespace() {
+        crate::bail_hint!(
+            "run it outside cvenv commands (e.g. from a new login shell)",
+            "can't unmount from inside a cvenv command"
+        );
+    }
+    // the hint names the env given: unmounting it covers its companions (whose own names
+    // can't be selected)
+    let lazy_hint = format!(
+        "`cvenv unmount --env {} --lazy` detaches it anyway: programs using it keep the files \
+         they have open, but can't open others there",
+        e.selector()
+    );
+    let mut envs = crate::companion::existing(&e);
+    envs.insert(0, e);
+    // every mount of these envs here: their current builds', and replaced builds' still in use
+    // (all under `<mount-root>/<env-id>/`), private (in any of the user's holders) or shared
+    let private = crate::privns::holder_mounts();
+    let mut mounts: Vec<PathBuf> = vec![];
+    for env in &envs {
+        if !env.built() || env.backend() != Backend::Squashfuse {
+            continue;
+        }
+        let Some(mnt) = squash::mount_point(env)? else {
+            continue;
+        };
+        let mnt = squash::canon(&mnt);
+        // (a wrap-install env has one mount point: its original tree)
+        let builds_dir = mnt.parent().filter(|_| env.kind != Kind::WrapInstall);
+        let others = private
+            .iter()
+            .cloned()
+            .chain(squash::fuse_mounts_here())
+            .filter(|m| builds_dir.is_some() && m.parent() == builds_dir);
+        for m in std::iter::once(mnt.clone()).chain(others) {
+            if !mounts.contains(&m) {
+                mounts.push(m);
+            }
+        }
+    }
+    let mut any = false;
+    for mnt in &mounts {
+        match crate::privns::unmount_private(mnt, lazy)? {
+            crate::privns::Unmounted::Done => {
+                any = true;
+                info(&format!("unmounted {} (private)", mnt.display()));
+            }
+            crate::privns::Unmounted::Busy => {
+                any = true;
+                util::warn_hint(
+                    &format!("{} is in use in your private namespace", mnt.display()),
+                    &lazy_hint,
+                );
+            }
+            crate::privns::Unmounted::NotMounted => {}
+        }
+        match squash::state(mnt) {
+            MountState::NotMounted => {}
+            MountState::Mounted => {
+                any = true;
+                if squash::unmount(mnt, lazy) {
+                    info(&format!("unmounted {}", mnt.display()));
+                } else {
+                    util::warn_hint(&format!("{} is in use", mnt.display()), &lazy_hint);
+                }
+            }
+            MountState::Stale => {
+                any = true;
+                if squash::unmount(mnt, true) {
+                    info(&format!("removed the stale mount {}", mnt.display()));
+                } else {
+                    warn(&format!(
+                        "could not remove the stale mount {}",
+                        mnt.display()
+                    ));
+                }
+            }
+            MountState::Foreign => {
+                any = true;
+                warn(&format!(
+                    "{} is mounted by {}: only they (or root) can unmount it",
+                    mnt.display(),
+                    squash::mounted_by(mnt)
+                ));
+            }
+        }
+    }
+    if !any {
+        info("nothing of it is mounted on this node");
+    }
+    Ok(())
+}
+
 pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> {
     let e = resolve_env(Some(name), false, false)?;
     // NAME may be a path: the registry knows the env by its name

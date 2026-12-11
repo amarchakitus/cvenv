@@ -66,7 +66,9 @@ namespace:
 - A path into the mount point works only for processes started by a cvenv command (and their
   children): use the shim (`<env>/.cvenv/bin/python`) in a Jupyter kernel spec or a job script.
 
-Set `mount-mode = systemd` or `direct` to use shared mounts only.
+Set `mount-mode = systemd` or `direct` to use shared mounts only. `cvenv unmount --env NAME`
+releases an env's image on this node, private or shared, if nothing uses it (`--lazy`: even if
+something does; programs using it keep the files they have open, but can't open others there).
 
 **Shared mounts** are visible to every process on the node, but belong to the user who made
 them. A mount that has been unused for `mount-timeout` seconds unmounts itself; it never does so

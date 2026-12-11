@@ -9,6 +9,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `cvenv unmount [--env NAME] [--lazy]` (alias `umount`) releases an env's squashfuse images on
+  this node, private or shared, if nothing uses them.
 - `cvenv share NAME --check` reports whether those an env is shared with could use it,
   `cvenv share NAME --rebuild` moves an env whose mount point they can't reach under the current
   `mount-root` first, and `--force` shares despite the problems found.
@@ -18,6 +20,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - "is mounted by another user on this node" names the user.
+- `cvenv share` releases an idle shared mount of yours before changing its mount point (it used
+  to warn and leave it closed to others).
 - `cvenv share` checks that those it shares with can reach everything an env needs before
   changing anything, and stops with each problem's fix instead of warning afterwards; where they
   can't run your cvenv and `shared-install` is unset, it sets it to `<store>/.cvenv-install`.

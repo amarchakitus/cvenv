@@ -313,6 +313,19 @@ fn owner_in(table: &str, mnt: &Path) -> Option<u32> {
         .next_back()
 }
 
+/// The FUSE mount points in this process's mount table (as the kernel lists them).
+pub fn fuse_mounts_here() -> Vec<PathBuf> {
+    fs::read_to_string("/proc/self/mounts")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(' ').collect();
+            (f.len() > 2 && f[2].starts_with("fuse"))
+                .then(|| PathBuf::from(unescape_mount_field(f[1])))
+        })
+        .collect()
+}
+
 /// "another user", or who that is: their name (or uid) for messages.
 pub fn mounted_by(mnt: &Path) -> String {
     match mount_owner(mnt) {

@@ -199,14 +199,15 @@ directory others can't enter, neither is reachable. `cvenv share` warns about th
 Others with their own cvenv can also use `cvenv run --env PATH CMD`, which runs their binary
 (but mounts at the same mount point).
 
-## "is mounted by another user on this node"
+## "is mounted by USER on this node"
 
 **Cause:** private mounts don't work on this node (see [backends](backends.md#mounting)), and
-shared FUSE mounts belong to the user who made them; another user has this shared squashfuse
-env mounted on this node. A mount left by their killed squashfuse stays theirs until they run a
-cvenv command of the env on that node, or root clears it.
+shared FUSE mounts belong to the user who made them: USER has this shared squashfuse env mounted
+on this node. A mount left by their killed squashfuse stays theirs until they run a cvenv
+command of the env on that node, or root clears it.
 
-**Fix:** use another node, or wait until the mount is idle and goes away. See
+**Fix:** use another node, wait until the mount is idle and goes away, or ask USER to run
+`cvenv unmount --env PATH` there once nothing of theirs uses it. See
 [backends](backends.md#limitations).
 
 ## "FUSE on this node can't mount over ... (a wrap-install stub)"
