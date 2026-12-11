@@ -725,15 +725,25 @@ fn allows(mode: u32, gid: u32, aud: &Audience, need: u32) -> bool {
 /// kernel does), else by its mode (`allows`).
 fn path_allows(p: &Path, m: &fs::Metadata, aud: &Audience, need: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
-    // everyone: a file's group that is its owner's alone (a user-private group) keeps nobody
-    // out by its group bits
-    let private_group = || aud.world && user_private_group(m.gid(), m.uid());
     match effective_acl(p, m) {
-        Some(acl) => acl.allows(m.gid(), aud, need) || (private_group() && acl.allows_others(need)),
+        Some(acl) => acl_lets_in(&acl, m.gid(), m, aud, need),
         None => {
-            allows(m.mode(), m.gid(), aud, need) || (private_group() && m.mode() & need == need)
+            allows(m.mode(), m.gid(), aud, need)
+                || (private_group(m, aud) && m.mode() & need == need)
         }
     }
+}
+
+/// Whether `acl` lets `aud` do `need` to a file of group `gid` (metadata `m`).
+fn acl_lets_in(acl: &Acl, gid: u32, m: &fs::Metadata, aud: &Audience, need: u32) -> bool {
+    acl.allows(gid, aud, need) || (private_group(m, aud) && acl.allows_others(need))
+}
+
+/// For everyone: whether the file's group is its owner's alone (a user-private group), which
+/// keeps nobody out by its group bits.
+fn private_group(m: &fs::Metadata, aud: &Audience) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    aud.world && user_private_group(m.gid(), m.uid())
 }
 
 /// The POSIX ACL of `p` (metadata `m`), without the named-user entries the kernel never
@@ -1407,8 +1417,35 @@ pub fn mount_root_reachable(root: &Path, aud: &Audience) -> bool {
 /// `g+x` only opens it to its own group).
 fn opened_by_sharing(d: &Path, aud: &Audience) -> bool {
     use std::os::unix::fs::MetadataExt;
-    crate::util::owned_by_me(d) == Some(true)
-        && (aud.world || aud.regroups || fs::metadata(d).is_ok_and(|m| m.gid() == aud.gid))
+    let Ok(m) = fs::metadata(d) else {
+        return false;
+    };
+    if crate::util::owned_by_me(d) != Some(true)
+        || !(aud.world || aud.regroups || m.gid() == aud.gid)
+    {
+        return false;
+    }
+    // with an ACL, its chmod only sets the mask (and "other"): entries that keep them out
+    // stay (an owning group's without x, ...)
+    match effective_acl(d, &m) {
+        Some(acl) => acl_lets_in(
+            &acl_after_sharing(acl, aud),
+            if aud.regroups { aud.gid } else { m.gid() },
+            &m,
+            aud,
+            0o1,
+        ),
+        None => true,
+    }
+}
+
+/// `acl` as sharing's `chmod g+x` (and, for everyone, `o+x`) leaves it.
+fn acl_after_sharing(mut acl: Acl, aud: &Audience) -> Acl {
+    acl.mask = acl.mask.map(|m| m | 0o1);
+    if aud.world {
+        acl.other |= 0o1;
+    }
+    acl
 }
 
 /// Whether `aud` can reach the directory `d` (enter every directory on the way, and it).
@@ -1442,6 +1479,23 @@ mod tests {
         // `--group` gives it theirs; `--world` lets everyone in
         assert!(opened_by_sharing(t.path(), &aud(other, false, true)));
         assert!(opened_by_sharing(t.path(), &aud(other, true, false)));
+        // with an ACL, `chmod g+x` only sets the mask: the owning group's entry without x
+        // keeps them out still
+        let acl = Acl {
+            users: vec![],
+            group_obj: 4,
+            groups: vec![],
+            mask: Some(4),
+            other: 0,
+        };
+        let after = acl_after_sharing(acl, &aud(own, false, false));
+        assert_eq!(after.mask, Some(5));
+        assert!(!after.allows(own, &aud(own, false, false), 0o1));
+        let fine = Acl {
+            group_obj: 5,
+            ..after
+        };
+        assert!(fine.allows(own, &aud(own, false, false), 0o1));
         // not yours: sharing can't change it (as root, `/` is yours)
         if unsafe { libc::geteuid() } != 0 {
             assert!(!opened_by_sharing(Path::new("/"), &aud(0, true, true)));
