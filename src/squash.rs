@@ -788,8 +788,8 @@ pub fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<()> {
     if state(mnt) == MountState::Mounted {
         return Ok(());
     }
-    // in a user namespace (a cvenv command's), fusermount can't mount: its holder does
-    if crate::privns::in_user_namespace() {
+    // in a cvenv command's user namespace fusermount can't mount: its holder does
+    if crate::privns::in_holder_namespace() {
         if !image.is_file() {
             bail!("image {} is missing", image.display());
         }
@@ -921,9 +921,10 @@ fn ensure_mounted_for_command(env: &Env, mnt: &Path) -> Result<()> {
         return Ok(());
     }
     let mode = mount_mode()?;
-    // inside a user namespace shared mounts don't work: wrap-install envs mount privately too
-    let inside = crate::privns::in_user_namespace();
-    if inside || (managed && matches!(mode, MountMode::Auto | MountMode::Private)) {
+    // in a user namespace (a cvenv command's, or a container's) fusermount can't mount:
+    // wrap-install envs mount privately too, whatever `mount-mode` says
+    let userns = crate::privns::in_user_namespace();
+    if userns || (managed && matches!(mode, MountMode::Auto | MountMode::Private)) {
         let image = env.image();
         if !image.is_file() {
             bail!("image {} is missing", image.display());

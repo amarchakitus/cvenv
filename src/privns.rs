@@ -97,7 +97,14 @@ fn holder_dir(systemd: bool) -> Result<PathBuf> {
     let step = std::env::var("SLURM_STEP_ID")
         .ok()
         .filter(|s| !s.is_empty());
-    let key = holder_key(systemd, job.as_deref(), step.as_deref());
+    let mut key = holder_key(systemd, job.as_deref(), step.as_deref());
+    // in another user namespace (a container's) the node's holders can't be joined (nor seen
+    // in /proc): one of its own, started from in it
+    if foreign_user_namespace() {
+        if let Some(ns) = ns_inode("self", "user") {
+            key = format!("{}{}{}", key, USERNS_KEY, ns);
+        }
+    }
     Ok(crate::build::build_tmp_root()?.join(format!("ns-{}-{}", hostname(), key)))
 }
 
@@ -139,11 +146,40 @@ fn is_user_manager(cmdline: &[u8]) -> bool {
     (prog == b"systemd" || prog.ends_with(b"/systemd")) && args.any(|a| a == b"--user")
 }
 
-/// Whether this process runs in a user namespace other than the node's (so it can't mount
-/// with fusermount: setuid programs don't work there). Such a process is usually in a cvenv
-/// holder's namespace, as a cvenv command or one of its children.
+/// Whether this process runs in a user namespace other than the node's: a cvenv holder's
+/// (`in_holder_namespace`), or e.g. a container's or a sandbox's. Its uids and groups may be
+/// mapped only in part there.
 pub fn in_user_namespace() -> bool {
     fs::read_to_string("/proc/self/uid_map").is_ok_and(|m| !is_init_uid_map(&m))
+}
+
+/// The part of a holder's key that names the user namespace it serves (`holder_dir`).
+const USERNS_KEY: &str = "-userns";
+
+/// In a user namespace other than the node's and a holder's (e.g. a container's).
+fn foreign_user_namespace() -> bool {
+    in_user_namespace() && !in_holder_namespace()
+}
+
+/// Whether this process is in the mount namespace of one of this user's holders on this node
+/// (a cvenv command, or a process it started): its mounts go through that holder (fusermount
+/// doesn't work in a user namespace). Not for other user namespaces (a container's).
+pub fn in_holder_namespace() -> bool {
+    // (by mount namespace: joining a holder changes the answer; a busy holder may answer
+    // slowly, hence the full wait)
+    static SEEN: std::sync::Mutex<Option<(u64, bool)>> = std::sync::Mutex::new(None);
+    let Some(ns) = ns_inode("self", "mnt") else {
+        return false;
+    };
+    let mut seen = SEEN.lock().unwrap();
+    match *seen {
+        Some((n, inside)) if n == ns => inside,
+        _ => {
+            let inside = in_user_namespace() && holder_of_this_namespace(HOLDER_WAIT).is_some();
+            *seen = Some((ns, inside));
+            inside
+        }
+    }
 }
 
 fn is_init_uid_map(m: &str) -> bool {
@@ -157,6 +193,10 @@ pub fn known_unsupported() -> bool {
 }
 
 fn mark_unsupported(why: &str) {
+    // (a refusal in a container's user namespace says nothing about the node)
+    if in_user_namespace() {
+        return;
+    }
     if debug() {
         info(&format!(
             "private mounts don't work on this node ({}); using shared mounts",
@@ -182,7 +222,7 @@ fn refused(why: &str) -> bool {
 /// private mounts are unavailable here, use a shared mount. A process already in a user
 /// namespace can't use shared mounts: its errors are returned whatever `forced` says.
 pub fn mount(sq: &Path, image: &Path, mnt: &Path, forced: bool) -> Result<bool> {
-    let inside = in_user_namespace();
+    let inside = in_holder_namespace();
     let unavailable = |why: String| -> Result<bool> {
         if inside {
             crate::bail_hint!(
@@ -265,7 +305,7 @@ pub fn probe_from_outside(sq: &Path, image: &Path, mnt: &Path, name: &str, want:
     // (as for commands: with `mount-mode = private` a refusal is not remembered, nor heeded)
     let forced = crate::squash::private_mounts_forced();
     if (!forced && known_unsupported())
-        || in_user_namespace()
+        || in_holder_namespace()
         || crate::squash::fuse_major(sq) == Some(2)
         || !Path::new("/dev/fuse").exists()
     {
@@ -361,7 +401,8 @@ fn find_or_start_holder(inside: bool) -> Result<Holder> {
     if inside {
         return own_namespace_holder();
     }
-    let systemd = usable_systemd();
+    // (the user's systemd would start it outside a container's user namespace)
+    let systemd = usable_systemd().filter(|_| !foreign_user_namespace());
     // a job step whose systemd-run failed before uses its own holder: don't try (and wait for)
     // systemd again for every command of the step
     if systemd.is_some() && slurm_job().is_some() {
@@ -445,15 +486,20 @@ fn join_or_start(systemd: Option<PathBuf>) -> Result<Holder> {
 /// The holder of the namespace this process is in: among this node's holders (whatever key
 /// the command that joined it used), the one that reports this mount namespace.
 fn own_namespace_holder() -> Result<Holder> {
-    let me = ns_inode("self", "mnt");
-    for dir in holder_dirs() {
-        if let Some((pid, ns)) = alive(&dir, HOLDER_WAIT) {
-            if Some(ns) == me {
-                return Ok(Holder { pid, ns, dir });
-            }
-        }
+    match holder_of_this_namespace(HOLDER_WAIT) {
+        Some(h) => Ok(h),
+        None => bail!("the private mount holder of this namespace is gone"),
     }
-    bail!("this process runs in a user namespace, but not in a cvenv one (or its holder is gone)")
+}
+
+/// The holder whose mount namespace this process is in (each answers within `wait`).
+fn holder_of_this_namespace(wait: Duration) -> Option<Holder> {
+    let me = ns_inode("self", "mnt")?;
+    holder_dirs().into_iter().find_map(|dir| {
+        alive(&dir, wait)
+            .filter(|&(_, ns)| ns == me)
+            .map(|(pid, ns)| Holder { pid, ns, dir })
+    })
 }
 
 /// The directories of every holder of this user on this node (whatever their key: the user's,
@@ -692,7 +738,7 @@ pub fn unmount_private(mnt: &Path, lazy: bool) -> Result<Unmounted> {
 /// The mount points (resolved) of this user's holder on this node, as seen from the node's
 /// mount namespace (for `cvenv info` and the cleanup of old mount points).
 pub fn holder_mounts() -> Vec<PathBuf> {
-    if in_user_namespace() {
+    if in_holder_namespace() {
         return vec![]; // its /proc entry is hidden from here; `state` sees the mounts anyway
     }
     let mut out = vec![];
@@ -763,6 +809,14 @@ pub fn holder_main(args: &[String]) -> Result<()> {
     if fs::read_to_string(dir.join(PID)).is_ok_and(|p| p.trim() == std::process::id().to_string()) {
         let _ = fs::remove_file(dir.join(PID));
         let _ = fs::remove_file(&sock);
+        // a container's user namespace (`holder_dir`) has one holder: its directory would
+        // only pile up
+        if dir
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().contains(USERNS_KEY))
+        {
+            crate::util::remove_tree(&dir);
+        }
     }
     res
 }

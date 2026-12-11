@@ -218,7 +218,7 @@ pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<()> {
 pub(crate) fn cmd_unmount(sel: Option<&str>, lazy: bool) -> Result<()> {
     use squash::MountState;
     let e = resolve_env(sel, true, true)?;
-    if crate::privns::in_user_namespace() {
+    if crate::privns::in_holder_namespace() {
         crate::bail_hint!(
             "run it outside cvenv commands (e.g. from a new login shell)",
             "can't unmount from inside a cvenv command"
@@ -467,8 +467,9 @@ pub(crate) fn cmd_share(
     }
     if !share::shareable_here() {
         crate::bail_hint!(
-            "run it from outside cvenv commands (e.g. a new login shell)",
-            "can't share from inside a cvenv command (its groups can't be told apart there)"
+            "run it from a new login shell, outside cvenv commands and containers",
+            "can't share in this user namespace (a cvenv command's, or a container's): it \
+             doesn't map all your groups"
         );
     }
     if private {
