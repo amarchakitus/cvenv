@@ -707,11 +707,12 @@ fn parse_getent_gid(line: &str) -> Option<u32> {
 }
 
 /// Whether `aud` may do `need` (r 4, w 2, x 1) to a file whose mode and group are `mode` and
-/// `gid`, as one of them who isn't its owner: everyone goes by the "other" bits; a group goes
-/// by the group bits only where the file is that group's (members may be in no other group).
+/// `gid`, as one of them who isn't its owner: everyone, by both the "other" bits and the group
+/// bits (the file's group are among them, and go by those); a group, by the group bits only
+/// where the file is that group's (members may be in no other group).
 fn allows(mode: u32, gid: u32, aud: &Audience, need: u32) -> bool {
     let bits = if aud.world {
-        mode & 0o7
+        ((mode >> 3) & 0o7) & (mode & 0o7)
     } else if gid == aud.gid {
         (mode >> 3) & 0o7
     } else {
@@ -724,10 +725,32 @@ fn allows(mode: u32, gid: u32, aud: &Audience, need: u32) -> bool {
 /// kernel does), else by its mode (`allows`).
 fn path_allows(p: &Path, m: &fs::Metadata, aud: &Audience, need: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
+    // everyone: a file's group that is its owner's alone (a user-private group) keeps nobody
+    // out by its group bits
+    let private_group = || aud.world && user_private_group(m.gid(), m.uid());
     match read_acl(p).ok().flatten().and_then(|b| parse_acl(&b)) {
-        Some(acl) => acl.allows(m.gid(), aud, need),
-        None => allows(m.mode(), m.gid(), aud, need),
+        Some(acl) => acl.allows(m.gid(), aud, need) || (private_group() && acl.allows_others(need)),
+        None => {
+            allows(m.mode(), m.gid(), aud, need) || (private_group() && m.mode() & need == need)
+        }
     }
+}
+
+/// Whether group `gid` is a user-private group of `uid`: named after them, with no members
+/// listed (getent).
+fn user_private_group(gid: u32, uid: u32) -> bool {
+    let Ok(out) = Command::new("getent")
+        .args(["group", &gid.to_string()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    let line = String::from_utf8_lossy(&out.stdout);
+    let f: Vec<&str> = line.lines().next().unwrap_or("").split(':').collect();
+    matches!(f.as_slice(), [name, _, _, members]
+        if members.trim().is_empty() && *name == crate::util::user_label(uid))
 }
 
 /// The parts of a POSIX ACL that decide what a group member who isn't the owner (or a named
@@ -748,11 +771,24 @@ impl Acl {
     /// match (the owning group's, if the file is theirs; a named entry for their group) grant
     /// it if one does (limited by the mask); if one matched but none grants, it is denied
     /// (the "other" entry is not consulted); if none matched, the "other" entry decides.
-    fn allows(&self, file_gid: u32, aud: &Audience, need: u32) -> bool {
-        if aud.world {
-            return self.other & need == need;
-        }
+    /// Whether everyone but the owning group's members may do `need`: the "other" entry, and
+    /// the named groups' (limited by the mask).
+    fn allows_others(&self, need: u32) -> bool {
         let mask = self.mask.unwrap_or(0o7);
+        let grants = |perm: u32| perm & need == need;
+        grants(self.other) && self.groups.iter().all(|&(_, perm)| grants(perm & mask))
+    }
+
+    fn allows(&self, file_gid: u32, aud: &Audience, need: u32) -> bool {
+        let mask = self.mask.unwrap_or(0o7);
+        // everyone: those in no group of the ACL (the "other" entry), and those in one of them
+        // (its entry, limited by the mask)
+        if aud.world {
+            let grants = |perm: u32| perm & need == need;
+            return grants(self.other)
+                && grants(self.group_obj & mask)
+                && self.groups.iter().all(|&(_, perm)| grants(perm & mask));
+        }
         let mut matched = false;
         let mut granted = false;
         let mut consider = |perm: u32| {
@@ -1216,6 +1252,8 @@ mod tests {
         };
         assert!(!allows(0o750, 100, &world, 0o1));
         assert!(allows(0o755, 100, &world, 0o5));
+        // the file's group go by the group bits: 0701 keeps them out
+        assert!(!allows(0o701, 100, &world, 0o1));
         assert_eq!(parse_getent_gid("lab:x:4242:alice,bob\n"), Some(4242));
         assert_eq!(parse_getent_gid(""), None);
         // version 2; user_obj rwx, group 4242 r-x, mask --x, other ---
@@ -1258,6 +1296,21 @@ mod tests {
         };
         assert!(!acl.allows(100, &g(100), 0o1));
         assert!(acl.allows(100, &g(4242), 0o5));
+        // everyone: "other" lets them in, but not the owning group's entry
+        let world = Audience {
+            gid: 100,
+            world: true,
+            regroups: false,
+            label: "everyone".into(),
+        };
+        assert!(!acl.allows(100, &world, 0o1));
+        let open = Acl {
+            group_obj: 1,
+            groups: vec![(4242, 5)],
+            mask: Some(5),
+            other: 1,
+        };
+        assert!(open.allows(100, &world, 0o1));
         // an entry that denies a group doesn't fall back to "other" (--x)
         let deny = Acl {
             group_obj: 5,
