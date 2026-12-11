@@ -392,9 +392,11 @@ jobs:
             echo "${prefix}_CACHEDIR=$RUNNER_TEMP/e2e-image-cache" >> "$GITHUB_ENV"
           fi
           # the compression cvenv's `auto` must pick (e2e.sh checks it): zstd, which every reader
-          # here opens, except under SingularityCE, which can't be told (see "Install SingularityCE")
+          # here opens, except under SingularityCE, which can't be told and stays gzip (made lz4
+          # by the mksquashfs wrapper of "Install SingularityCE", behind cvenv's back)
           if [ "$RUNTIME" = singularity ]; then
-            echo "CVENV_E2E_COMPRESSION=none" >> "$GITHUB_ENV"
+            echo "CVENV_E2E_COMPRESSION=gzip" >> "$GITHUB_ENV"
+            echo "CVENV_E2E_ACTUAL_COMPRESSION=lz4" >> "$GITHUB_ENV"
           else
             echo "CVENV_E2E_COMPRESSION=zstd" >> "$GITHUB_ENV"
           fi
