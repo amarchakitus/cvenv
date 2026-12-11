@@ -465,6 +465,12 @@ pub(crate) fn cmd_share(
             e.name
         );
     }
+    if !share::shareable_here() {
+        crate::bail_hint!(
+            "run it from outside cvenv commands (e.g. a new login shell)",
+            "can't share from inside a cvenv command (its groups can't be told apart there)"
+        );
+    }
     if private {
         share::make_private(&e)?;
         return crate::companion::share(&e, None);

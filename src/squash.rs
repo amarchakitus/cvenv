@@ -1779,7 +1779,9 @@ fn gc_mount_root_with(root: &Path, keep: Duration) {
 /// Open a newly built squashfuse mount point and image according to the env's sharing
 /// record, or preserve permissions from cvenv <= 0.6.1 (which recorded no sharing).
 fn apply_build_sharing(env: &Env, previous: Option<&Meta>, mnt: &Path, image: &Path) {
-    if let Some(spec) = env.share() {
+    if env.share().is_some() && !crate::share::shareable_here() {
+        // (said by the re-apply after the build)
+    } else if let Some(spec) = env.share() {
         // and the image: mksquashfs wrote it under the umask
         let mount_point_ok = crate::share::open_mount_point(mnt, &spec, false);
         let image_ok = crate::share::open_file(image, &spec);

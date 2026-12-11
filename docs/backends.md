@@ -64,7 +64,9 @@ namespace:
 - Programs that need root privileges (`sudo`, setuid programs) don't work, and files of other
   users show as owned by `nobody`. Your own files and group permissions work as usual, but a
   file can only be given your primary group there: `chgrp` (or `rsync -a`, `cp -p`) to another
-  group fails. Run those outside cvenv commands.
+  group fails, and every other group shows as `nogroup`. Run those outside cvenv commands, and
+  `cvenv share` too: it refuses to run inside one, and a rebuild run inside one doesn't
+  re-apply the env's sharing (it says so).
 - A path into the mount point works only for processes started by a cvenv command (and their
   children): use the shim (`<env>/.cvenv/bin/python`) in a Jupyter kernel spec or a job script.
 
