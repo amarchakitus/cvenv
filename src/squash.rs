@@ -313,14 +313,20 @@ fn owner_in(table: &str, mnt: &Path) -> Option<u32> {
         .next_back()
 }
 
-/// The FUSE mount points in this process's mount table (as the kernel lists them).
+/// The squashfuse mount points in this process's mount table (as the kernel lists them):
+/// of type `fuse.squashfuse*`, or named after the squashfuse cvenv uses (a `squashfuse`
+/// setting may point at one of another name).
 pub fn fuse_mounts_here() -> Vec<PathBuf> {
+    let ours = locate_squashfuse().and_then(|p| {
+        p.file_name()
+            .map(|n| format!("fuse.{}", n.to_string_lossy()))
+    });
     fs::read_to_string("/proc/self/mounts")
         .unwrap_or_default()
         .lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split(' ').collect();
-            (f.len() > 2 && f[2].starts_with("fuse"))
+            (f.len() > 2 && (f[2].starts_with("fuse.squashfuse") || ours.as_deref() == Some(f[2])))
                 .then(|| PathBuf::from(unescape_mount_field(f[1])))
         })
         .collect()
@@ -1700,6 +1706,14 @@ fn retention() -> Duration {
     Duration::from_secs(days.saturating_mul(86400))
 }
 
+/// Whether the mount point `m` is a replaced build of the env whose builds are in
+/// `<mount-root>/<id>`, under any mount root (an env moved by `share --rebuild` leaves its
+/// older builds under the old one): its parent is named `id`, and a retire marker is next to it.
+pub fn retired_build_of(m: &Path, id: &std::ffi::OsStr) -> bool {
+    m.parent().and_then(Path::file_name) == Some(id)
+        && retired_marker(m).is_some_and(|r| r.exists())
+}
+
 fn retired_marker(mnt: &Path) -> Option<PathBuf> {
     let name = mnt.file_name()?.to_string_lossy().to_string();
     Some(mnt.with_file_name(format!("{}{}", name, RETIRED_SUFFIX)))
@@ -1940,6 +1954,24 @@ pub fn remove_artifacts(env: &Env, current: Option<&Meta>) {
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
+
+    #[test]
+    fn retired_builds_are_known_under_any_mount_root() {
+        let t = TempDir::new("cvenv-retired");
+        let id = std::ffi::OsStr::new("0123abcd");
+        for root in ["old-root", "new-root"] {
+            fs::create_dir_all(t.join(root).join("0123abcd/b1")).unwrap();
+            fs::create_dir_all(t.join(root).join("0123abcd/b2")).unwrap();
+            fs::write(t.join(root).join("0123abcd/b1.retired"), "").unwrap();
+        }
+        fs::create_dir_all(t.join("other/b1")).unwrap();
+        fs::write(t.join("other/b1.retired"), "").unwrap();
+        assert!(retired_build_of(&t.join("old-root/0123abcd/b1"), id));
+        assert!(retired_build_of(&t.join("new-root/0123abcd/b1"), id));
+        // the current build (no marker), another env's
+        assert!(!retired_build_of(&t.join("new-root/0123abcd/b2"), id));
+        assert!(!retired_build_of(&t.join("other/b1"), id));
+    }
 
     #[test]
     fn sharing_was_recorded_from_0_6() {

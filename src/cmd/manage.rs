@@ -234,7 +234,8 @@ pub(crate) fn cmd_unmount(sel: Option<&str>, lazy: bool) -> Result<()> {
     let mut envs = crate::companion::existing(&e);
     envs.insert(0, e);
     // every mount of these envs here: their current builds', and replaced builds' still in use
-    // (all under `<mount-root>/<env-id>/`), private (in any of the user's holders) or shared
+    // (`<mount-root>/<env-id>/<build>` with a retire marker, under any mount root), private (in
+    // any of the user's holders) or shared
     let private = crate::privns::holder_mounts();
     let mut mounts: Vec<PathBuf> = vec![];
     for env in &envs {
@@ -244,14 +245,29 @@ pub(crate) fn cmd_unmount(sel: Option<&str>, lazy: bool) -> Result<()> {
         let Some(mnt) = squash::mount_point(env)? else {
             continue;
         };
-        let mnt = squash::canon(&mnt);
         // (a wrap-install env has one mount point: its original tree)
-        let builds_dir = mnt.parent().filter(|_| env.kind != Kind::WrapInstall);
+        let wrap_install = env.kind == Kind::WrapInstall;
+        // the env's id, as its `<mount-root>/<id>` directories are named (not the name a link
+        // there leads to)
+        let id: Option<std::ffi::OsString> = env
+            .env_id()
+            .map(Into::into)
+            .or_else(|| mnt.parent().and_then(Path::file_name).map(Into::into))
+            .filter(|_| !wrap_install);
+        let mnt = squash::canon(&mnt);
+        let builds_dir = mnt.parent().filter(|_| !wrap_install);
+        // its builds under the current mount root (a retire marker may be gone: deleted after
+        // the retention period, or never written), and retired ones under older mount roots
         let others = private
             .iter()
             .cloned()
             .chain(squash::fuse_mounts_here())
-            .filter(|m| builds_dir.is_some() && m.parent() == builds_dir);
+            .filter(|m| {
+                (builds_dir.is_some() && m.parent() == builds_dir)
+                    || id
+                        .as_deref()
+                        .is_some_and(|id| squash::retired_build_of(m, id))
+            });
         for m in std::iter::once(mnt.clone()).chain(others) {
             if !mounts.contains(&m) {
                 mounts.push(m);
