@@ -706,7 +706,8 @@ pub fn holder_mounts() -> Vec<PathBuf> {
     out
 }
 
-/// The mount points of `fuse.squashfuse*` mounts in a mountinfo table.
+/// The mount points of a holder's own mounts in its mountinfo table: `fuse.squashfuse*` ones
+/// of source `cvenv` (the node's shared mounts reach its namespace too).
 fn fuse_mounts(mountinfo: &str) -> Vec<PathBuf> {
     mountinfo
         .lines()
@@ -715,6 +716,8 @@ fn fuse_mounts(mountinfo: &str) -> Vec<PathBuf> {
             let sep = f.iter().position(|&x| x == "-")?;
             f.get(sep + 1)
                 .filter(|t| t.starts_with("fuse.squashfuse"))
+                .and(f.get(sep + 2))
+                .filter(|&&source| source == "cvenv")
                 .and(f.get(4))
                 .map(|m| PathBuf::from(crate::squash::unescape_mount_field(m)))
         })
@@ -1277,7 +1280,8 @@ mod tests {
     fn fuse_mounts_reads_mountinfo() {
         let t = "36 25 0:32 / /proc rw - proc proc rw\n\
                  112 111 0:51 / /m/a\\040b rw,nosuid - fuse.squashfuse cvenv rw,user_id=1\n\
-                 113 111 0:52 / /m/c rw - fuse.sshfs x rw\n";
+                 113 111 0:52 / /m/c rw - fuse.sshfs x rw\n\
+                 114 111 0:53 / /m/d rw,nosuid - fuse.squashfuse_ll squashfuse_ll rw,user_id=2\n";
         assert_eq!(fuse_mounts(t), vec![PathBuf::from("/m/a b")]);
     }
 
