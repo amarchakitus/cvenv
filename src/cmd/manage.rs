@@ -499,10 +499,16 @@ pub(crate) fn cmd_share(
             .map(|c| c.what)
             .collect::<Vec<_>>()
     };
-    const MOUNT: &str = "the image's mount point";
-    // a rebuild moves the mount point under the current mount root: only if that's all
+    // a rebuild moves the mount points (the env's, its companions') under the current mount
+    // root: only if they are all that blocks
+    let only_mounts = |c: &[share::Check]| {
+        let b = blocking(c);
+        !b.is_empty()
+            && b.iter()
+                .all(|w| [share::MOUNT_POINT, share::COMPANION_MOUNT_POINT].contains(w))
+    };
     let rebuild_now =
-        o.rebuild && !o.check_only && e.kind != Kind::WrapInstall && blocking(&checks) == [MOUNT];
+        o.rebuild && !o.check_only && e.kind != Kind::WrapInstall && only_mounts(&checks);
     if o.rebuild && e.kind == Kind::WrapInstall {
         warn("--rebuild can't move a wrap-install env's mount point (its original tree)");
     }
