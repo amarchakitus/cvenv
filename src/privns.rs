@@ -800,6 +800,7 @@ pub fn holder_main(args: &[String]) -> Result<()> {
         timeout,
         children: BTreeMap::new(),
         used: BTreeMap::new(),
+        aliases: BTreeMap::new(),
         detached: vec![],
     }));
     let mounter = start_mounter(state.clone());
@@ -991,7 +992,8 @@ fn handle(
                 let ns = ns_inode("self", "mnt").unwrap_or(0);
                 let in_use = match st.members(&me, ns) {
                     Some(members) => {
-                        paths_in_use(&members, std::slice::from_ref(&mnt)).contains(&mnt)
+                        paths_in_use(&members, std::slice::from_ref(&mnt), &st.aliases)
+                            .contains(&mnt)
                     }
                     None => true,
                 };
@@ -1028,6 +1030,9 @@ struct HolderState {
     children: BTreeMap<PathBuf, Child>,
     /// mount point -> when a request or a process last used it
     used: BTreeMap<PathBuf, Instant>,
+    /// mount point as a command asked for it (through a link in the mount root) -> its
+    /// resolved path: a shell's PATH names it that way
+    aliases: BTreeMap<PathBuf, PathBuf>,
     /// squashfuse processes of lazily detached mounts: they serve open files until the last
     /// one closes, then end
     detached: Vec<Child>,
@@ -1063,7 +1068,7 @@ impl HolderState {
             return;
         }
         let mounts: Vec<PathBuf> = self.children.keys().cloned().collect();
-        let in_use = paths_in_use(members, &mounts);
+        let in_use = paths_in_use(members, &mounts, &self.aliases);
         let now = Instant::now();
         for m in &mounts {
             if in_use.contains(m) {
@@ -1105,14 +1110,25 @@ impl HolderState {
         for m in ended {
             detach(&m);
             self.children.remove(&m);
+            self.forget(&m);
         }
     }
 
+    /// Mount `image` at `mnt` (as the command asked for it), with squashfuse `sq`. Mounts are
+    /// known by their resolved path: what /proc shows of the processes using them, and what
+    /// `cvenv unmount` asks for (a mount root may lead through a link); the path asked for is
+    /// kept as an alias of it (`aliases`) once mounted.
     fn mount(&mut self, sq: &Path, image: &Path, mnt: &Path) -> Result<()> {
+        let real = crate::squash::canon(mnt);
+        self.mount_at(sq, image, &real)?;
+        if mnt != real {
+            self.aliases.insert(mnt.to_path_buf(), real);
+        }
+        Ok(())
+    }
+
+    fn mount_at(&mut self, sq: &Path, image: &Path, mnt: &Path) -> Result<()> {
         self.reap();
-        // mounts are known by their resolved path: what /proc shows of the processes using
-        // them, and what `cvenv unmount` asks for (a mount root may lead through a link)
-        let mnt = &crate::squash::canon(mnt);
         // its idle time starts again: it isn't unmounted just as the command asking for it
         // starts to use it
         self.used.insert(mnt.to_path_buf(), Instant::now());
@@ -1226,6 +1242,12 @@ impl HolderState {
         }
     }
 
+    /// No more `used` or `aliases` of `mnt` (unmounted).
+    fn forget(&mut self, mnt: &Path) {
+        self.used.remove(mnt);
+        self.aliases.retain(|_, m| m != mnt);
+    }
+
     /// Unmount `mnt` unless something has a file open there (the kernel decides: EBUSY);
     /// its squashfuse then ends.
     fn unmount(&mut self, mnt: &Path) -> std::io::Result<()> {
@@ -1234,7 +1256,7 @@ impl HolderState {
         if unsafe { libc::umount2(t.as_ptr(), 0) } != 0 {
             return Err(std::io::Error::last_os_error());
         }
-        self.used.remove(mnt);
+        self.forget(mnt);
         if let Some(mut c) = self.children.remove(mnt) {
             let _ = c.kill();
             let _ = c.wait();
@@ -1245,7 +1267,7 @@ impl HolderState {
     /// Detach `mnt` (new lookups no longer reach it) but leave its squashfuse to serve the
     /// files still open there.
     fn detach_lazily(&mut self, mnt: &Path) {
-        self.used.remove(mnt);
+        self.forget(mnt);
         detach(mnt);
         if let Some(c) = self.children.remove(mnt) {
             self.detached.push(c);
@@ -1253,7 +1275,7 @@ impl HolderState {
     }
 
     fn drop_mount(&mut self, mnt: &Path) {
-        self.used.remove(mnt);
+        self.forget(mnt);
         if let Some(mut c) = self.children.remove(mnt) {
             let _ = c.kill();
             let _ = c.wait();
@@ -1277,10 +1299,21 @@ impl HolderState {
 /// directory, an open file or a mapped one (a library) is under one, or their environment
 /// points into one (a `cvenv shell` at its prompt has nothing open there, but its PATH leads
 /// there).
-fn paths_in_use(pids: &[String], mounts: &[PathBuf]) -> std::collections::BTreeSet<PathBuf> {
+fn paths_in_use(
+    pids: &[String],
+    mounts: &[PathBuf],
+    aliases: &BTreeMap<PathBuf, PathBuf>,
+) -> std::collections::BTreeSet<PathBuf> {
     let mut used = std::collections::BTreeSet::new();
+    // (/proc shows resolved paths; an environment may name a mount by an alias)
     let mut note = |p: &Path| {
-        if let Some(m) = mounts.iter().find(|m| p.starts_with(m)) {
+        let m = mounts.iter().find(|m| p.starts_with(m)).or_else(|| {
+            aliases
+                .iter()
+                .find(|(a, m)| p.starts_with(a) && mounts.contains(m))
+                .map(|(_, m)| m)
+        });
+        if let Some(m) = m {
             used.insert(m.clone());
         }
     };
@@ -1420,9 +1453,22 @@ mod tests {
         let me = std::process::id().to_string();
         let cwd = std::env::current_dir().unwrap();
         let mounts = vec![PathBuf::from("/no/such/mount"), cwd.clone()];
-        let used = paths_in_use(&[me], &mounts);
+        let used = paths_in_use(std::slice::from_ref(&me), &mounts, &BTreeMap::new());
         assert!(used.contains(&cwd));
         assert!(!used.contains(Path::new("/no/such/mount")));
+        // a mount whose only use is an environment entry (PATH, HOME, ...) naming it through
+        // a link of the mount root
+        // (only absolute values are taken for paths)
+        let Some(first) = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|h| h.is_absolute())
+        else {
+            return;
+        };
+        let real = PathBuf::from("/resolved/mount");
+        let aliases = BTreeMap::from([(first.clone(), real.clone())]);
+        let used = paths_in_use(&[me], std::slice::from_ref(&real), &aliases);
+        assert!(used.contains(&real));
     }
 
     #[test]
