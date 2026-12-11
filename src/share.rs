@@ -729,7 +729,11 @@ fn path_allows(p: &Path, m: &fs::Metadata, aud: &Audience, need: u32) -> bool {
     // out by its group bits
     let private_group = || aud.world && user_private_group(m.gid(), m.uid());
     match read_acl(p).ok().flatten().and_then(|b| parse_acl(&b)) {
-        Some(acl) => acl.allows(m.gid(), aud, need) || (private_group() && acl.allows_others(need)),
+        Some(mut acl) => {
+            // (never consulted: the owner goes by the owner's entry, root by nothing)
+            acl.users.retain(|&(uid, _)| uid != m.uid() && uid != 0);
+            acl.allows(m.gid(), aud, need) || (private_group() && acl.allows_others(need))
+        }
         None => {
             allows(m.mode(), m.gid(), aud, need) || (private_group() && m.mode() & need == need)
         }
@@ -753,10 +757,11 @@ fn user_private_group(gid: u32, uid: u32) -> bool {
         if members.trim().is_empty() && *name == crate::util::user_label(uid))
 }
 
-/// The parts of a POSIX ACL that decide what a group member who isn't the owner (or a named
-/// user) may do.
+/// The parts of a POSIX ACL that decide what someone who isn't the owner may do.
 #[derive(Debug, PartialEq, Eq)]
 struct Acl {
+    /// named users: (uid, permissions); they go by their own entry first
+    users: Vec<(u32, u32)>,
     /// the owning group's entry
     group_obj: u32,
     /// named groups: (gid, permissions)
@@ -767,27 +772,28 @@ struct Acl {
 }
 
 impl Acl {
+    /// Whether everyone but the owning group's members may do `need`: the "other" entry, and
+    /// the named users' and groups' (limited by the mask).
+    fn allows_others(&self, need: u32) -> bool {
+        let mask = self.mask.unwrap_or(0o7);
+        let grants = |perm: u32| perm & need == need;
+        grants(self.other)
+            && self
+                .users
+                .iter()
+                .chain(&self.groups)
+                .all(|&(_, perm)| grants(perm & mask))
+    }
+
     /// As the kernel decides for one of `aud` (in no group but theirs): the group entries that
     /// match (the owning group's, if the file is theirs; a named entry for their group) grant
     /// it if one does (limited by the mask); if one matched but none grants, it is denied
     /// (the "other" entry is not consulted); if none matched, the "other" entry decides.
-    /// Whether everyone but the owning group's members may do `need`: the "other" entry, and
-    /// the named groups' (limited by the mask).
-    fn allows_others(&self, need: u32) -> bool {
-        let mask = self.mask.unwrap_or(0o7);
-        let grants = |perm: u32| perm & need == need;
-        grants(self.other) && self.groups.iter().all(|&(_, perm)| grants(perm & mask))
-    }
-
+    /// Everyone: all of those, and the named users' entries.
     fn allows(&self, file_gid: u32, aud: &Audience, need: u32) -> bool {
         let mask = self.mask.unwrap_or(0o7);
-        // everyone: those in no group of the ACL (the "other" entry), and those in one of them
-        // (its entry, limited by the mask)
         if aud.world {
-            let grants = |perm: u32| perm & need == need;
-            return grants(self.other)
-                && grants(self.group_obj & mask)
-                && self.groups.iter().all(|&(_, perm)| grants(perm & mask));
+            return self.allows_others(need) && self.group_obj & mask & need == need;
         }
         let mut matched = false;
         let mut granted = false;
@@ -814,6 +820,7 @@ impl Acl {
 /// The kernel's ACL format: a version (2), then entries of tag (u16), permissions (u16) and
 /// id (u32), little-endian.
 fn parse_acl(b: &[u8]) -> Option<Acl> {
+    const USER: u16 = 0x02;
     const GROUP_OBJ: u16 = 0x04;
     const GROUP: u16 = 0x08;
     const MASK: u16 = 0x10;
@@ -822,6 +829,7 @@ fn parse_acl(b: &[u8]) -> Option<Acl> {
         return None;
     }
     let mut acl = Acl {
+        users: vec![],
         group_obj: 0,
         groups: vec![],
         mask: None,
@@ -832,6 +840,7 @@ fn parse_acl(b: &[u8]) -> Option<Acl> {
         let perm = u16::from_le_bytes([e[2], e[3]]) as u32;
         let id = u32::from_le_bytes([e[4], e[5], e[6], e[7]]);
         match tag {
+            USER => acl.users.push((id, perm)),
             GROUP_OBJ => acl.group_obj = perm,
             GROUP => acl.groups.push((id, perm)),
             MASK => acl.mask = Some(perm),
@@ -934,7 +943,19 @@ fn enter_fix(dirs: &[PathBuf], aud: &Audience) -> String {
             .join(" ")
     };
     let cmd = if aud.world {
-        format!("chmod o+x {}", list(&dirs.iter().collect::<Vec<_>>()))
+        // everyone: the "other" and group bits; where an ACL decides, its entries
+        let mut cmds = vec![];
+        let mut plain = vec![];
+        for d in dirs {
+            match world_acl_fix(d) {
+                Some(fix) => cmds.push(format!("setfacl -m {} {}", fix, crate::util::qp(d))),
+                None => plain.push(d),
+            }
+        }
+        if !plain.is_empty() {
+            cmds.insert(0, format!("chmod go+x {}", list(&plain)));
+        }
+        cmds.join(" && ")
     } else {
         let (theirs, other): (Vec<&PathBuf>, Vec<&PathBuf>) = dirs
             .iter()
@@ -963,6 +984,48 @@ fn enter_fix(dirs: &[PathBuf], aud: &Audience) -> String {
     } else {
         format!("`{}`", cmd)
     }
+}
+
+/// The `setfacl -m` entries that let everyone enter the directory `d`, if it has an ACL: x for
+/// every entry (named users but its owner and root, the groups, the mask, "other") that lacks
+/// it, keeping what they grant.
+fn world_acl_fix(d: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let acl = read_acl(d).ok().flatten().and_then(|b| parse_acl(&b))?;
+    let owner = fs::metadata(d).ok()?.uid();
+    let entries = world_acl_entries(&acl, owner);
+    (!entries.is_empty()).then(|| entries.join(","))
+}
+
+fn world_acl_entries(acl: &Acl, owner: u32) -> Vec<String> {
+    let rwx = |p: u32| {
+        format!(
+            "{}{}x",
+            if p & 4 != 0 { "r" } else { "-" },
+            if p & 2 != 0 { "w" } else { "-" }
+        )
+    };
+    let mut entries = vec![];
+    for &(uid, p) in &acl.users {
+        if uid != owner && uid != 0 && p & 1 == 0 {
+            entries.push(format!("u:{}:{}", uid, rwx(p)));
+        }
+    }
+    if acl.group_obj & 1 == 0 {
+        entries.push(format!("g::{}", rwx(acl.group_obj)));
+    }
+    for &(gid, p) in &acl.groups {
+        if p & 1 == 0 {
+            entries.push(format!("g:{}:{}", gid, rwx(p)));
+        }
+    }
+    if let Some(m) = acl.mask.filter(|m| m & 1 == 0) {
+        entries.push(format!("m::{}", rwx(m)));
+    }
+    if acl.other & 1 == 0 {
+        entries.push(format!("o::{}", rwx(acl.other)));
+    }
+    entries
 }
 
 fn blocked_problem(dirs: &[PathBuf], aud: &Audience) -> Option<(String, String)> {
@@ -1289,6 +1352,7 @@ mod tests {
         // mode 0700 + `setfacl -m g:4242:rx` shows as 0750 (the mask), but the owning group
         // 100 has nothing
         let acl = Acl {
+            users: vec![],
             group_obj: 0,
             groups: vec![(4242, 5)],
             mask: Some(5),
@@ -1305,14 +1369,36 @@ mod tests {
         };
         assert!(!acl.allows(100, &world, 0o1));
         let open = Acl {
+            users: vec![],
             group_obj: 1,
             groups: vec![(4242, 5)],
             mask: Some(5),
             other: 1,
         };
         assert!(open.allows(100, &world, 0o1));
+        // a named user denied (`setfacl -m u:4321:-`) is among everyone
+        let user_denied = Acl {
+            users: vec![(4321, 0)],
+            ..open
+        };
+        assert!(!user_denied.allows(100, &world, 0o1));
+        assert!(!user_denied.allows_others(0o1));
+        // the fix for everyone: x for the named user (not the owner 1000, not root), the
+        // owning group and the mask, keeping their r and w
+        let fix = Acl {
+            users: vec![(4321, 4), (1000, 0), (0, 0)],
+            group_obj: 4,
+            groups: vec![(4242, 5)],
+            mask: Some(4),
+            other: 1,
+        };
+        assert_eq!(
+            world_acl_entries(&fix, 1000),
+            ["u:4321:r-x", "g::r-x", "m::r-x"]
+        );
         // an entry that denies a group doesn't fall back to "other" (--x)
         let deny = Acl {
+            users: vec![],
             group_obj: 5,
             groups: vec![(4242, 0)],
             mask: Some(5),
