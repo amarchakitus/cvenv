@@ -84,8 +84,8 @@ pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
     if !shareable_here() {
         if verbose {
             crate::bail_hint!(
-                "run it from outside cvenv commands (e.g. a new login shell)",
-                "can't share from inside a cvenv command"
+                "run it from a new login shell, outside cvenv commands and containers",
+                "can't share in this user namespace: it doesn't map all your groups"
             );
         }
         warn_not_reapplied(e);
@@ -265,23 +265,44 @@ fn set_group(p: &Path, g: &str) -> bool {
     has || run("chgrp", &[g], p)
 }
 
-/// Inside a cvenv command's user namespace sharing can't be done right: only the primary
-/// group is mapped there, so every other group shows as the same overflow gid (a file's
-/// group can't be told), and a chgrp to another group fails.
+/// Sharing can't be done right in a user namespace that doesn't map all of this user's groups
+/// (a cvenv command's maps only the primary one; it is refused there whatever the groups): the
+/// others show as the same overflow gid there (a file's group can't be told), and a chgrp to
+/// one of them fails.
 pub fn shareable_here() -> bool {
     !crate::privns::in_user_namespace()
+        || (!crate::privns::in_holder_namespace() && all_groups_mapped())
+}
+
+fn all_groups_mapped() -> bool {
+    let overflow: u32 = fs::read_to_string("/proc/sys/kernel/overflowgid")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(65534);
+    let n = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+    if n < 0 {
+        return false;
+    }
+    let mut groups = vec![0 as libc::gid_t; n as usize];
+    let n = unsafe { libc::getgroups(n, groups.as_mut_ptr()) };
+    if n < 0 {
+        return false;
+    }
+    groups.truncate(n as usize);
+    let egid = unsafe { libc::getegid() };
+    egid != overflow && !groups.contains(&overflow)
 }
 
 /// The warning for a build or move inside a user namespace whose sharing wasn't re-applied.
 pub fn warn_not_reapplied(e: &Env) {
     warn_hint(
         &format!(
-            "the sharing of '{}' was not re-applied from inside a cvenv command: its new files \
-             may not be open to those it is shared with",
+            "the sharing of '{}' was not re-applied in this user namespace (a cvenv command's, \
+             or a container's): its new files may not be open to those it is shared with",
             e.name
         ),
         &format!(
-            "`cvenv share {}` from outside cvenv commands (e.g. a new login shell)",
+            "`cvenv share {}` from a new login shell, outside cvenv commands and containers",
             e.selector()
         ),
     );
