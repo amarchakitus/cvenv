@@ -467,7 +467,12 @@ impl Env {
     /// change without a rebuild). Best effort, and only by the owner (a member of a group it is
     /// shared with `--writable` with would make env.json theirs).
     pub fn refresh_saved_settings(&self) {
-        if self.share().is_none() || !self.is_owner() || !crate::util::is_writable(&self.art()) {
+        // (not inside a private mount namespace: the file's group can't be kept there)
+        if self.share().is_none()
+            || !crate::share::shareable_here()
+            || !self.is_owner()
+            || !crate::util::is_writable(&self.art())
+        {
             return;
         }
         let Some(now) = self.settings_to_save() else {
