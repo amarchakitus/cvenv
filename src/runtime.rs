@@ -823,6 +823,8 @@ fn command_in_container(env: &Env, args: &[String], mode: &str) -> Result<Comman
             env.name
         );
     }
+    // those it is shared with may not be able to read the manifest: keep its settings current
+    env.refresh_saved_settings();
     if env.backend() == Backend::Squashfuse {
         return crate::squash::command(env, args, mode);
     }
