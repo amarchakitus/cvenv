@@ -62,7 +62,9 @@ namespace:
   see the processes in their own namespace: `ps` or `top` in `cvenv shell` don't show the rest
   of your processes on the node.
 - Programs that need root privileges (`sudo`, setuid programs) don't work, and files of other
-  users show as owned by `nobody`. Your own files and group permissions work as usual.
+  users show as owned by `nobody`. Your own files and group permissions work as usual, but a
+  file can only be given your primary group there: `chgrp` (or `rsync -a`, `cp -p`) to another
+  group fails. Run those outside cvenv commands.
 - A path into the mount point works only for processes started by a cvenv command (and their
   children): use the shim (`<env>/.cvenv/bin/python`) in a Jupyter kernel spec or a job script.
 

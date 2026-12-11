@@ -118,8 +118,14 @@ pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
         }
         if let Some(g) = group {
             // only what isn't the group's yet: on Lustre even a chgrp that changes nothing
-            // updates every storage server holding the file (slow for big images)
-            if !tree_cmd(t, &["!", "-group", g], &["chgrp", g])? {
+            // updates every storage server holding the file (slow for big images). Inside a
+            // private mount namespace the group shows as the overflow gid: those are skipped too
+            let overflow = overflow_gid().to_string();
+            let mut select = vec!["!", "-group", g];
+            if crate::privns::in_user_namespace() {
+                select.extend(["!", "-gid", overflow.as_str()]);
+            }
+            if !tree_cmd(t, &select, &["chgrp", g])? {
                 fail(format!("chgrp -R {} {} failed", g, t.display()))?;
             }
             // new files (rebuilds, `cvenv add`, ...) inherit the group; directories only:
@@ -175,6 +181,18 @@ pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
                     e.selector()
                 ),
             );
+        } else if crate::privns::in_user_namespace() {
+            warn_hint(
+                &format!(
+                    "could not open the mount point {} to {} from inside a cvenv command",
+                    mp.display(),
+                    who
+                ),
+                &format!(
+                    "`cvenv share {}` again from outside cvenv commands (e.g. a new login shell)",
+                    e.selector()
+                ),
+            );
         } else {
             warn(&format!(
                 "could not open the mount point {} to {}; others can't mount the image",
@@ -205,7 +223,12 @@ pub fn open_mount_point(mp: &Path, spec: &ShareSpec, wrap_install: bool) -> bool
         // the mount root may belong to someone else)
         for (i, d) in mp.ancestors().skip(1).take(2).enumerate() {
             // group traversal only with the share's group (else it opens our primary group)
-            let group_ok = group.is_none_or(|g| run("chgrp", &[g], d));
+            let group_ok = group.is_none_or(|g| set_group(d, g));
+            // new mount points (rebuilds) get the group without a chgrp, which fails inside a
+            // private mount namespace (only the primary group is mapped there)
+            if i == 0 && group.is_some() && group_ok {
+                run("chmod", &["g+s"], d);
+            }
             let bits = match (group_ok, spec.world) {
                 (true, true) => Some("g+x,o+x"),
                 (true, false) => Some("g+x"),
@@ -225,7 +248,7 @@ pub fn open_mount_point(mp: &Path, spec: &ShareSpec, wrap_install: bool) -> bool
         }
         // the mount point is the user's own tree for wrap-install envs: leave its group.
         // Without the group, group bits would open it to our primary group instead.
-        if group.is_some_and(|g| !run("chgrp", &[g], mp)) {
+        if group.is_some_and(|g| !set_group(mp, g)) {
             return false;
         }
     }
@@ -236,14 +259,42 @@ pub fn open_mount_point(mp: &Path, spec: &ShareSpec, wrap_install: bool) -> bool
 
 /// Let `spec`'s users read the file `f` (a new image, before commands switch to it).
 pub fn open_file(f: &Path, spec: &ShareSpec) -> bool {
-    if spec
-        .group
-        .as_deref()
-        .is_some_and(|g| !run("chgrp", &[g], f))
-    {
+    if spec.group.as_deref().is_some_and(|g| !set_group(f, g)) {
         return false;
     }
     run("chmod", &[if spec.world { "g+r,o+r" } else { "g+r" }], f)
+}
+
+/// The gid that unmapped groups show as in a user namespace.
+fn overflow_gid() -> u32 {
+    fs::read_to_string("/proc/sys/kernel/overflowgid")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(65534)
+}
+
+/// Give `p` the group `g` (a chgrp only if it hasn't got it: files made in a setgid directory
+/// inherit it, and inside a private mount namespace a chgrp to another group than the
+/// primary one fails).
+fn set_group(p: &Path, g: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::metadata(p).ok();
+    if group_gid(g).is_some_and(|gid| m.as_ref().is_some_and(|m| m.gid() == gid)) {
+        return true;
+    }
+    // inside a private mount namespace every group but the primary one shows as the overflow
+    // gid: a file there that isn't ours, or made in a setgid directory, has inherited it
+    if crate::privns::in_user_namespace() {
+        let overflow = overflow_gid();
+        let setgid_parent = p
+            .parent()
+            .and_then(|d| fs::metadata(d).ok())
+            .is_some_and(|d| d.mode() & 0o2000 != 0);
+        if m.is_some_and(|m| m.gid() == overflow) || setgid_parent {
+            return true;
+        }
+    }
+    run("chgrp", &[g], p)
 }
 
 /// The `shared-install` directory, for those you share envs with when they can't reach your
