@@ -16,6 +16,7 @@ mod companion;
 mod compression;
 mod config;
 mod env;
+mod privns;
 mod runtime;
 mod share;
 mod squash;
@@ -332,6 +333,9 @@ fn main() {
     let result = if let Some((shim_dir, prog)) = runtime::shim_target(&argv0) {
         // (first: a shim's own arguments are never cvenv's)
         shim_main(&shim_dir, &prog, &args[1..])
+    } else if args.get(1).map(String::as_str) == Some(privns::HOLDER_CMD) {
+        // the process holding this user's private mount namespace on this node
+        privns::holder_main(&args[2..])
     } else if args.get(1).map(String::as_str) == Some(runtime::UNSET_ENV_CMD) {
         // inside a container (`unset-env`)
         runtime::unset_env_main(&args[2..])

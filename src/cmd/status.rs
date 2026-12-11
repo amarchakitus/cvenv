@@ -279,9 +279,20 @@ fn collect_info(e: &Env) -> Info {
     let mount = squashfuse.then(|| match squash::mount_point(e) {
         Ok(Some(mp)) => {
             let st = squash::state(&mp);
+            // mounted only in this user's private namespace (invisible from here)
+            let private = st == squash::MountState::NotMounted
+                && crate::privns::holder_mounts().contains(&squash::canon(&mp));
             MountInfo {
-                state: Some(mount_state_key(st)),
-                label: Some(st.label()),
+                state: Some(if private {
+                    "private"
+                } else {
+                    mount_state_key(st)
+                }),
+                label: Some(if private {
+                    "mounted in your private namespace"
+                } else {
+                    st.label()
+                }),
                 path: Some(mp),
                 error: None,
             }

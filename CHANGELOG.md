@@ -14,6 +14,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- squashfuse images are mounted privately for each user where the node allows unprivileged user
+  namespaces, so several users can use a shared env on one node at once; all of a user's
+  processes on the node still share one mount (`mount-mode = systemd` or `direct`: shared mounts
+  as before). No rebuild needed.
 - New images are compressed with zstd wherever they can be read (else gzip, as before), so the
   first command after a mount loads big packages faster (`import torch`: 8.9 s to 5.4 s).
 

@@ -133,9 +133,11 @@ for shim use, `up_to_date`, `issues`), `cvenv envs --json` (one object per env; 
   Call them from the host shell, not from Python running in the env. (squashfuse envs run on the
   host, so these do work there.)
 - **squashfuse envs:** command start ~20 ms once mounted. All host paths are visible (no binds).
-  `sys.executable` is the real interpreter under the mount point; it only exists on nodes where
-  the env is mounted, so to start a process on another node use the shim path
-  `<env>/.cvenv/bin/python` (it mounts first). Mounts unmount themselves when unused. Never
+  `sys.executable` is the real interpreter under the mount point. Mounts are usually private to
+  the user's cvenv commands on the node, so that path only works for processes those commands
+  start; to start a process any other way (another node, a job script, a Jupyter kernel spec)
+  use the shim path `<env>/.cvenv/bin/python` (it mounts first). Inside a private mount, `ps`
+  may show only the command's own processes. Mounts go away by themselves when unused. Never
   delete or rename anything under the mount root (`<store>/.cvenv-mnt/`) by hand: cvenv removes
   old mount points itself, after a retention period.
 - **Env kinds** (`cvenv envs` KIND column): `pixi` (manifest-based; add/remove/rebuild), `wrap`

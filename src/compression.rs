@@ -402,6 +402,15 @@ fn probe_mount_in(dir: &Path, mksquashfs: &Path, sq: &Path, c: Compression) -> b
     if !quiet(&mut mk) {
         return false;
     }
+    // in a cvenv command's user namespace fusermount doesn't work: mount through its holder
+    if crate::privns::in_user_namespace() {
+        if crate::privns::mount_inside(sq, &img, &mnt).is_err() {
+            return false;
+        }
+        let ok = fs::read_to_string(mnt.join("probe")).is_ok_and(|s| s == "cvenv");
+        let _ = crate::privns::unmount_inside(&mnt);
+        return ok;
+    }
     let mut mount = Command::new(sq);
     crate::squash::squashfuse_env(&mut mount, sq);
     mount.arg(&img).arg(&mnt);

@@ -23,8 +23,8 @@ holds `registry.json` (your envs) and `runtimes.json`, where cvenv remembers whe
 | `apptainer`, `squashfuse`, `pixi` | Tool paths (set by the installer) |
 | `apptainer-conf` | The `apptainer.conf` to read site bind paths from (default: found next to `apptainer`, then in `/etc`) |
 | `repo` | GitHub repo that `cvenv self-update` installs releases from (default `amarchakitus/cvenv`) |
-| `mount-timeout` | Seconds before an unused squashfuse mount is unmounted (default 600) |
-| `mount-mode` | squashfuse mounts: `auto` (systemd user unit when available), `systemd` or `direct` |
+| `mount-timeout` | Seconds before unused squashfuse mounts go away (default 600) |
+| `mount-mode` | squashfuse mounts: `auto` (private where possible, else shared), `private`, or shared only: `systemd` (through a systemd user unit) or `direct` (see [backends](backends.md#mounting)) |
 | `mount-root` | Where squashfuse images are mounted (default `<store>/.cvenv-mnt`, so it follows `store`; envs already built keep their mount points). Users you share envs with must be able to enter it |
 | `shared-install` | A directory others can read, where `cvenv share` keeps a copy of cvenv for shared envs' shims (see [Sharing](#sharing)) |
 | `mount-retention` | Days an old build's mount point is kept before removal (default 14) |
