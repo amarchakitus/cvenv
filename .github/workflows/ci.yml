@@ -390,12 +390,13 @@ jobs:
             prefix=APPTAINER
             [ "$RUNTIME" = singularity ] && prefix=SINGULARITY
             echo "${prefix}_CACHEDIR=$RUNNER_TEMP/e2e-image-cache" >> "$GITHUB_ENV"
-            # Most of an image build is mksquashfs compressing the SIF with gzip; fast zstd takes a
-            # fraction of the time. SingularityCE has no such option: see "Install SingularityCE".
-            if [ "$RUNTIME" = apptainer ]; then
-              echo 'CVENV_BUILD_APPTAINER_ARGS=--mksquashfs-args="-comp zstd -Xcompression-level 1"' \
-                >> "$GITHUB_ENV"
-            fi
+          fi
+          # the compression cvenv's `auto` must pick (e2e.sh checks it): zstd, which every reader
+          # here opens, except under SingularityCE, which can't be told (see "Install SingularityCE")
+          if [ "$RUNTIME" = singularity ]; then
+            echo "CVENV_E2E_COMPRESSION=none" >> "$GITHUB_ENV"
+          else
+            echo "CVENV_E2E_COMPRESSION=zstd" >> "$GITHUB_ENV"
           fi
       # on main only whether they exist (`lookup-only`): it runs e2e just to save missing ones
       - name: Restore the conda package cache
@@ -509,7 +510,7 @@ jobs:
           } >> "$GITHUB_ENV"
           # SingularityCE always compresses SIFs with gzip (`-comp gzip`), which takes most of an
           # image build; a mksquashfs wrapper (`mksquashfs path` in singularity.conf) uses fast
-          # lz4 instead (its image check rejects zstd), as `--mksquashfs-args` does for Apptainer
+          # lz4 instead (its image check rejects zstd), as cvenv's zstd does for Apptainer
           wrapper=/usr/local/libexec/cvenv-ci/mksquashfs
           [ -x /usr/bin/mksquashfs ] || { echo "::error::no /usr/bin/mksquashfs"; exit 1; }
           sudo install -D -m 755 /dev/stdin "$wrapper" <<'SH'
