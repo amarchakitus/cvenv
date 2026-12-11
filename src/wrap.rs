@@ -4,6 +4,7 @@
 //!   100k files), squashed into one file and mounted back at its original path.
 
 use crate::build::{build_tmp_root, parse_base_image};
+use crate::compression::{self, Compression};
 use crate::config;
 use crate::env::{
     load_registry, update_registry, valid_name, Backend, Env, Kind, Meta, Record, WRAP_CFG,
@@ -449,8 +450,14 @@ pub fn find_mksquashfs() -> Result<PathBuf> {
     bail!("mksquashfs not found (install squashfs-tools or put it on PATH)")
 }
 
-fn squash(dir: &Path, out: &Path) -> Result<()> {
+/// Squash `dir` into `out` for an env of `backend` (which decides who reads it, and so the
+/// compression). Returns the compression.
+fn squash(dir: &Path, out: &Path, backend: Backend) -> Result<Compression> {
     let mk = find_mksquashfs()?;
+    let compression = match backend {
+        Backend::Apptainer => compression::for_apptainer_mount(&find_apptainer()?, &mk),
+        Backend::Squashfuse => compression::for_squashfuse(&mk),
+    };
     let partial = PathBuf::from(format!("{}.partial", out.display()));
     let _ = fs::remove_file(&partial);
     info(&format!(
@@ -461,6 +468,7 @@ fn squash(dir: &Path, out: &Path) -> Result<()> {
         .arg(dir)
         .arg(&partial)
         .args(["-noappend", "-no-progress", "-no-xattrs"])
+        .args(compression.mksquashfs_args())
         .stdout(Stdio::null())
         .status()
         .with_context(|| format!("running {}", mk.display()))?
@@ -470,7 +478,7 @@ fn squash(dir: &Path, out: &Path) -> Result<()> {
         bail!("mksquashfs failed for {}", dir.display());
     }
     fs::rename(&partial, out)?;
-    Ok(())
+    Ok(compression)
 }
 
 fn list_host_bins(root: &Path, bin_dirs: &[String]) -> BTreeMap<String, String> {
@@ -840,7 +848,7 @@ fn install_image(
         };
         fetch_image(&base_ref, &sif, false)?;
     }
-    squash(tree, &env.art().join(INSTALL_SQFS))?;
+    let compression = squash(tree, &env.art().join(INSTALL_SQFS), backend)?;
     verify_sqfs(&env.art().join(INSTALL_SQFS))?;
     let exec_paths = list_host_bins(tree, bin_dirs);
     if exec_paths.is_empty() {
@@ -886,6 +894,7 @@ fn install_image(
         image_size: size,
         bins: bins.clone(),
         exec_paths,
+        compression: Some(compression.name().into()),
         ..Default::default()
     };
     env.save_meta(&meta)?;

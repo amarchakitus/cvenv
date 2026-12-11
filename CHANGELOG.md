@@ -7,6 +7,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `compression` setting (`auto`, `zstd`, `lz4`, `gzip`) for new images; `cvenv info` shows an
+  image's compression.
+
+### Changed
+
+- New images are compressed with zstd wherever they can be read (else gzip, as before), so the
+  first command after a mount loads big packages faster (`import torch`: 8.9 s to 5.4 s).
+
 ## [0.9.4] - 2026-12-10
 
 ### Added

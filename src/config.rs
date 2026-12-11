@@ -20,6 +20,11 @@ pub const KEYS: &[(&str, &str, &str)] = &[
         "image backend for builds: auto | apptainer | squashfuse",
     ),
     (
+        "compression",
+        "CVENV_COMPRESSION",
+        "compression of new images: auto (zstd where it can be read, else gzip) | zstd | lz4 | gzip",
+    ),
+    (
         "apptainer",
         "CVENV_APPTAINER",
         "apptainer (or singularity) executable",

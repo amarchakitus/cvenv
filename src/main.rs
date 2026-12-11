@@ -13,6 +13,7 @@ mod build;
 mod cache;
 mod cmd;
 mod companion;
+mod compression;
 mod config;
 mod env;
 mod runtime;

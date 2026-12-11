@@ -237,6 +237,10 @@ pub struct Meta {
     /// `/proc/self/fd/TASK_CACHE_FD`, apptainer an empty directory to bind over. False for
     /// images built by cvenv <= 0.6.3.
     pub task_cache: bool,
+    /// How the image was compressed (`gzip`, `zstd`, `lz4`). None: built by cvenv <= 0.9.4
+    /// (gzip), or left to Apptainer (gzip, or the user's `--mksquashfs-args`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compression: Option<String>,
 }
 
 /// How `cvenv share` opened an env to others (re-applied after every build).
