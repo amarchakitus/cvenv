@@ -147,8 +147,9 @@ cvenv share myenv --private           # undo
 
 - Don't `pip install` into an env; use `cvenv add --pypi PKG` and `cvenv rebuild`. cvenv warns
   when an env's manifest has changed since its last build.
-- With the squashfuse backend, mounts belong to one user on one node, so two users can't use a
-  shared env on the same node at the same time. See [backends](docs/backends.md) for details.
+- With the squashfuse backend, each user's mounts are private to them where the node allows it
+  (unprivileged user namespaces), so several users can use a shared env on one node at once.
+  Elsewhere mounts belong to one user on one node. See [backends](docs/backends.md#mounting).
 - pixi tasks work as with `pixi run`, including dependencies on tasks of other pixi
   environments: an image holds one pixi environment, so `cvenv rebuild` also builds one for
   each other environment the tasks use (in `<env>/.cvenv/companions/`). Dependency changes

@@ -1,6 +1,5 @@
 //! The squashfuse backend: an env is one SquashFS image, mounted with squashfuse (no root,
-//! no Apptainer, no user namespaces); its commands run directly on the host from the
-//! mount point.
+//! no Apptainer); its commands run directly on the host from the mount point.
 //!
 //! Installed conda packages hard-code their prefix, so pixi installs into the mount point
 //! itself: during a build `<mount-root>/<env-id>/<build-id>` is a symlink to node-local
@@ -12,15 +11,18 @@
 //! deleting a directory that is mounted on another node would leave a dead mount entry
 //! there that only root can clear. So they live outside the env directory (`cvenv move`
 //! doesn't touch them), and a replaced build's mount point is only marked retired; it is
-//! removed `mount-retention` days later, if it is empty and not mounted on this node. A
-//! missing mount point is simply recreated (it is just an empty directory).
+//! removed `mount-retention` days later, if it is empty and mounted neither on this node nor
+//! in the user's private namespace here. A missing mount point is simply recreated (it is
+//! just an empty directory).
 //!
-//! Mounts belong to one user on one node. Shims mount on demand under a node-local lock;
-//! squashfuse unmounts by itself after `mount-timeout` idle seconds (never while files are
-//! open), and stale mounts left by killed squashfuse processes are cleaned up. Under Slurm
-//! a job's processes are killed when it ends, which would break other jobs sharing the
-//! mount, so when the user's systemd instance runs, squashfuse is started through
-//! `systemd-run --user` (`mount-mode`).
+//! Where user namespaces work, images are mounted in a private namespace of the user's on
+//! the node, which commands join (privns.rs): nobody else sees those mounts. Otherwise (and
+//! for wrap-install envs) mounts are shared, and belong to one user on one node. Shims mount
+//! on demand under a node-local lock; squashfuse unmounts by itself after `mount-timeout`
+//! idle seconds (never while files are open), and stale mounts left by killed squashfuse
+//! processes are cleaned up. Under Slurm a job's processes are killed when it ends, which
+//! would break other jobs sharing the mount, so when the user's systemd instance runs,
+//! squashfuse is started through `systemd-run --user` (`mount-mode`).
 
 use crate::build::{build_tmp_root, run_logged};
 use crate::config;
@@ -210,7 +212,7 @@ fn supports_timeout(bin: &Path) -> bool {
     squashfuse_help(bin).contains("timeout=")
 }
 
-fn mount_timeout() -> u64 {
+pub(crate) fn mount_timeout() -> u64 {
     config::value("mount-timeout")
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(DEFAULT_MOUNT_TIMEOUT)
@@ -242,7 +244,7 @@ impl MountState {
 }
 
 /// /proc/mounts escapes space, tab, newline and backslash as \ooo.
-fn unescape_mount_field(s: &str) -> String {
+pub(crate) fn unescape_mount_field(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -266,7 +268,7 @@ fn unescape_mount_field(s: &str) -> String {
 
 /// A mount point as the kernel lists it: parents resolved, the last component kept (a
 /// stale FUSE mount can't be stat'ed).
-fn canon(mnt: &Path) -> PathBuf {
+pub(crate) fn canon(mnt: &Path) -> PathBuf {
     match (mnt.parent(), mnt.file_name()) {
         (Some(p), Some(n)) => realpath(p).join(n),
         _ => crate::util::absolute(mnt),
@@ -323,9 +325,13 @@ pub fn unmount(mnt: &Path, lazy: bool) -> bool {
 // mounting
 // ---------------------------------------------------------------------------
 
+/// `mount-mode`. Auto: a private namespace (privns.rs) where that works, else a shared
+/// mount through systemd if the user's instance runs, else directly. Private: only private
+/// namespaces. Systemd, Direct: only shared mounts, started that way.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MountMode {
     Auto,
+    Private,
     Systemd,
     Direct,
 }
@@ -338,8 +344,9 @@ fn mount_mode() -> Result<MountMode> {
         None | Some("") | Some("auto") => Ok(MountMode::Auto),
         Some("systemd") => Ok(MountMode::Systemd),
         Some("direct") => Ok(MountMode::Direct),
+        Some("private") => Ok(MountMode::Private),
         Some(o) => bail!(
-            "invalid `mount-mode` setting '{}' (auto, systemd or direct)",
+            "invalid `mount-mode` setting '{}' (auto, private, systemd or direct)",
             o
         ),
     }
@@ -403,7 +410,7 @@ fn dir_has_entries(d: &Path) -> bool {
 
 /// The FUSE major version a squashfuse is built for, from the library it links (its --help
 /// doesn't say). None: not recognizable, e.g. linked statically.
-fn fuse_major(sq: &Path) -> Option<u8> {
+pub(crate) fn fuse_major(sq: &Path) -> Option<u8> {
     let bytes = fs::read(realpath(sq)).ok()?;
     let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
     if has(b"libfuse3.so") {
@@ -496,7 +503,7 @@ pub fn timeout_problem(sq: &Path) -> Option<String> {
 /// The user bus of *this* node: a DBUS_SESSION_BUS_ADDRESS inherited from the login node
 /// (Slurm exports the submitting shell's environment) can point at a bus that doesn't exist
 /// here, which makes `systemd-run --user` fail.
-fn user_bus_env(c: &mut Command, runtime: &Path) {
+pub(crate) fn user_bus_env(c: &mut Command, runtime: &Path) {
     let bus = runtime.join("bus");
     if bus.exists() {
         c.env(
@@ -565,7 +572,7 @@ fn mount_systemd(
 
 /// Descriptors above stderr that this process inherited without close-on-exec (e.g. bash's
 /// `2> >(tee ...)` leaves the pipe at fd 63, or a script's `exec 3>file`).
-fn inherited_fds() -> Vec<libc::c_int> {
+pub(crate) fn inherited_fds() -> Vec<libc::c_int> {
     let Ok(rd) = fs::read_dir("/proc/self/fd") else {
         return vec![];
     };
@@ -724,6 +731,13 @@ pub fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<()> {
     if state(mnt) == MountState::Mounted {
         return Ok(());
     }
+    // in a user namespace (a cvenv command's), fusermount can't mount: its holder does
+    if crate::privns::in_user_namespace() {
+        if !image.is_file() {
+            bail!("image {} is missing", image.display());
+        }
+        return crate::privns::mount_inside(&find_squashfuse()?, image, mnt);
+    }
     let key = &sha256_bytes(canon(mnt).as_os_str().as_encoded_bytes())[..16];
     let _l = lock_file(
         &build_tmp_root()?
@@ -838,6 +852,37 @@ pub fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<()> {
     Ok(())
 }
 
+/// Make the image of `env` available at `mnt` for a command this process is about to run: in
+/// the user's private namespace on this node (joining it) where that works, else as a shared
+/// mount. wrap-install envs always use shared mounts: their mount point is the original tree,
+/// which programs outside cvenv may read.
+fn ensure_mounted_for_command(env: &Env, mnt: &Path) -> Result<()> {
+    let managed = env.kind != Kind::WrapInstall;
+    // already there for this process (a shared mount, or the namespace it runs in)
+    if state(mnt) == MountState::Mounted {
+        return Ok(());
+    }
+    let mode = mount_mode()?;
+    // inside a user namespace shared mounts don't work: wrap-install envs mount privately too
+    let inside = crate::privns::in_user_namespace();
+    if inside || (managed && matches!(mode, MountMode::Auto | MountMode::Private)) {
+        let image = env.image();
+        if !image.is_file() {
+            bail!("image {} is missing", image.display());
+        }
+        // (an empty directory of our own: created again if missing, as for shared mounts)
+        if managed && fs::symlink_metadata(mnt).is_err() {
+            fs::create_dir_all(mnt)
+                .with_context(|| format!("recreating the mount point {}", mnt.display()))?;
+        }
+        let sq = find_squashfuse()?;
+        if crate::privns::mount(&sq, &image, mnt, mode == MountMode::Private)? {
+            return Ok(());
+        }
+    }
+    ensure_mounted(&env.image(), mnt, managed)
+}
+
 /// pixi leaves `<workspace>/.pixi/envs` as a symlink to the install location. While the
 /// image is mounted, host pixi (`cvenv add`, ...) would follow it, find an env it thinks was
 /// moved and refuse to work, so the link is removed after builds and before host pixi runs.
@@ -943,7 +988,7 @@ pub fn command(env: &Env, args: &[String], mode: &str) -> Result<Command> {
         )
     })?;
     if let Some(mnt) = mount_point(env)? {
-        ensure_mounted(&env.image(), &mnt, env.kind != Kind::WrapInstall)?;
+        ensure_mounted_for_command(env, &mnt)?;
     }
     let cfg = env.cfg();
     let mut penv: BTreeMap<String, String> = std::env::vars().collect();
@@ -1615,6 +1660,13 @@ pub fn gc_mount_root(root: &Path) {
 
 fn gc_mount_root_with(root: &Path, keep: Duration) {
     let Ok(ids) = fs::read_dir(root) else { return };
+    // invisible from here, but in use all the same (asked for once, and only if needed)
+    let private = std::cell::OnceCell::new();
+    let privately_mounted = |d: &Path| {
+        private
+            .get_or_init(crate::privns::holder_mounts)
+            .contains(&canon(d))
+    };
     for id in ids.filter_map(|e| e.ok()) {
         if !id.file_type().map(|t| t.is_dir()).unwrap_or(false) {
             continue;
@@ -1653,7 +1705,11 @@ fn gc_mount_root_with(root: &Path, keep: Duration) {
                 }
                 let d = id_dir.join(build);
                 let gone = fs::symlink_metadata(&d).is_err();
-                if gone || (state(&d) == MountState::NotMounted && fs::remove_dir(&d).is_ok()) {
+                if gone
+                    || (state(&d) == MountState::NotMounted
+                        && !privately_mounted(&d)
+                        && fs::remove_dir(&d).is_ok())
+                {
                     let _ = fs::remove_file(&p);
                 }
             }

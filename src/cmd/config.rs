@@ -44,10 +44,20 @@ fn default_of(key: &str) -> (String, bool) {
             (None, None) => "auto (neither apptainer nor squashfuse found)".into(),
         }),
         "compression" => fixed(crate::compression::auto_summary()),
-        "mount-mode" => fixed(if crate::squash::systemd_user_runtime().is_some() {
-            "auto (systemd on this node)".into()
-        } else {
-            "auto (direct on this node)".into()
+        "mount-mode" => fixed({
+            let shared = if crate::squash::systemd_user_runtime().is_some() {
+                "systemd"
+            } else {
+                "direct"
+            };
+            if crate::privns::known_unsupported() {
+                format!(
+                    "auto ({} on this node: private mounts don't work here)",
+                    shared
+                )
+            } else {
+                format!("auto (private on this node; {} where that fails)", shared)
+            }
         }),
         "store" => fixed(config::store_dir().display().to_string()),
         "rebuild-mode" => fixed("local".into()),
@@ -116,7 +126,7 @@ fn validate(key: &str, v: &str) -> Result<()> {
         "backend" => t == "auto" || crate::env::Backend::parse(&t).is_some(),
         "compression" => t == "auto" || crate::compression::Compression::parse(&t).is_some(),
         "rebuild-mode" => matches!(t.as_str(), "local" | "slurm"),
-        "mount-mode" => matches!(t.as_str(), "auto" | "systemd" | "direct"),
+        "mount-mode" => matches!(t.as_str(), "auto" | "private" | "systemd" | "direct"),
         "mount-timeout" => t.parse::<u64>().is_ok(),
         // days, as seconds
         "mount-retention" | "cache-retention" => t
@@ -129,7 +139,7 @@ fn validate(key: &str, v: &str) -> Result<()> {
             "backend" => "auto, apptainer or squashfuse",
             "compression" => "auto, zstd, lz4 or gzip",
             "rebuild-mode" => "local or slurm",
-            "mount-mode" => "auto, systemd or direct",
+            "mount-mode" => "auto, private, systemd or direct",
             _ => "a whole number (0 or more)",
         };
         bail!("invalid {} '{}': expected {}", key, v, expected);
@@ -365,6 +375,7 @@ mod tests {
         assert!(validate("mount-mode", "auto").is_ok());
         assert!(validate("mount-mode", "systemd").is_ok());
         assert!(validate("mount-mode", "direct").is_ok());
+        assert!(validate("mount-mode", "private").is_ok());
         assert!(validate("mount-mode", "fuse").is_err());
         assert!(validate("mount-timeout", "0").is_ok());
         assert!(validate("mount-timeout", "-1").is_err());

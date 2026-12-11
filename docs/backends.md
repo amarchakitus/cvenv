@@ -39,15 +39,50 @@ never touch the shared filesystem.
 
 ### Mounting
 
-The shims and `cvenv run` mount the image on demand, once per node and user. A mount that has
-been unused for `mount-timeout` seconds (default 600) unmounts itself; it never does so while
-files are open. Stale mounts, such as those left by killed jobs, are detected and cleaned up
-automatically.
+The shims and `cvenv run` mount the image on demand, once per node and user.
 
-Under Slurm, all of a job's processes are killed when it ends, which would break other jobs on
-the same node that share the mount. When your systemd user instance runs on the node, cvenv
-therefore mounts through `systemd-run --user`, so the mount outlives the job. Set
-`mount-mode = direct` to mount from the job itself instead.
+**Private mounts** (`mount-mode = auto`, the default, where the node allows them): each user's
+images are mounted in a private namespace of theirs on the node, which all their cvenv commands
+there join. Nobody else sees those mounts, so several users can use the same shared env on one
+node at once, and the mount point only has to be enterable for them. All of a user's processes
+on the node share one mount of each image (the tasks of a multi-rank job read the same cached
+libraries). Mounts made on the node later (automounted directories, ...) still appear in the
+namespace. A small `cvenv __mount-ns` process holds the namespace: it unmounts an image once no
+process there has used it for `mount-timeout` seconds (default 600; 0: never), and quits once
+nothing uses the namespace. When your systemd user instance runs on the node (in the same mount
+namespace as the job: not where Slurm gives each job its own `/tmp`) it is started through
+`systemd-run --user`, so it outlives the Slurm job that started it; otherwise each Slurm job
+step gets its own.
+
+Private mounts need unprivileged user namespaces and a squashfuse built for FUSE 3. Where they
+don't work, cvenv uses shared mounts instead (`CVENV_DEBUG=1` says why). Inside a private
+namespace:
+
+- On clusters that hide other users' processes (`/proc` mounted with `hidepid`), commands only
+  see the processes in their own namespace: `ps` or `top` in `cvenv shell` don't show the rest
+  of your processes on the node.
+- Programs that need root privileges (`sudo`, setuid programs) don't work, and files of other
+  users show as owned by `nobody`. Your own files and group permissions work as usual.
+- A path into the mount point works only for processes started by a cvenv command (and their
+  children): use the shim (`<env>/.cvenv/bin/python`) in a Jupyter kernel spec or a job script.
+
+Set `mount-mode = systemd` or `direct` to use shared mounts only.
+
+**Shared mounts** are visible to every process on the node, but belong to the user who made
+them. A mount that has been unused for `mount-timeout` seconds unmounts itself; it never does so
+while files are open. Stale mounts, such as those left by killed jobs, are detected and cleaned
+up automatically. Under Slurm, all of a job's processes are killed when it ends, which would
+break other jobs on the same node that share the mount. When your systemd user instance runs on
+the node, cvenv therefore mounts through `systemd-run --user`, so the mount outlives the job;
+`mount-mode = direct` mounts from the job itself instead. wrap-install envs always use shared
+mounts: their image is mounted over the original tree, which programs outside cvenv may read.
+
+### Rebuilds and running jobs
+
+A rebuild writes a new image with a new mount point and deletes the old image file at once.
+Commands already running from the old image keep working (squashfuse keeps the file open), and
+every command started after the rebuild uses the new image. A program that runs something by
+its full path in the old mount point (instead of through a shim) fails once that mount is gone.
 
 ### Mount points
 
@@ -65,9 +100,10 @@ node that only root can clear, so never delete anything under the mount root by 
 
 ### Limitations
 
-- FUSE mounts belong to the user who made them: two users can't use the same shared env on one
-  node at the same time (the second gets "mounted by another user"). A mount left by a killed
-  squashfuse stays its owner's until they use the env on that node again, or root clears it.
+- With shared mounts (private ones unavailable), FUSE mounts belong to the user who made them:
+  two users can't use the same shared env on one node at the same time (the second gets
+  "mounted by another user"). A mount left by a killed squashfuse stays its owner's until they
+  use the env on that node again, or root clears it.
 - A replaced wrap-install tree is mounted over its stub, a non-empty directory. That needs FUSE 3
   (`fusermount3`), or a squashfuse built for FUSE 2 (cvenv passes `-o nonempty`). Otherwise
   `wrap-install --replace` refuses and restores the original tree.

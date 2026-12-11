@@ -201,7 +201,8 @@ Others with their own cvenv can also use `cvenv run --env PATH CMD`, which runs 
 
 ## "is mounted by another user on this node"
 
-**Cause:** FUSE mounts belong to the user who made them; another user has this shared squashfuse
+**Cause:** private mounts don't work on this node (see [backends](backends.md#mounting)), and
+shared FUSE mounts belong to the user who made them; another user has this shared squashfuse
 env mounted on this node. A mount left by their killed squashfuse stays theirs until they run a
 cvenv command of the env on that node, or root clears it.
 

@@ -47,7 +47,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     (
         "mount-mode",
         "CVENV_MOUNT_MODE",
-        "squashfuse mounts: auto (systemd if running) | systemd | direct",
+        "squashfuse mounts: auto (private where possible, else shared) | private | systemd | direct",
     ),
     (
         "mount-root",

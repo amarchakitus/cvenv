@@ -1,0 +1,1095 @@
+//! Private mounts: squashfuse images mounted in a private user and mount namespace, one per
+//! user per node, which every cvenv command of that user on the node joins.
+//!
+//! A shared mount (`squash::ensure_mounted`) is visible to everyone on the node but belongs
+//! to whoever mounted it: FUSE keeps other users out, so two users can't use one env on the
+//! same node at once, and the mount point has to be writable for everyone who mounts it. In a
+//! namespace of its own, each user mounts the image at the same path (the one the image was
+//! built for) without anyone else seeing it, and with no setuid fusermount: the mount point
+//! only has to be enterable. Mounts of the node still reach the namespace (it is a slave of the
+//! node's mount tree: automounts, later mounts), its own mounts don't leave it.
+//!
+//! One namespace per user per node, not one per command: every mount keeps its own cache of
+//! what has been read, so the tasks of a job (e.g. 8 `srun` ranks importing torch) would
+//! otherwise each decompress and hold their own copy of the same libraries.
+//!
+//! The namespace is held by a small cvenv process (`cvenv __mount-ns`, the holder). It mounts
+//! images on request (over a socket in node-local scratch) and runs their squashfuse
+//! processes, and unmounts an image once no process in the namespace has used it (a program,
+//! working directory, open or mapped file under it) for `mount-timeout` seconds; commands
+//! join its namespace (setns) and then run. It quits once no process has been in the
+//! namespace for `mount-timeout` seconds. Where the user's systemd instance runs (in the same
+//! mount namespace as the command: not with a per-job /tmp) it is started through
+//! `systemd-run --user`, so it outlives the Slurm job that started it (like shared mounts).
+//! Otherwise a holder started in a Slurm job dies with its job step, so each step gets its own
+//! (its tasks still share it).
+//!
+//! A process in the namespace has no privileges left once it runs a program: a cvenv command
+//! run from inside one (a shim called by a script) mounts through the holder too, never with
+//! fusermount, which doesn't work there. With `hidepid`, processes in the namespace can't see
+//! the holder in /proc, so it is found through its socket, and it reports its namespace.
+//!
+//! Where user namespaces are unavailable (disabled, or restricted as on Ubuntu 24.04), or the
+//! squashfuse is built for FUSE 2 (which can't take a mounted /dev/fuse descriptor), commands
+//! use shared mounts as before.
+
+use crate::config;
+use crate::squash::{state, MountState};
+use crate::util::{info, sha256_bytes, which};
+use anyhow::{anyhow, bail, Context, Result};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The hidden subcommand the holder runs as.
+pub const HOLDER_CMD: &str = "__mount-ns";
+const SOCK: &str = "sock";
+const PID: &str = "pid";
+/// Written by a holder that could not set up its namespace (read by the client starting it).
+const ERR: &str = "holder.err";
+/// `<scratch>/<UNSUPPORTED>`: user namespaces were refused on this node since it booted.
+const UNSUPPORTED: &str = "private-mounts-unsupported";
+/// The longest path of a Unix socket (`sun_path`, with its terminating NUL).
+const SOCKET_PATH_MAX: usize = 107;
+/// How long a starting holder, or a busy one, may take to answer.
+const HOLDER_WAIT: Duration = Duration::from_secs(30);
+
+fn debug() -> bool {
+    std::env::var_os("CVENV_DEBUG").is_some()
+}
+
+fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return "host".into();
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
+fn boot_id() -> String {
+    fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Which holder a command on this node uses: the user's own, unless it would die with a Slurm
+/// job step (no usable systemd instance to start it in): then one per job step.
+fn holder_key(systemd: bool, job: Option<&str>, step: Option<&str>) -> String {
+    match (systemd, job) {
+        (false, Some(j)) => format!("job{}.{}", j, step.unwrap_or("0")),
+        _ => "user".into(),
+    }
+}
+
+/// The directory of the holder a command started here would use (node-local scratch; the
+/// host name guards against a `build-tmpdir` on shared storage): `<scratch>/ns-<host>-<key>`.
+fn holder_dir(systemd: bool) -> Result<PathBuf> {
+    let job = std::env::var("SLURM_JOB_ID").ok().filter(|s| !s.is_empty());
+    let step = std::env::var("SLURM_STEP_ID")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let key = holder_key(systemd, job.as_deref(), step.as_deref());
+    Ok(crate::build::build_tmp_root()?.join(format!("ns-{}-{}", hostname(), key)))
+}
+
+/// The user's systemd instance, if a holder may run under it: it must share this process's
+/// mount namespace, which it doesn't where Slurm gives each job a /tmp of its own
+/// (`job_container/tmpfs`) or PAM a session (`pam_namespace`). The holder would see another
+/// /tmp than the command, and a command joining it would lose the job's.
+fn usable_systemd() -> Option<PathBuf> {
+    let rt = crate::squash::systemd_user_runtime()?;
+    match user_manager_pid() {
+        Some(pid) if ns_inode(&pid, "mnt") != ns_inode("self", "mnt") => None,
+        _ => Some(rt), // not found: assume it shares ours
+    }
+}
+
+/// The pid of this user's `systemd --user` (from /proc: visible to its own user).
+fn user_manager_pid() -> Option<String> {
+    let me = unsafe { libc::getuid() };
+    fs::read_dir("/proc")
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|p| p.bytes().all(|b| b.is_ascii_digit()))
+        .find(|p| {
+            fs::metadata(format!("/proc/{}", p)).is_ok_and(|m| m.uid() == me)
+                && fs::read(format!("/proc/{}/cmdline", p)).is_ok_and(|c| is_user_manager(&c))
+        })
+}
+
+/// A `systemd --user` command line (NUL-separated).
+fn is_user_manager(cmdline: &[u8]) -> bool {
+    let mut args = cmdline.split(|&b| b == 0);
+    let prog = args.next().unwrap_or_default();
+    (prog == b"systemd" || prog.ends_with(b"/systemd")) && args.any(|a| a == b"--user")
+}
+
+/// Whether this process runs in a user namespace other than the node's (so it can't mount
+/// with fusermount: setuid programs don't work there). Such a process is usually in a cvenv
+/// holder's namespace, as a cvenv command or one of its children.
+pub fn in_user_namespace() -> bool {
+    fs::read_to_string("/proc/self/uid_map").is_ok_and(|m| !is_init_uid_map(&m))
+}
+
+fn is_init_uid_map(m: &str) -> bool {
+    m.split_whitespace().collect::<Vec<_>>() == ["0", "0", "4294967295"]
+}
+
+/// Private mounts failed on this node since it booted because user namespaces were refused.
+pub fn known_unsupported() -> bool {
+    let f = crate::build::build_tmp_path().join(UNSUPPORTED);
+    fs::read_to_string(f).is_ok_and(|s| s.lines().next() == Some(boot_id().as_str()))
+}
+
+fn mark_unsupported(why: &str) {
+    if debug() {
+        info(&format!(
+            "private mounts don't work on this node ({}); using shared mounts",
+            why
+        ));
+    }
+    if let Ok(root) = crate::build::build_tmp_root() {
+        let _ = fs::write(root.join(UNSUPPORTED), format!("{}\n{}\n", boot_id(), why));
+    }
+}
+
+/// An error of the holder that means user namespaces don't work here (rather than a passing
+/// problem): remembered, so later commands don't try again until the node reboots.
+fn refused(why: &str) -> bool {
+    why.contains("creating a user namespace failed")
+        || why.contains("writing /proc/self/")
+        || why.contains("making the namespace's mounts")
+        || why.contains("mounting failed: Operation not permitted")
+}
+
+/// Mount `image` (squashfuse `sq`) at `mnt` in this user's private namespace on this node and
+/// join it. `forced`: `mount-mode = private` (errors aren't a reason to fall back). Ok(false):
+/// private mounts are unavailable here, use a shared mount. A process already in a user
+/// namespace can't use shared mounts: its errors are returned whatever `forced` says.
+pub fn mount(sq: &Path, image: &Path, mnt: &Path, forced: bool) -> Result<bool> {
+    let inside = in_user_namespace();
+    let unavailable = |why: String| -> Result<bool> {
+        if inside {
+            crate::bail_hint!(
+                "run the command from outside cvenv (e.g. a new login shell)",
+                "can't mount {} from inside this user namespace: {}",
+                mnt.display(),
+                why
+            )
+        }
+        if forced {
+            crate::bail_hint!(
+                "`cvenv config set mount-mode auto` uses shared mounts where private ones fail",
+                "private mounts don't work here: {}",
+                why
+            )
+        }
+        if debug() {
+            info(&format!(
+                "not mounting privately ({}): using a shared mount",
+                why
+            ));
+        }
+        Ok(false)
+    };
+    if !forced && !inside && known_unsupported() {
+        return Ok(false);
+    }
+    if crate::squash::fuse_major(sq) == Some(2) {
+        return unavailable(format!(
+            "{} is built for FUSE 2, which can't take a mounted /dev/fuse",
+            sq.display()
+        ));
+    }
+    if !Path::new("/dev/fuse").exists() {
+        return unavailable("/dev/fuse does not exist on this node".into());
+    }
+    if !inside && threads() != 1 {
+        // setns into a user namespace needs a single-threaded process
+        return unavailable("this cvenv process runs several threads".into());
+    }
+    let holder = match find_or_start_holder(inside) {
+        Ok(h) => h,
+        Err(e) => {
+            let why = format!("{:#}", e);
+            if !forced && !inside && refused(&why) {
+                mark_unsupported(&why);
+            }
+            return unavailable(why);
+        }
+    };
+    if let Err(e) = holder_mount(&holder, sq, image, mnt) {
+        let why = format!("{:#}", e);
+        if !forced && !inside && refused(&why) {
+            mark_unsupported(&why);
+        }
+        return unavailable(why);
+    }
+    join(&holder)?;
+    if state(mnt) != MountState::Mounted {
+        bail!(
+            "{} is not mounted in the private namespace (see {})",
+            mnt.display(),
+            holder.dir.join("squashfuse.log").display()
+        );
+    }
+    Ok(true)
+}
+
+/// Mount `image` at `mnt` through the holder of the namespace this process is in (a process
+/// in a user namespace, which can't mount with fusermount).
+pub fn mount_inside(sq: &Path, image: &Path, mnt: &Path) -> Result<()> {
+    let holder = find_or_start_holder(true)?;
+    holder_mount(&holder, sq, image, mnt)
+}
+
+/// Unmount `mnt` in the holder's namespace this process is in.
+pub fn unmount_inside(mnt: &Path) -> Result<()> {
+    let holder = find_or_start_holder(true)?;
+    match request(
+        &holder.dir,
+        &format!("UNMOUNT\t{}", mnt.display()),
+        HOLDER_WAIT,
+    )? {
+        r if r == "OK" => Ok(()),
+        r => bail!("{}", r.strip_prefix("ERR ").unwrap_or(&r)),
+    }
+}
+
+fn holder_mount(holder: &Holder, sq: &Path, image: &Path, mnt: &Path) -> Result<()> {
+    let req = format!(
+        "MOUNT\t{}\t{}\t{}",
+        sq.display(),
+        image.display(),
+        mnt.display()
+    );
+    // a first mount reads the image once: give it time
+    match request(&holder.dir, &req, Duration::from_secs(60))? {
+        r if r == "OK" => Ok(()),
+        r => bail!("{}", r.strip_prefix("ERR ").unwrap_or(&r)),
+    }
+}
+
+/// The number of threads of this process.
+fn threads() -> usize {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("Threads:"))
+                .and_then(|n| n.trim().parse().ok())
+        })
+        .unwrap_or(0)
+}
+
+struct Holder {
+    pid: i32,
+    /// the inode of its mount namespace
+    ns: u64,
+    dir: PathBuf,
+}
+
+/// The holder to use: inside a user namespace, the one whose namespace this process is in;
+/// otherwise this user's for this node (started if there is none).
+fn find_or_start_holder(inside: bool) -> Result<Holder> {
+    if inside {
+        return own_namespace_holder();
+    }
+    let systemd = usable_systemd();
+    let dir = holder_dir(systemd.is_some())?;
+    if dir.join(SOCK).as_os_str().len() > SOCKET_PATH_MAX {
+        bail!(
+            "the socket path {} is too long for a Unix socket (shorten build-tmpdir)",
+            dir.join(SOCK).display()
+        );
+    }
+    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    let _l = crate::util::lock_file(&dir.join("lock"), true, "the private mount holder")?;
+    if let Some((pid, ns)) = alive(&dir, Duration::from_secs(5)) {
+        return Ok(Holder { pid, ns, dir });
+    }
+    // a holder whose process still runs is busy or stuck, not gone: never start a second one
+    // (it would take over the socket, and commands already in the first namespace couldn't
+    // join the second)
+    if let Some(pid) = holder_process(&dir) {
+        return match alive(&dir, HOLDER_WAIT) {
+            Some((pid, ns)) => Ok(Holder { pid, ns, dir }),
+            None => bail!(
+                "the private mount holder (process {}) doesn't answer (see {})",
+                pid,
+                dir.join("holder.log").display()
+            ),
+        };
+    }
+    let _ = fs::remove_file(dir.join(ERR));
+    let _ = fs::remove_file(dir.join(PID));
+    if let Some(rt) = &systemd {
+        if let Err(e) = start(&dir, Some(rt)) {
+            if debug() {
+                info(&format!(
+                    "{:#}: starting the private mount holder directly",
+                    e
+                ));
+            }
+            start(&dir, None)?;
+        }
+    } else {
+        start(&dir, None)?;
+    }
+    let t0 = Instant::now();
+    loop {
+        if let Some((pid, ns)) = alive(&dir, Duration::from_secs(5)) {
+            return Ok(Holder { pid, ns, dir });
+        }
+        if let Ok(e) = fs::read_to_string(dir.join(ERR)) {
+            bail!("{}", e.trim());
+        }
+        if t0.elapsed() > HOLDER_WAIT {
+            bail!(
+                "the private mount holder did not start (see {})",
+                dir.join("holder.log").display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The holder of the namespace this process is in: among this node's holders (whatever key
+/// the command that joined it used), the one that reports this mount namespace.
+fn own_namespace_holder() -> Result<Holder> {
+    let me = ns_inode("self", "mnt");
+    let root = crate::build::build_tmp_path();
+    let prefix = format!("ns-{}-", hostname());
+    let dirs = fs::read_dir(&root)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+                .map(|e| e.path())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for dir in dirs {
+        if let Some((pid, ns)) = alive(&dir, HOLDER_WAIT) {
+            if Some(ns) == me {
+                return Ok(Holder { pid, ns, dir });
+            }
+        }
+    }
+    bail!("this process runs in a user namespace, but not in a cvenv one (or its holder is gone)")
+}
+
+/// The pid of the holder in `dir` and the inode of its mount namespace, if it runs and answers
+/// within `wait` (through its socket: with `hidepid`, processes in its namespace can't see it
+/// in /proc).
+fn alive(dir: &Path, wait: Duration) -> Option<(i32, u64)> {
+    let pid: i32 = fs::read_to_string(dir.join(PID))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let pong = request(dir, "PING", wait).ok()?;
+    parse_pong(&pong).filter(|&(p, _)| p == pid)
+}
+
+/// The pid in `dir`'s pid file, if that process exists and is a holder of this user.
+fn holder_process(dir: &Path) -> Option<i32> {
+    let pid: i32 = fs::read_to_string(dir.join(PID))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let p = format!("/proc/{}", pid);
+    let ours = fs::metadata(&p).is_ok_and(|m| m.uid() == unsafe { libc::getuid() });
+    let holder = fs::read(format!("{}/cmdline", p))
+        .is_ok_and(|c| c.split(|&b| b == 0).any(|a| a == HOLDER_CMD.as_bytes()));
+    (ours && holder).then_some(pid)
+}
+
+/// `PONG <pid> <mount namespace inode>`
+fn parse_pong(s: &str) -> Option<(i32, u64)> {
+    let mut w = s.split(' ');
+    match (w.next(), w.next(), w.next(), w.next()) {
+        (Some("PONG"), Some(p), Some(n), None) => Some((p.parse().ok()?, n.parse().ok()?)),
+        _ => None,
+    }
+}
+
+/// Start a holder for `dir`: through systemd when `runtime` (the user instance) is given, else
+/// as a process of its own session.
+fn start(dir: &Path, runtime: Option<&Path>) -> Result<()> {
+    let exe = config::exe_path();
+    let timeout = crate::squash::mount_timeout().to_string();
+    let log = dir.join("holder.log");
+    if let Some(rt) = runtime {
+        let unit = format!(
+            "cvenv-ns-{}-{}",
+            &sha256_bytes(dir.as_os_str().as_encoded_bytes())[..12],
+            std::process::id()
+        );
+        let mut c =
+            Command::new(which("systemd-run").unwrap_or_else(|| PathBuf::from("systemd-run")));
+        c.args(["--user", "--collect", "--quiet", "--unit", &unit])
+            .arg("--property=StandardOutput=null")
+            .arg(format!("--property=StandardError=file:{}", log.display()))
+            .arg(&exe)
+            .args([HOLDER_CMD, "--foreground"])
+            .arg(dir)
+            .arg(&timeout)
+            .env("XDG_RUNTIME_DIR", rt)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        crate::squash::user_bus_env(&mut c, rt);
+        let out = c.output().context("running systemd-run")?;
+        if !out.status.success() {
+            bail!(
+                "systemd-run failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        return Ok(());
+    }
+    let errf = fs::File::create(&log).with_context(|| format!("creating {}", log.display()))?;
+    // it outlives the command: it must not hold the caller's pipes (`$(cvenv run ...)`, a test
+    // runner's or make's descriptors would never close) or its working directory
+    let inherited = crate::squash::inherited_fds();
+    let mut c = Command::new(&exe);
+    c.arg(HOLDER_CMD)
+        .arg(dir)
+        .arg(&timeout)
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(errf);
+    unsafe {
+        // its own session: a terminal's Ctrl-C (or hangup) must not take every command's
+        // mounts with it
+        c.pre_exec(move || {
+            for &fd in &inherited {
+                libc::close(fd);
+            }
+            libc::setsid();
+            Ok(())
+        });
+    }
+    c.spawn().context("starting the private mount holder")?;
+    Ok(())
+}
+
+/// Send one request line to the holder in `dir`; its one-line answer.
+fn request(dir: &Path, line: &str, timeout: Duration) -> Result<String> {
+    let mut s = UnixStream::connect(dir.join(SOCK))
+        .with_context(|| format!("connecting to {}", dir.join(SOCK).display()))?;
+    s.set_read_timeout(Some(timeout))?;
+    // the holder must be ours: anyone could have made a socket there if the directory were
+    // writable for them
+    if peer_uid(&s) != Some(unsafe { libc::getuid() }) {
+        bail!("{} is not this user's", dir.join(SOCK).display());
+    }
+    writeln!(s, "{}", line)?;
+    let mut answer = String::new();
+    BufReader::new(&s).read_line(&mut answer)?;
+    if answer.is_empty() {
+        bail!("the private mount holder closed the connection");
+    }
+    Ok(answer.trim_end().to_string())
+}
+
+fn peer_uid(s: &UnixStream) -> Option<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            s.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    (rc == 0).then_some(cred.uid)
+}
+
+fn ns_inode(pid: &str, ns: &str) -> Option<u64> {
+    fs::metadata(format!("/proc/{}/ns/{}", pid, ns))
+        .ok()
+        .map(|m| m.ino())
+}
+
+/// Move this process into the namespaces of `holder` (nothing if it is in them: a cvenv
+/// command run by another one).
+fn join(holder: &Holder) -> Result<()> {
+    let pid = holder.pid;
+    if ns_inode("self", "mnt") == Some(holder.ns) {
+        return Ok(());
+    }
+    let open = |ns: &str| {
+        fs::File::open(format!("/proc/{}/ns/{}", pid, ns))
+            .with_context(|| format!("opening the namespace of the private mount holder ({})", ns))
+    };
+    let (user, mnt) = (open("user")?, open("mnt")?);
+    // joining a mount namespace moves the working directory to its root: come back to it by
+    // path (a descriptor opened before would keep resolving through the node's mounts, without
+    // the private ones), or through the descriptor if the path doesn't lead there any more
+    let cwd_path = std::env::current_dir().ok();
+    let cwd = fs::File::open(".").ok();
+    let setns = |f: &fs::File, kind: libc::c_int, what: &str| -> Result<()> {
+        if unsafe { libc::setns(f.as_raw_fd(), kind) } != 0 {
+            bail!(
+                "joining the private mount namespace ({}) failed: {}",
+                what,
+                std::io::Error::last_os_error()
+            );
+        }
+        Ok(())
+    };
+    setns(&user, libc::CLONE_NEWUSER, "user")?;
+    setns(&mnt, libc::CLONE_NEWNS, "mount")?;
+    let back_by_path = cwd_path
+        .as_ref()
+        .is_some_and(|p| std::env::set_current_dir(p).is_ok());
+    if !back_by_path {
+        if let Some(d) = &cwd {
+            unsafe {
+                libc::fchdir(d.as_raw_fd());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The mount points (resolved) of this user's holder on this node, as seen from the node's
+/// mount namespace (for `cvenv info` and the cleanup of old mount points).
+pub fn holder_mounts() -> Vec<PathBuf> {
+    if in_user_namespace() {
+        return vec![]; // its /proc entry is hidden from here; `state` sees the mounts anyway
+    }
+    let Ok(dir) = holder_dir(usable_systemd().is_some()) else {
+        return vec![];
+    };
+    let Some((pid, _)) = alive(&dir, Duration::from_secs(5)) else {
+        return vec![];
+    };
+    fs::read_to_string(format!("/proc/{}/mountinfo", pid))
+        .map(|t| fuse_mounts(&t))
+        .unwrap_or_default()
+}
+
+/// The mount points of `fuse.squashfuse*` mounts in a mountinfo table.
+fn fuse_mounts(mountinfo: &str) -> Vec<PathBuf> {
+    mountinfo
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(' ').collect();
+            let sep = f.iter().position(|&x| x == "-")?;
+            f.get(sep + 1)
+                .filter(|t| t.starts_with("fuse.squashfuse"))
+                .and(f.get(4))
+                .map(|m| PathBuf::from(crate::squash::unescape_mount_field(m)))
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// the holder
+// ---------------------------------------------------------------------------
+
+/// `cvenv __mount-ns [--foreground] DIR TIMEOUT` (TIMEOUT 0: never quit, never unmount).
+pub fn holder_main(args: &[String]) -> Result<()> {
+    let args: Vec<&String> = args.iter().filter(|a| *a != "--foreground").collect();
+    let (dir, timeout) = match args.as_slice() {
+        [d, t] => (PathBuf::from(d), t.parse::<u64>().unwrap_or(600)),
+        _ => bail!("usage: cvenv {} [--foreground] DIR TIMEOUT", HOLDER_CMD),
+    };
+    let fail = |e: anyhow::Error| -> anyhow::Error {
+        let _ = fs::write(dir.join(ERR), format!("{:#}\n", e));
+        e
+    };
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    enter_new_namespace(uid, gid).map_err(fail)?;
+    let sock = dir.join(SOCK);
+    let _ = fs::remove_file(&sock);
+    let listener = UnixListener::bind(&sock)
+        .with_context(|| format!("listening on {}", sock.display()))
+        .map_err(fail)?;
+    fs::write(dir.join(PID), format!("{}\n", std::process::id())).map_err(|e| fail(e.into()))?;
+    let state = Arc::new(Mutex::new(HolderState {
+        dir: dir.clone(),
+        uid,
+        gid,
+        timeout,
+        children: BTreeMap::new(),
+        used: BTreeMap::new(),
+    }));
+    let mounter = start_mounter(state.clone());
+    let res = serve(&state, &mounter, &listener, timeout);
+    state.lock().unwrap().shut_down();
+    // only remove what is still ours (a new holder may have replaced it)
+    if fs::read_to_string(dir.join(PID)).is_ok_and(|p| p.trim() == std::process::id().to_string()) {
+        let _ = fs::remove_file(dir.join(PID));
+        let _ = fs::remove_file(&sock);
+    }
+    res
+}
+
+/// unshare a user and a mount namespace, mapping the user's uid and gid to themselves. Its
+/// mounts become slaves of the node's: mounts made on the node later still appear in it
+/// (automounted project directories, ...), its own stay inside.
+fn enter_new_namespace(uid: u32, gid: u32) -> Result<()> {
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) } != 0 {
+        bail!(
+            "creating a user namespace failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    let write = |f: &str, s: String| fs::write(f, s).with_context(|| format!("writing {}", f));
+    write("/proc/self/setgroups", "deny".into())?;
+    write("/proc/self/uid_map", format!("{} {} 1", uid, uid))?;
+    write("/proc/self/gid_map", format!("{} {} 1", gid, gid))?;
+    let root = c"/";
+    let rc = unsafe {
+        libc::mount(
+            std::ptr::null(),
+            root.as_ptr(),
+            std::ptr::null(),
+            libc::MS_REC | libc::MS_SLAVE,
+            std::ptr::null(),
+        )
+    };
+    if rc != 0 {
+        bail!(
+            "making the namespace's mounts slaves of the node's failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(())
+}
+
+/// Answer requests, each on its own thread (a slow mount mustn't keep a PING waiting: the
+/// holder would be taken for gone), until the namespace has been unused for `timeout` seconds.
+/// A mount request for the mounter thread, with where to send its answer.
+type MountJob = (PathBuf, PathBuf, PathBuf, std::sync::mpsc::Sender<String>);
+
+/// The thread that mounts. It lives as long as the holder: the squashfuse processes it starts
+/// are killed when the *thread* that started them ends (PR_SET_PDEATHSIG), which must be the
+/// holder ending, not a request's thread.
+fn start_mounter(state: Arc<Mutex<HolderState>>) -> std::sync::mpsc::Sender<MountJob> {
+    let (tx, rx) = std::sync::mpsc::channel::<MountJob>();
+    std::thread::spawn(move || {
+        for (sq, image, mnt, answer) in rx {
+            let res = state.lock().unwrap().mount(&sq, &image, &mnt);
+            let _ = answer.send(match res {
+                Ok(()) => "OK".into(),
+                Err(e) => format!("ERR {:#}", e),
+            });
+        }
+    });
+    tx
+}
+
+fn serve(
+    state: &Arc<Mutex<HolderState>>,
+    mounter: &std::sync::mpsc::Sender<MountJob>,
+    listener: &UnixListener,
+    timeout: u64,
+) -> Result<()> {
+    let me = std::process::id().to_string();
+    let my_ns = ns_inode("self", "mnt").ok_or_else(|| anyhow!("no /proc/self/ns/mnt"))?;
+    let pong = format!("PONG {} {}", me, my_ns);
+    let uid = state.lock().unwrap().uid;
+    let mut last_used = Instant::now();
+    let mut last_check = Instant::now();
+    loop {
+        let mut pfd = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        if unsafe { libc::poll(&mut pfd, 1, 2000) } > 0 {
+            if let Ok((s, _)) = listener.accept() {
+                last_used = Instant::now();
+                let (state, mounter, pong) = (state.clone(), mounter.clone(), pong.clone());
+                std::thread::spawn(move || {
+                    let _ = handle(&state, &mounter, s, uid, &pong);
+                });
+            }
+        }
+        // (busy with a mount: next time; this loop must keep accepting)
+        let Ok(mut st) = state.try_lock() else {
+            continue;
+        };
+        st.reap();
+        if last_check.elapsed() >= Duration::from_secs(15) {
+            last_check = Instant::now();
+            let members = st.members(&me, my_ns);
+            if !members.is_empty() {
+                last_used = Instant::now();
+            } else if timeout > 0 && last_used.elapsed() >= Duration::from_secs(timeout) {
+                return Ok(());
+            }
+            st.unmount_idle(&members);
+        }
+    }
+}
+
+fn handle(
+    state: &Mutex<HolderState>,
+    mounter: &std::sync::mpsc::Sender<MountJob>,
+    s: UnixStream,
+    uid: u32,
+    pong: &str,
+) -> Result<()> {
+    if peer_uid(&s) != Some(uid) {
+        return Ok(());
+    }
+    s.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut line = String::new();
+    BufReader::new(&s).read_line(&mut line)?;
+    let line = line.trim_end();
+    let fields: Vec<&str> = line.split('\t').collect();
+    let answer = match fields.as_slice() {
+        ["PING"] => pong.to_string(),
+        ["MOUNT", sq, image, mnt] => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let job = (sq.into(), image.into(), mnt.into(), tx);
+            match mounter.send(job).ok().and_then(|()| rx.recv().ok()) {
+                Some(a) => a,
+                None => "ERR the holder is shutting down".into(),
+            }
+        }
+        ["UNMOUNT", mnt] => {
+            state.lock().unwrap().drop_mount(Path::new(mnt));
+            "OK".into()
+        }
+        _ => "ERR unknown request".into(),
+    };
+    let mut s = s;
+    writeln!(s, "{}", answer)?;
+    Ok(())
+}
+
+struct HolderState {
+    dir: PathBuf,
+    uid: u32,
+    gid: u32,
+    /// `mount-timeout` (0: mounts never go idle)
+    timeout: u64,
+    /// mount point -> its squashfuse
+    children: BTreeMap<PathBuf, Child>,
+    /// mount point -> when a request or a process last used it
+    used: BTreeMap<PathBuf, Instant>,
+}
+
+impl HolderState {
+    /// The pids of the processes in the namespace other than the holder and its squashfuse
+    /// processes. Can't read /proc: one made-up member, so nothing is taken for unused.
+    fn members(&self, me: &str, ns: u64) -> Vec<String> {
+        let ours: Vec<String> = self.children.values().map(|c| c.id().to_string()).collect();
+        let Ok(rd) = fs::read_dir("/proc") else {
+            return vec!["self".into()];
+        };
+        rd.filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|p| p.bytes().all(|b| b.is_ascii_digit()) && p != me && !ours.contains(p))
+            .filter(|p| ns_inode(p, "mnt") == Some(ns))
+            .collect()
+    }
+
+    /// Unmount images no member has used for `timeout` seconds: like a shared mount's idle
+    /// timeout (which squashfuse can't do for a mount it didn't make), so that replaced builds,
+    /// whose image files are deleted but held open, don't stay mounted for as long as the
+    /// holder lives. A process that still had a file open there keeps it (lazy unmount).
+    fn unmount_idle(&mut self, members: &[String]) {
+        if self.timeout == 0 {
+            return;
+        }
+        let mounts: Vec<PathBuf> = self.children.keys().cloned().collect();
+        let in_use = paths_in_use(members, &mounts);
+        let now = Instant::now();
+        for m in &mounts {
+            if in_use.contains(m) {
+                self.used.insert(m.clone(), now);
+            }
+        }
+        let idle: Vec<PathBuf> = mounts
+            .into_iter()
+            .filter(|m| {
+                self.used
+                    .get(m)
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(self.timeout))
+            })
+            .collect();
+        for m in idle {
+            self.drop_mount(&m);
+        }
+    }
+
+    /// Squashfuse processes that ended (idle, or killed): their mounts would only fail
+    /// (ENOTCONN), so detach them; the next request mounts again.
+    fn reap(&mut self) {
+        let ended: Vec<PathBuf> = self
+            .children
+            .iter_mut()
+            .filter_map(|(m, c)| (!matches!(c.try_wait(), Ok(None))).then(|| m.clone()))
+            .collect();
+        for m in ended {
+            detach(&m);
+            self.children.remove(&m);
+        }
+    }
+
+    fn mount(&mut self, sq: &Path, image: &Path, mnt: &Path) -> Result<()> {
+        self.reap();
+        // its idle time starts again: it isn't unmounted just as the command asking for it
+        // starts to use it
+        self.used.insert(mnt.to_path_buf(), Instant::now());
+        if self.children.contains_key(mnt) && state(mnt) == MountState::Mounted {
+            return Ok(());
+        }
+        if !image.is_file() {
+            bail!("image {} is missing", image.display());
+        }
+        if !mnt.is_dir() {
+            bail!("mount point {} is missing", mnt.display());
+        }
+        if state(mnt) != MountState::NotMounted {
+            detach(mnt); // left over (e.g. a squashfuse that was killed)
+        }
+        let fuse = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/fuse")
+            .context("opening /dev/fuse")?;
+        let fd = fuse.as_raw_fd();
+        let c = |s: &str| std::ffi::CString::new(s).map_err(|_| anyhow!("bad path {}", s));
+        let target = c(&mnt.to_string_lossy())?;
+        let opts = c(&format!(
+            "fd={},rootmode=40000,user_id={},group_id={}",
+            fd, self.uid, self.gid
+        ))?;
+        let rc = unsafe {
+            libc::mount(
+                c"cvenv".as_ptr(),
+                target.as_ptr(),
+                c"fuse.squashfuse".as_ptr(),
+                libc::MS_NOSUID | libc::MS_NODEV | libc::MS_RDONLY,
+                opts.as_ptr().cast(),
+            )
+        };
+        if rc != 0 {
+            bail!("mounting failed: {}", std::io::Error::last_os_error());
+        }
+        let log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("squashfuse.log"))?;
+        let mut cmd = Command::new(sq);
+        crate::squash::squashfuse_env(&mut cmd, sq);
+        // (no `-o timeout=`: squashfuse exits at once with it on a mount it didn't make;
+        // `unmount_idle` does that)
+        cmd.arg("-f")
+            .arg(image)
+            .arg(format!("/dev/fd/{}", fd))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log);
+        unsafe {
+            cmd.pre_exec(move || {
+                // the descriptor of the mount is the squashfuse's to serve
+                if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // it serves only this holder's namespace: it goes when the holder does
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                Ok(())
+            });
+        }
+        let child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                detach(mnt);
+                bail!("starting {} failed: {}", sq.display(), e);
+            }
+        };
+        drop(fuse); // the squashfuse holds the connection now
+        self.children.insert(mnt.to_path_buf(), child);
+        // ready once it answers (a dead squashfuse makes this fail, not hang)
+        let probe = mnt.to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(fs::read_dir(&probe).map(|_| ()));
+        });
+        match rx.recv_timeout(Duration::from_secs(20)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => {
+                self.drop_mount(mnt);
+                bail!(
+                    "{} did not serve the image: {} (see {})",
+                    sq.display(),
+                    e,
+                    self.dir.join("squashfuse.log").display()
+                )
+            }
+            Err(_) => {
+                self.drop_mount(mnt);
+                bail!("{} did not answer within 20 s", sq.display())
+            }
+        }
+    }
+
+    fn drop_mount(&mut self, mnt: &Path) {
+        self.used.remove(mnt);
+        if let Some(mut c) = self.children.remove(mnt) {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        detach(mnt);
+    }
+
+    fn shut_down(&mut self) {
+        let mnts: Vec<PathBuf> = self.children.keys().cloned().collect();
+        for m in mnts {
+            self.drop_mount(&m);
+        }
+    }
+}
+
+/// The mount points among `mounts` that processes `pids` use: their program, working or root
+/// directory, an open file or a mapped one (a library) is under one.
+fn paths_in_use(pids: &[String], mounts: &[PathBuf]) -> std::collections::BTreeSet<PathBuf> {
+    let mut used = std::collections::BTreeSet::new();
+    let mut note = |p: &Path| {
+        if let Some(m) = mounts.iter().find(|m| p.starts_with(m)) {
+            used.insert(m.clone());
+        }
+    };
+    for pid in pids {
+        let base = PathBuf::from(format!("/proc/{}", pid));
+        for l in ["exe", "cwd", "root"] {
+            if let Ok(t) = fs::read_link(base.join(l)) {
+                note(&t);
+            }
+        }
+        if let Ok(rd) = fs::read_dir(base.join("fd")) {
+            for e in rd.filter_map(|e| e.ok()) {
+                if let Ok(t) = fs::read_link(e.path()) {
+                    note(&t);
+                }
+            }
+        }
+        if let Ok(maps) = fs::read_to_string(base.join("maps")) {
+            for p in maps_paths(&maps) {
+                note(Path::new(p));
+            }
+        }
+    }
+    used
+}
+
+/// The file paths in a /proc/PID/maps table.
+fn maps_paths(maps: &str) -> impl Iterator<Item = &str> {
+    maps.lines()
+        .filter_map(|l| l.split_whitespace().nth(5))
+        .filter(|p| p.starts_with('/'))
+}
+
+fn detach(mnt: &Path) {
+    if let Ok(t) = std::ffi::CString::new(mnt.to_string_lossy().as_bytes()) {
+        unsafe {
+            libc::umount2(t.as_ptr(), libc::MNT_DETACH);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holders_are_per_user_unless_a_slurm_step_would_kill_them() {
+        assert_eq!(holder_key(true, Some("12"), Some("0")), "user");
+        assert_eq!(holder_key(true, None, None), "user");
+        assert_eq!(holder_key(false, None, None), "user");
+        assert_eq!(holder_key(false, Some("12"), Some("3")), "job12.3");
+        assert_eq!(holder_key(false, Some("12"), None), "job12.0");
+    }
+
+    #[test]
+    fn fuse_mounts_reads_mountinfo() {
+        let t = "36 25 0:32 / /proc rw - proc proc rw\n\
+                 112 111 0:51 / /m/a\\040b rw,nosuid - fuse.squashfuse cvenv rw,user_id=1\n\
+                 113 111 0:52 / /m/c rw - fuse.sshfs x rw\n";
+        assert_eq!(fuse_mounts(t), vec![PathBuf::from("/m/a b")]);
+    }
+
+    #[test]
+    fn pongs_name_the_holder_and_its_namespace() {
+        assert_eq!(parse_pong("PONG 12 4026532"), Some((12, 4026532)));
+        assert_eq!(parse_pong("PONG 12"), None);
+        assert_eq!(parse_pong("PONG 12 x"), None);
+        assert_eq!(parse_pong("ERR no"), None);
+    }
+
+    #[test]
+    fn user_managers_and_the_init_namespace_are_recognized() {
+        assert!(is_user_manager(b"/lib/systemd/systemd\0--user\0"));
+        assert!(is_user_manager(b"systemd\0--user\0"));
+        assert!(!is_user_manager(b"/lib/systemd/systemd\0--system\0"));
+        assert!(!is_user_manager(b"/usr/bin/systemd-run\0--user\0"));
+        assert!(is_init_uid_map("         0          0 4294967295\n"));
+        assert!(!is_init_uid_map("     25549      25549          1\n"));
+    }
+
+    #[test]
+    fn only_refusals_of_user_namespaces_are_remembered() {
+        assert!(refused(
+            "creating a user namespace failed: Operation not permitted"
+        ));
+        assert!(refused(
+            "mounting failed: Operation not permitted (os error 1)"
+        ));
+        assert!(!refused("the private mount holder did not start (see x)"));
+        assert!(!refused("systemd-run failed: Unit already exists"));
+    }
+
+    #[test]
+    fn mapped_files_are_read_from_maps() {
+        let maps = "7f00-7f01 r-xp 00000000 00:33 12 /m/b1/lib/libtorch.so\n\
+                    7f02-7f03 rw-p 00000000 00:00 0 \n\
+                    7ffd-7ffe rw-p 00000000 00:00 0 [stack]\n";
+        assert_eq!(
+            maps_paths(maps).collect::<Vec<_>>(),
+            ["/m/b1/lib/libtorch.so"]
+        );
+    }
+
+    #[test]
+    fn a_process_uses_the_mounts_its_files_are_in() {
+        let me = std::process::id().to_string();
+        let cwd = std::env::current_dir().unwrap();
+        let mounts = vec![PathBuf::from("/no/such/mount"), cwd.clone()];
+        let used = paths_in_use(&[me], &mounts);
+        assert!(used.contains(&cwd));
+        assert!(!used.contains(Path::new("/no/such/mount")));
+    }
+
+    #[test]
+    fn this_process_counts_its_threads() {
+        assert!(threads() >= 1);
+    }
+}
