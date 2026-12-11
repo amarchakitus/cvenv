@@ -891,7 +891,8 @@ fn handle(
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut line = String::new();
     BufReader::new(&s).read_line(&mut line)?;
-    let line = line.trim_end();
+    // (only the line end: a path may end in a space)
+    let line = line.trim_end_matches(['\r', '\n']);
     let fields: Vec<&str> = line.split('\t').collect();
     let answer = match fields.as_slice() {
         ["PING"] => pong.to_string(),
@@ -968,7 +969,13 @@ impl HolderState {
     /// The pids of the processes in the namespace other than the holder and its squashfuse
     /// processes. None: /proc can't be read (then nothing may be taken for unused).
     fn members(&self, me: &str, ns: u64) -> Option<Vec<String>> {
-        let ours: Vec<String> = self.children.values().map(|c| c.id().to_string()).collect();
+        // (its squashfuse processes: also those of lazily detached mounts)
+        let ours: Vec<String> = self
+            .children
+            .values()
+            .chain(&self.detached)
+            .map(|c| c.id().to_string())
+            .collect();
         let rd = fs::read_dir("/proc").ok()?;
         Some(
             rd.filter_map(|e| e.ok())
@@ -1003,8 +1010,10 @@ impl HolderState {
                     .is_none_or(|t| t.elapsed() >= Duration::from_secs(self.timeout))
             })
             .collect();
+        // lazily: a file opened there after the scan still reads; its squashfuse ends with
+        // the last one (`reap`)
         for m in idle {
-            self.drop_mount(&m);
+            self.detach_lazily(&m);
         }
     }
 
@@ -1071,6 +1080,11 @@ impl HolderState {
             "fd={},rootmode=40000,user_id={},group_id={}",
             fd, self.uid, self.gid
         ))?;
+        // (before mounting: a mount without its squashfuse would be left stale)
+        let log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("squashfuse.log"))?;
         let rc = unsafe {
             libc::mount(
                 c"cvenv".as_ptr(),
@@ -1083,10 +1097,6 @@ impl HolderState {
         if rc != 0 {
             bail!("mounting failed: {}", std::io::Error::last_os_error());
         }
-        let log = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join("squashfuse.log"))?;
         let mut cmd = Command::new(sq);
         crate::squash::squashfuse_env(&mut cmd, sq);
         // (no `-o timeout=`: squashfuse exits at once with it on a mount it didn't make;
@@ -1228,11 +1238,18 @@ fn environ_paths(env: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// The file paths in a /proc/PID/maps table.
+/// The file paths in a /proc/PID/maps table: the sixth column runs to the end of the line
+/// (a path may contain spaces).
 fn maps_paths(maps: &str) -> impl Iterator<Item = &str> {
-    maps.lines()
-        .filter_map(|l| l.split_whitespace().nth(5))
-        .filter(|p| p.starts_with('/'))
+    maps.lines().filter_map(|l| {
+        let mut rest = l;
+        for _ in 0..5 {
+            rest = rest.trim_start();
+            rest = &rest[rest.find(char::is_whitespace)?..];
+        }
+        let path = rest.trim_start();
+        path.starts_with('/').then_some(path)
+    })
 }
 
 fn detach(mnt: &Path) {
@@ -1298,10 +1315,11 @@ mod tests {
     fn mapped_files_are_read_from_maps() {
         let maps = "7f00-7f01 r-xp 00000000 00:33 12 /m/b1/lib/libtorch.so\n\
                     7f02-7f03 rw-p 00000000 00:00 0 \n\
-                    7ffd-7ffe rw-p 00000000 00:00 0 [stack]\n";
+                    7ffd-7ffe rw-p 00000000 00:00 0 [stack]\n\
+                    7f04-7f05 r--p 00000000 00:33 13     /x/my env/b1/lib/libfoo.so\n";
         assert_eq!(
             maps_paths(maps).collect::<Vec<_>>(),
-            ["/m/b1/lib/libtorch.so"]
+            ["/m/b1/lib/libtorch.so", "/x/my env/b1/lib/libfoo.so"]
         );
     }
 
