@@ -95,6 +95,16 @@ pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
             Ok(())
         }
     };
+    // `cvenv share` (not a reapply after builds): release idle shared mounts of the owner's
+    // first, so their mount points (a wrap-install stub, too) can change. Only then: programs
+    // outside cvenv may be reading a wrap-install mount.
+    if verbose {
+        for mp in &mount_points {
+            if squash::state(mp) == MountState::Mounted {
+                squash::unmount(mp, false);
+            }
+        }
+    }
     for t in &targets {
         if squash::state(t) != MountState::NotMounted {
             warn_hint(
@@ -144,10 +154,30 @@ pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
                     mp.display()
                 ));
             }
+        } else if squash::state(mp) == MountState::Foreign {
+            warn(&format!(
+                "the mount point {} is mounted by {} on this node: {} can't mount the image \
+                 there until it is opened to them (run `cvenv share` again once it isn't)",
+                mp.display(),
+                squash::mounted_by(mp),
+                who
+            ));
+        } else if squash::state(mp) != MountState::NotMounted {
+            warn_hint(
+                &format!(
+                    "the mount point {} is in use on this node: {} can't mount the image there \
+                     until it is opened to them",
+                    mp.display(),
+                    who
+                ),
+                &format!(
+                    "`cvenv unmount --env {}` once nothing uses it, then `cvenv share` again",
+                    e.selector()
+                ),
+            );
         } else {
             warn(&format!(
-                "could not open the mount point {} to {} (mounted on this node?); others can't \
-                 mount the image until it is",
+                "could not open the mount point {} to {}; others can't mount the image",
                 mp.display(),
                 who
             ));

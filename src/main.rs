@@ -33,7 +33,7 @@ use cmd::activate::{cmd_activate, cmd_deactivate};
 use cmd::cache::cmd_cache;
 use cmd::config::cmd_config;
 use cmd::init::cmd_init;
-use cmd::manage::{cmd_move, cmd_register, cmd_share, cmd_unregister};
+use cmd::manage::{cmd_move, cmd_register, cmd_share, cmd_unmount, cmd_unregister};
 use cmd::shim::shim_main;
 use cmd::status::{cmd_envs, cmd_info};
 use cmd::work::{cmd_add_remove, cmd_list, cmd_run, cmd_shell, cmd_task};
@@ -72,9 +72,11 @@ Managing envs:
   share         Share an env with your group (or everyone)
   register      Add an existing env (e.g. a colleague's) to your registry
   unregister    Forget an env, optionally deleting its files
+  unmount       Unmount an env's image on this node (alias: umount)
 
 Setup:
   config        Show or change settings
+  cache         Show, prune or clean the package cache of builds
   self-update   Update cvenv to the latest release
   shell-init    Print the shell integration for ~/.bashrc (bash, zsh)
   agent-guide   Print the usage guide for AI coding agents
@@ -293,6 +295,16 @@ enum Cmd {
     /// Move an env directory
     #[command(alias = "mv")]
     Move { name: String, dest: String },
+    /// Unmount an env's image on this node (and its companions'), if nothing uses it
+    #[command(alias = "umount")]
+    Unmount {
+        #[arg(long, short = 'n')]
+        env: Option<String>,
+        /// Unmount even if in use: programs using it keep the files they have open but can't
+        /// open others there (e.g. import a module); new commands mount it again
+        #[arg(long)]
+        lazy: bool,
+    },
     /// Forget an env
     Unregister {
         name: String,
@@ -517,6 +529,7 @@ fn dispatch(argv: &[String]) -> Result<()> {
         Cmd::Activate { name } => cmd_activate(name.as_deref()),
         Cmd::Deactivate => cmd_deactivate(),
         Cmd::Move { name, dest } => cmd_move(&name, &dest),
+        Cmd::Unmount { env, lazy } => cmd_unmount(env.as_deref(), lazy),
         Cmd::Unregister { name, delete, yes } => cmd_unregister(&name, delete, yes),
         Cmd::Cache { action } => cmd_cache(action),
         Cmd::Config { action } => cmd_config(action),

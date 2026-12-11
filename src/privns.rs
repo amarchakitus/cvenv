@@ -369,17 +369,7 @@ fn find_or_start_holder(inside: bool) -> Result<Holder> {
 /// the command that joined it used), the one that reports this mount namespace.
 fn own_namespace_holder() -> Result<Holder> {
     let me = ns_inode("self", "mnt");
-    let root = crate::build::build_tmp_path();
-    let prefix = format!("ns-{}-", hostname());
-    let dirs = fs::read_dir(&root)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
-                .map(|e| e.path())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    for dir in dirs {
+    for dir in holder_dirs() {
         if let Some((pid, ns)) = alive(&dir, HOLDER_WAIT) {
             if Some(ns) == me {
                 return Ok(Holder { pid, ns, dir });
@@ -387,6 +377,20 @@ fn own_namespace_holder() -> Result<Holder> {
         }
     }
     bail!("this process runs in a user namespace, but not in a cvenv one (or its holder is gone)")
+}
+
+/// The directories of every holder of this user on this node (whatever their key: the user's,
+/// or job steps' without systemd).
+fn holder_dirs() -> Vec<PathBuf> {
+    let prefix = format!("ns-{}-", hostname());
+    fs::read_dir(crate::build::build_tmp_path())
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+                .map(|e| e.path())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The pid of the holder in `dir` and the inode of its mount namespace, if it runs and answers
@@ -573,21 +577,56 @@ fn join(holder: &Holder) -> Result<()> {
     Ok(())
 }
 
+/// What `cvenv unmount` did to a private mount.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unmounted {
+    Done,
+    /// a process in the namespace uses it
+    Busy,
+    /// not mounted in this user's namespace on this node (or there is none)
+    NotMounted,
+}
+
+/// Unmount `mnt` from this user's private namespace on this node (from outside it): only if
+/// nothing uses it, or with `lazy` detached at once (what still has files open there keeps
+/// them).
+pub fn unmount_private(mnt: &Path, lazy: bool) -> Result<Unmounted> {
+    let req = format!(
+        "{}\t{}",
+        if lazy { "UNMOUNT_LAZY" } else { "UNMOUNT_IDLE" },
+        mnt.display()
+    );
+    // every holder of this node: a job step's may have it too
+    let mut out = Unmounted::NotMounted;
+    for dir in holder_dirs() {
+        if alive(&dir, Duration::from_secs(5)).is_none() {
+            continue;
+        }
+        match request(&dir, &req, HOLDER_WAIT)?.as_str() {
+            "OK" if out != Unmounted::Busy => out = Unmounted::Done,
+            "OK" | "NOT_MOUNTED" => {}
+            "BUSY" => out = Unmounted::Busy,
+            r => bail!("{}", r.strip_prefix("ERR ").unwrap_or(r)),
+        }
+    }
+    Ok(out)
+}
+
 /// The mount points (resolved) of this user's holder on this node, as seen from the node's
 /// mount namespace (for `cvenv info` and the cleanup of old mount points).
 pub fn holder_mounts() -> Vec<PathBuf> {
     if in_user_namespace() {
         return vec![]; // its /proc entry is hidden from here; `state` sees the mounts anyway
     }
-    let Ok(dir) = holder_dir(usable_systemd().is_some()) else {
-        return vec![];
-    };
-    let Some((pid, _)) = alive(&dir, Duration::from_secs(5)) else {
-        return vec![];
-    };
-    fs::read_to_string(format!("/proc/{}/mountinfo", pid))
-        .map(|t| fuse_mounts(&t))
-        .unwrap_or_default()
+    let mut out = vec![];
+    for dir in holder_dirs() {
+        if let Some((pid, _)) = alive(&dir, Duration::from_secs(5)) {
+            if let Ok(t) = fs::read_to_string(format!("/proc/{}/mountinfo", pid)) {
+                out.extend(fuse_mounts(&t));
+            }
+        }
+    }
+    out
 }
 
 /// The mount points of `fuse.squashfuse*` mounts in a mountinfo table.
@@ -635,6 +674,7 @@ pub fn holder_main(args: &[String]) -> Result<()> {
         timeout,
         children: BTreeMap::new(),
         used: BTreeMap::new(),
+        detached: vec![],
     }));
     let mounter = start_mounter(state.clone());
     let res = serve(&state, &mounter, &listener, timeout);
@@ -773,8 +813,38 @@ fn handle(
             }
         }
         ["UNMOUNT", mnt] => {
-            state.lock().unwrap().drop_mount(Path::new(mnt));
+            state
+                .lock()
+                .unwrap()
+                .drop_mount(&crate::squash::canon(Path::new(mnt)));
             "OK".into()
+        }
+        // `cvenv unmount`: only if no process in the namespace uses it, or (lazy) detached
+        // at once, its squashfuse serving those that still do
+        ["UNMOUNT_IDLE", mnt] | ["UNMOUNT_LAZY", mnt] => {
+            let mnt = crate::squash::canon(Path::new(mnt));
+            let mut st = state.lock().unwrap();
+            // just handed out: the command that asked may not use it yet
+            let recent = st
+                .used
+                .get(&mnt)
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(3));
+            if !st.children.contains_key(&mnt) {
+                "NOT_MOUNTED".into()
+            } else if fields[0] == "UNMOUNT_LAZY" {
+                st.detach_lazily(&mnt);
+                "OK".into()
+            } else {
+                let me = std::process::id().to_string();
+                let ns = ns_inode("self", "mnt").unwrap_or(0);
+                let members = st.members(&me, ns);
+                if recent || paths_in_use(&members, std::slice::from_ref(&mnt)).contains(&mnt) {
+                    "BUSY".into()
+                } else {
+                    st.drop_mount(&mnt);
+                    "OK".into()
+                }
+            }
         }
         _ => "ERR unknown request".into(),
     };
@@ -793,6 +863,9 @@ struct HolderState {
     children: BTreeMap<PathBuf, Child>,
     /// mount point -> when a request or a process last used it
     used: BTreeMap<PathBuf, Instant>,
+    /// squashfuse processes of lazily detached mounts: they serve open files until the last
+    /// one closes, then end
+    detached: Vec<Child>,
 }
 
 impl HolderState {
@@ -842,6 +915,8 @@ impl HolderState {
     /// Squashfuse processes that ended (idle, or killed): their mounts would only fail
     /// (ENOTCONN), so detach them; the next request mounts again.
     fn reap(&mut self) {
+        self.detached
+            .retain_mut(|c| matches!(c.try_wait(), Ok(None)));
         let ended: Vec<PathBuf> = self
             .children
             .iter_mut()
@@ -855,6 +930,9 @@ impl HolderState {
 
     fn mount(&mut self, sq: &Path, image: &Path, mnt: &Path) -> Result<()> {
         self.reap();
+        // mounts are known by their resolved path: what /proc shows of the processes using
+        // them, and what `cvenv unmount` asks for (a mount root may lead through a link)
+        let mnt = &crate::squash::canon(mnt);
         // its idle time starts again: it isn't unmounted just as the command asking for it
         // starts to use it
         self.used.insert(mnt.to_path_buf(), Instant::now());
@@ -952,6 +1030,16 @@ impl HolderState {
         }
     }
 
+    /// Detach `mnt` (new lookups no longer reach it) but leave its squashfuse to serve the
+    /// files still open there.
+    fn detach_lazily(&mut self, mnt: &Path) {
+        self.used.remove(mnt);
+        detach(mnt);
+        if let Some(c) = self.children.remove(mnt) {
+            self.detached.push(c);
+        }
+    }
+
     fn drop_mount(&mut self, mnt: &Path) {
         self.used.remove(mnt);
         if let Some(mut c) = self.children.remove(mnt) {
@@ -966,11 +1054,17 @@ impl HolderState {
         for m in mnts {
             self.drop_mount(&m);
         }
+        for mut c in self.detached.drain(..) {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
 }
 
 /// The mount points among `mounts` that processes `pids` use: their program, working or root
-/// directory, an open file or a mapped one (a library) is under one.
+/// directory, an open file or a mapped one (a library) is under one, or their environment
+/// points into one (a `cvenv shell` at its prompt has nothing open there, but its PATH leads
+/// there).
 fn paths_in_use(pids: &[String], mounts: &[PathBuf]) -> std::collections::BTreeSet<PathBuf> {
     let mut used = std::collections::BTreeSet::new();
     let mut note = |p: &Path| {
@@ -997,8 +1091,30 @@ fn paths_in_use(pids: &[String], mounts: &[PathBuf]) -> std::collections::BTreeS
                 note(Path::new(p));
             }
         }
+        if let Ok(env) = fs::read(base.join("environ")) {
+            for p in environ_paths(&env) {
+                note(Path::new(&p));
+            }
+        }
     }
     used
+}
+
+/// The absolute paths in a /proc/PID/environ block: each value, and each part of a
+/// `:`-separated one (PATH, LD_LIBRARY_PATH, ...).
+fn environ_paths(env: &[u8]) -> Vec<String> {
+    env.split(|&b| b == 0)
+        .filter_map(|kv| {
+            let kv = String::from_utf8_lossy(kv);
+            kv.split_once('=').map(|(_, v)| v.to_string())
+        })
+        .flat_map(|v| {
+            v.split(':')
+                .filter(|p| p.starts_with('/'))
+                .map(String::from)
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// The file paths in a /proc/PID/maps table.
@@ -1086,6 +1202,15 @@ mod tests {
         let used = paths_in_use(&[me], &mounts);
         assert!(used.contains(&cwd));
         assert!(!used.contains(Path::new("/no/such/mount")));
+    }
+
+    #[test]
+    fn paths_in_an_environment() {
+        let env = b"PATH=/m/b1/env/bin:/usr/bin\0HOME=/home/me\0EMPTY=\0LANG=C\0";
+        assert_eq!(
+            environ_paths(env),
+            ["/m/b1/env/bin", "/usr/bin", "/home/me"]
+        );
     }
 
     #[test]
