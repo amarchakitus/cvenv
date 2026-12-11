@@ -1050,49 +1050,11 @@ pub fn check(e: &Env, aud: &Audience, update: bool, planned: Option<&Path>) -> V
             });
         }
     }
-    if let Some(mp) = e.meta().and_then(|m| {
-        if e.kind == Kind::WrapInstall {
-            m.install_path
-        } else {
-            m.mount_dir
-        }
-    }) {
-        if squashfuse {
-            // sharing opens `<mount-root>/<id>` and the mount root where they are yours
-            let fixed: Vec<PathBuf> = if e.kind == Kind::WrapInstall {
-                vec![]
-            } else {
-                mp.ancestors()
-                    .skip(1)
-                    .take(2)
-                    .filter(|d| opened_by_sharing(d, aud))
-                    .map(Path::to_path_buf)
-                    .collect()
-            };
-            let blocked = blocked_on_the_way(&mp, aud, &fixed);
-            // (a wrap-install env is mounted at its original tree: a rebuild doesn't move it)
-            let movable = e.kind != Kind::WrapInstall;
-            out.push(Check {
-                what: "the image's mount point",
-                problem: blocked_problem(&blocked, aud).map(|(msg, fix)| {
-                    if !movable {
-                        return (msg, fix);
-                    }
-                    (
-                        msg,
-                        format!(
-                            "{}; or mount it where they can: `cvenv share {} --rebuild` (after \
-                             `cvenv config set mount-root DIR` if they can't reach {} either)",
-                            fix,
-                            e.selector(),
-                            squash::mount_root().display()
-                        ),
-                    )
-                }),
-                path: mp,
-                minor: false,
-            });
-        }
+    out.extend(mount_point_check(e, e, aud, MOUNT_POINT));
+    // a companion's image may still be mounted where they can't reach (built under an older
+    // mount root); `--rebuild` moves those too
+    for c in crate::companion::existing(e) {
+        out.extend(mount_point_check(&c, e, aud, COMPANION_MOUNT_POINT));
     }
     if e.is_pixi() && !e.manifest_inside() && e.companion_of.is_none() {
         let md = e.manifest_dir();
@@ -1120,6 +1082,65 @@ pub fn check(e: &Env, aud: &Audience, update: bool, planned: Option<&Path>) -> V
         });
     }
     out
+}
+
+/// `what` of the check of the env's own mount point, and of a companion's (`--rebuild` fixes
+/// both).
+pub const MOUNT_POINT: &str = "the image's mount point";
+pub const COMPANION_MOUNT_POINT: &str = "a companion image's mount point";
+
+/// Whether `aud` can reach the mount point of `env`'s image (`env` itself, or a companion of
+/// `primary`'s). None: it has none (not a built squashfuse env).
+fn mount_point_check(
+    env: &Env,
+    primary: &Env,
+    aud: &Audience,
+    what: &'static str,
+) -> Option<Check> {
+    if env.backend() != Backend::Squashfuse || !env.built() {
+        return None;
+    }
+    let mp = env.meta().and_then(|m| {
+        if env.kind == Kind::WrapInstall {
+            m.install_path
+        } else {
+            m.mount_dir
+        }
+    })?;
+    // sharing opens `<mount-root>/<id>` and the mount root where they are yours
+    let fixed: Vec<PathBuf> = if env.kind == Kind::WrapInstall {
+        vec![]
+    } else {
+        mp.ancestors()
+            .skip(1)
+            .take(2)
+            .filter(|d| opened_by_sharing(d, aud))
+            .map(Path::to_path_buf)
+            .collect()
+    };
+    let blocked = blocked_on_the_way(&mp, aud, &fixed);
+    // (a wrap-install env is mounted at its original tree: a rebuild doesn't move it)
+    let movable = env.kind != Kind::WrapInstall;
+    Some(Check {
+        what,
+        problem: blocked_problem(&blocked, aud).map(|(msg, fix)| {
+            if !movable {
+                return (msg, fix);
+            }
+            (
+                msg,
+                format!(
+                    "{}; or mount it where they can: `cvenv share {} --rebuild` (after \
+                     `cvenv config set mount-root DIR` if they can't reach {} either)",
+                    fix,
+                    primary.selector(),
+                    squash::mount_root().display()
+                ),
+            )
+        }),
+        path: mp,
+        minor: false,
+    })
 }
 
 /// Whether `aud` could reach a mount root `root` once shared: the directories on the way, and
