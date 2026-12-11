@@ -52,7 +52,8 @@ process there has used it for `mount-timeout` seconds (default 600; 0: never), a
 nothing uses the namespace. When your systemd user instance runs on the node (in the same mount
 namespace as the job: not where Slurm gives each job its own `/tmp`) it is started through
 `systemd-run --user`, so it outlives the Slurm job that started it; otherwise each Slurm job
-step gets its own.
+step gets its own. cvenv commands run in another user namespace (a container's, a sandbox's)
+get one of their own, started from inside it.
 
 Private mounts need unprivileged user namespaces and a squashfuse built for FUSE 3. Where they
 don't work, cvenv uses shared mounts instead (`CVENV_DEBUG=1` says why). Inside a private
@@ -65,8 +66,9 @@ namespace:
   users show as owned by `nobody`. Your own files and group permissions work as usual, but a
   file can only be given your primary group there: `chgrp` (or `rsync -a`, `cp -p`) to another
   group fails, and every other group shows as `nogroup`. Run those outside cvenv commands, and
-  `cvenv share` too: it refuses to run inside one, and a rebuild run inside one doesn't
-  re-apply the env's sharing (it says so).
+  `cvenv share` too: it refuses to run inside one (or in any user namespace that doesn't map
+  all your groups), and a rebuild run inside one doesn't re-apply the env's sharing (it says
+  so).
 - A path into the mount point works only for processes started by a cvenv command (and their
   children): use the shim (`<env>/.cvenv/bin/python`) in a Jupyter kernel spec or a job script.
 
