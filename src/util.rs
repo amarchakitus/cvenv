@@ -512,6 +512,14 @@ pub fn read_optional_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
+    // Serde also accepts positional arrays for structs, including [] for a registry.
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        crate::bail_hint!(
+            "repair or restore the file",
+            "expected a JSON object in {}",
+            path.display()
+        );
+    }
     serde_json::from_slice(&bytes).map(Some).map_err(|err| {
         crate::util::hinted(
             format!("invalid JSON in {}: {}", path.display(), err),
