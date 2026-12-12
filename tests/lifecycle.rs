@@ -277,7 +277,7 @@ fn broken_registry_blocks_creation_before_workspace_changes() {
     let ctx = TestCtx::new("invalid-registry");
     ctx.install_fake_pixi();
     let path = ctx.config.join("registry.json");
-    for bad in [r#"{"envs":{"#, r#"{"envs":false}"#] {
+    for bad in ["[]", r#"{"envs":{"#, r#"{"envs":false}"#] {
         fs::write(&path, bad).unwrap();
         let result = ctx.run(&["init", "newenv"]);
         result.assert_fail();
