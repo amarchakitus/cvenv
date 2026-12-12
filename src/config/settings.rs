@@ -7,7 +7,7 @@ use anyhow::{bail, Result};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ValueKind {
+pub(crate) enum ValueKind {
     Text,
     Path,
     Backend,
@@ -19,19 +19,19 @@ pub enum ValueKind {
 }
 
 impl ValueKind {
-    pub fn supports_auto(self) -> bool {
+    pub(crate) fn supports_auto(self) -> bool {
         matches!(self, Self::Backend | Self::Compression | Self::MountMode)
     }
 }
 
-pub struct Setting {
+pub(crate) struct Setting {
     pub key: &'static str,
     pub env: &'static str,
     pub kind: ValueKind,
     description: &'static str,
 }
 
-pub const KEYS: &[Setting] = &[
+pub(crate) const KEYS: &[Setting] = &[
     Setting {
         key: "store",
         env: "CVENV_STORE",
@@ -154,35 +154,35 @@ pub const KEYS: &[Setting] = &[
     },
 ];
 
-pub fn setting(key: &str) -> Option<&'static Setting> {
+pub(crate) fn setting(key: &str) -> Option<&'static Setting> {
     KEYS.iter().find(|s| s.key == key)
 }
 
 const DEFAULT_MOUNT_TIMEOUT: u64 = 600;
-pub const DEFAULT_MOUNT_RETENTION_DAYS: u64 = 14;
-pub const DEFAULT_CACHE_RETENTION_DAYS: u64 = 30;
+pub(crate) const DEFAULT_MOUNT_RETENTION_DAYS: u64 = 14;
+pub(crate) const DEFAULT_CACHE_RETENTION_DAYS: u64 = 30;
 const DEFAULT_TMP: &str = "/tmp";
 
-pub fn mount_timeout() -> u64 {
+pub(crate) fn mount_timeout() -> u64 {
     super::value("mount-timeout")
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(DEFAULT_MOUNT_TIMEOUT)
 }
 
-pub fn mount_retention() -> std::time::Duration {
+pub(crate) fn mount_retention() -> std::time::Duration {
     let days = super::value("mount-retention")
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_MOUNT_RETENTION_DAYS);
     std::time::Duration::from_secs(days.saturating_mul(86400))
 }
 
-pub fn build_tmpdir() -> PathBuf {
+pub(crate) fn build_tmpdir() -> PathBuf {
     super::value("build-tmpdir")
         .map(|v| expand(&v))
         .unwrap_or_else(|| DEFAULT_TMP.into())
 }
 
-pub fn backend() -> Result<Option<Backend>> {
+pub(crate) fn backend() -> Result<Option<Backend>> {
     let Some(v) = super::value("backend") else {
         return Ok(None);
     };
@@ -201,7 +201,7 @@ pub fn backend() -> Result<Option<Backend>> {
 /// mount through systemd if the user's instance runs, else directly. Private: only private
 /// namespaces. Systemd, Direct: only shared mounts, started that way.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum MountMode {
+pub(crate) enum MountMode {
     Auto,
     Private,
     Systemd,
@@ -220,7 +220,7 @@ impl MountMode {
     }
 }
 
-pub fn mount_mode() -> Result<MountMode> {
+pub(crate) fn mount_mode() -> Result<MountMode> {
     let value = super::value("mount-mode")
         .unwrap_or_default()
         .trim()
@@ -234,7 +234,7 @@ pub fn mount_mode() -> Result<MountMode> {
 }
 
 impl Setting {
-    pub fn description(&self) -> String {
+    pub(crate) fn description(&self) -> String {
         let text = self.description;
         match self.key {
             "cache-retention" => {
@@ -247,7 +247,7 @@ impl Setting {
         }
     }
 
-    pub fn validate(&self, v: &str) -> Result<()> {
+    pub(crate) fn validate(&self, v: &str) -> Result<()> {
         let (key, kind) = (self.key, self.kind);
         let t = v.trim().to_lowercase();
         if t.is_empty() && kind != ValueKind::Text {
@@ -284,7 +284,7 @@ impl Setting {
 
     /// What an unset key means here, and whether that was detected on this node (a tool found)
     /// rather than a fixed default.
-    pub fn default_description(&self) -> (String, bool) {
+    pub(crate) fn default_description(&self) -> (String, bool) {
         let key = self.key;
         let found = |p: Option<PathBuf>| match p {
             Some(p) => (p.display().to_string(), true),

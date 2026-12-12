@@ -339,11 +339,11 @@ fn next_steps(name: &str, empty: bool, hooked: bool) -> String {
 }
 
 /// `cvenv init` argument that is a directory rather than an env name.
-pub(crate) fn looks_like_path(s: &str) -> bool {
+fn looks_like_path(s: &str) -> bool {
     s == "." || s == ".." || s.starts_with('~') || s.contains('/')
 }
 
-pub(crate) fn inside_git_repo(dir: &Path) -> bool {
+fn inside_git_repo(dir: &Path) -> bool {
     Command::new("git")
         .args(["rev-parse", "--is-inside-work-tree"])
         .current_dir(dir)
@@ -366,7 +366,7 @@ fn host_pixi_cmd(pixi: &Path) -> Command {
 /// `manifest` (pixi.toml text) with `cuda = "<ver>"` in `[system-requirements]`, added to an
 /// existing table (e.g. from `pixi init --import`) or as a new one. None: cuda is already set.
 /// Edits the text, so the file's layout and comments stay.
-pub(crate) fn with_cuda_requirement(manifest: &str, ver: &str) -> Option<String> {
+fn with_cuda_requirement(manifest: &str, ver: &str) -> Option<String> {
     let value = toml::Value::String(ver.to_string()).to_string();
     let lines: Vec<&str> = manifest.lines().collect();
     let header = |l: &str| l.trim().starts_with('[');
@@ -402,7 +402,7 @@ pub(crate) fn with_cuda_requirement(manifest: &str, ver: &str) -> Option<String>
 }
 
 /// Requirement specs from a pip requirements file (follows -r includes).
-pub(crate) fn parse_requirements(file: &Path, out: &mut Vec<String>, depth: usize) -> Result<()> {
+fn parse_requirements(file: &Path, out: &mut Vec<String>, depth: usize) -> Result<()> {
     if depth > 10 {
         bail!(
             "requirements includes nested too deeply at {}",
@@ -460,7 +460,7 @@ pub(crate) fn parse_requirements(file: &Path, out: &mut Vec<String>, depth: usiz
     Ok(())
 }
 
-pub(crate) fn import_requirements(manifest: &Path, file: &Path, python: &str) -> Result<()> {
+fn import_requirements(manifest: &Path, file: &Path, python: &str) -> Result<()> {
     let mut specs = vec![];
     parse_requirements(file, &mut specs, 0)?;
     let pixi = find_pixi()?;

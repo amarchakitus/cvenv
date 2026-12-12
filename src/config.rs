@@ -9,14 +9,14 @@ use std::sync::OnceLock;
 
 mod settings;
 #[cfg(test)]
-pub use settings::DEFAULT_MOUNT_RETENTION_DAYS;
-pub use settings::{
+pub(crate) use settings::DEFAULT_MOUNT_RETENTION_DAYS;
+pub(crate) use settings::{
     backend, build_tmpdir, mount_mode, mount_retention, mount_timeout, setting, MountMode,
     ValueKind, DEFAULT_CACHE_RETENTION_DAYS, KEYS,
 };
 
 /// The `Keys:` section of `cvenv config --help`, from `KEYS`.
-pub fn keys_help() -> String {
+pub(crate) fn keys_help() -> String {
     let w = KEYS.iter().map(|k| k.key.len()).max().unwrap_or(0);
     let mut s = String::from("Keys:\n");
     for setting in KEYS {
@@ -35,7 +35,7 @@ pub fn keys_help() -> String {
     crate::style::help(crate::style::enabled(std::io::stdout()), &s)
 }
 
-pub fn config_dir() -> PathBuf {
+pub(crate) fn config_dir() -> PathBuf {
     if let Ok(d) = std::env::var("CVENV_CONFIG_DIR") {
         if !d.is_empty() {
             return expand(&d);
@@ -49,16 +49,16 @@ pub fn config_dir() -> PathBuf {
     base.join("cvenv")
 }
 
-pub fn config_path() -> PathBuf {
+pub(crate) fn config_path() -> PathBuf {
     config_dir().join("config.json")
 }
 
-pub fn registry_path() -> PathBuf {
+pub(crate) fn registry_path() -> PathBuf {
     config_dir().join("registry.json")
 }
 
 /// The running cvenv binary (resolved).
-pub fn exe_path() -> PathBuf {
+pub(crate) fn exe_path() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|p| std::fs::canonicalize(p).ok())
@@ -66,7 +66,7 @@ pub fn exe_path() -> PathBuf {
 }
 
 /// Repository checkout containing the binary (`<repo>/bin/cvenv`), if any.
-pub fn repo_dir() -> Option<PathBuf> {
+pub(crate) fn repo_dir() -> Option<PathBuf> {
     let exe = exe_path();
     let repo = exe.parent()?.parent()?.to_path_buf();
     if repo.join("etc").is_dir() || repo.join("Cargo.toml").is_file() {
@@ -203,7 +203,7 @@ fn parse_install_conf(text: &str) -> BTreeMap<String, String> {
     m
 }
 
-pub fn install_conf() -> &'static BTreeMap<String, String> {
+fn install_conf() -> &'static BTreeMap<String, String> {
     static CONF: OnceLock<BTreeMap<String, String>> = OnceLock::new();
     CONF.get_or_init(|| {
         repo_dir()
@@ -217,12 +217,12 @@ fn install_key(key: &str) -> String {
     format!("CVENV_INSTALL_{}", key.to_uppercase().replace('-', "_"))
 }
 
-pub fn load_config() -> Map<String, Value> {
+pub(crate) fn load_config() -> Map<String, Value> {
     read_json(&config_path()).unwrap_or_default()
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Source {
+pub(crate) enum Source {
     Env(&'static str),
     Config,
     InstallConf,
@@ -251,21 +251,21 @@ fn value_with_source_from(
         .map(|v| (v.clone(), Source::InstallConf))
 }
 
-pub fn value_with_source(key: &str, cfg: &Map<String, Value>) -> Option<(String, Source)> {
+pub(crate) fn value_with_source(key: &str, cfg: &Map<String, Value>) -> Option<(String, Source)> {
     value_with_source_from(key, |e| std::env::var(e).ok(), cfg, install_conf())
 }
 
-pub fn value(key: &str) -> Option<String> {
+pub(crate) fn value(key: &str) -> Option<String> {
     value_with_source(key, &load_config()).map(|(v, _)| v)
 }
 
-pub fn store_dir() -> PathBuf {
+pub(crate) fn store_dir() -> PathBuf {
     value("store")
         .map(|v| expand(&v))
         .unwrap_or_else(|| home().join(".cvenv").join("envs"))
 }
 
-pub fn set_value(key: &str, val: Option<&str>) -> Result<()> {
+pub(crate) fn set_value(key: &str, val: Option<&str>) -> Result<()> {
     let _l = lock_file(&config_dir().join("config.json.lock"), true, "the config")?;
     let mut cfg: Map<String, Value> =
         crate::util::read_optional_json(&config_path())?.unwrap_or_default();

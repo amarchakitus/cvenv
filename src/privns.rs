@@ -51,7 +51,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The hidden subcommand the holder runs as.
-pub const HOLDER_CMD: &str = "__mount-ns";
+pub(crate) const HOLDER_CMD: &str = "__mount-ns";
 const SOCK: &str = "sock";
 const PID: &str = "pid";
 /// Written by a holder that could not set up its namespace (read by the client starting it).
@@ -150,7 +150,7 @@ fn is_user_manager(cmdline: &[u8]) -> bool {
 /// Whether this process runs in a user namespace other than the node's: a cvenv holder's
 /// (`in_holder_namespace`), or e.g. a container's or a sandbox's. Its uids and groups may be
 /// mapped only in part there.
-pub fn in_user_namespace() -> bool {
+pub(crate) fn in_user_namespace() -> bool {
     fs::read_to_string("/proc/self/uid_map").is_ok_and(|m| !is_init_uid_map(&m))
 }
 
@@ -165,7 +165,7 @@ fn foreign_user_namespace() -> bool {
 /// Whether this process is in the mount namespace of one of this user's holders on this node
 /// (a cvenv command, or a process it started): its mounts go through that holder (fusermount
 /// doesn't work in a user namespace). Not for other user namespaces (a container's).
-pub fn in_holder_namespace() -> bool {
+pub(crate) fn in_holder_namespace() -> bool {
     // (by mount namespace: joining a holder changes the answer; a busy holder may answer
     // slowly, hence the full wait)
     static SEEN: std::sync::Mutex<Option<(u64, bool)>> = std::sync::Mutex::new(None);
@@ -189,7 +189,7 @@ fn is_init_uid_map(m: &str) -> bool {
 }
 
 /// Private mounts failed on this node since it booted because user namespaces were refused.
-pub fn known_unsupported() -> bool {
+pub(crate) fn known_unsupported() -> bool {
     let f = crate::build::build_tmp_path().join(UNSUPPORTED);
     fs::read_to_string(f).is_ok_and(|s| s.lines().next() == Some(boot_id().as_str()))
 }
@@ -223,7 +223,7 @@ fn refused(why: &str) -> bool {
 /// join it. `forced`: `mount-mode = private` (errors aren't a reason to fall back). Ok(false):
 /// private mounts are unavailable here, use a shared mount. A process already in a user
 /// namespace can't use shared mounts: its errors are returned whatever `forced` says.
-pub fn mount(sq: &Path, image: &Path, mnt: &Path, forced: bool) -> Result<bool> {
+pub(crate) fn mount(sq: &Path, image: &Path, mnt: &Path, forced: bool) -> Result<bool> {
     let inside = in_holder_namespace();
     let unavailable = |why: String| -> Result<bool> {
         if inside {
@@ -295,7 +295,7 @@ pub fn mount(sq: &Path, image: &Path, mnt: &Path, forced: bool) -> Result<bool> 
 
 /// Mount `image` at `mnt` through the holder of the namespace this process is in (a process
 /// in a user namespace, which can't mount with fusermount).
-pub fn mount_inside(sq: &Path, image: &Path, mnt: &Path) -> Result<()> {
+pub(crate) fn mount_inside(sq: &Path, image: &Path, mnt: &Path) -> Result<()> {
     let holder = find_or_start_holder(true)?;
     holder_mount(&holder, sq, image, mnt)
 }
@@ -303,7 +303,13 @@ pub fn mount_inside(sq: &Path, image: &Path, mnt: &Path) -> Result<()> {
 /// Mount `image` at `mnt` in this user's namespace (from outside it), check that the file
 /// `name` there reads `want` (through /proc/<holder>/root, its view of the files), and unmount
 /// it again: the compression probe where shared mounts don't work.
-pub fn probe_from_outside(sq: &Path, image: &Path, mnt: &Path, name: &str, want: &str) -> bool {
+pub(crate) fn probe_from_outside(
+    sq: &Path,
+    image: &Path,
+    mnt: &Path,
+    name: &str,
+    want: &str,
+) -> bool {
     // (as for commands: with `mount-mode = private` a refusal is not remembered, nor heeded)
     let forced = crate::squash::private_mounts_forced();
     if (!forced && known_unsupported())
@@ -352,7 +358,7 @@ pub fn probe_from_outside(sq: &Path, image: &Path, mnt: &Path, name: &str, want:
 }
 
 /// Unmount `mnt` in the holder's namespace this process is in.
-pub fn unmount_inside(mnt: &Path) -> Result<()> {
+pub(crate) fn unmount_inside(mnt: &Path) -> Result<()> {
     let holder = find_or_start_holder(true)?;
     match request(
         &holder.dir,
@@ -720,7 +726,7 @@ fn join(holder: &Holder) -> Result<()> {
 
 /// What `cvenv unmount` did to a private mount.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Unmounted {
+pub(crate) enum Unmounted {
     Done,
     /// a process in the namespace uses it
     Busy,
@@ -731,7 +737,7 @@ pub enum Unmounted {
 /// Unmount `mnt` from this user's private namespace on this node (from outside it): only if
 /// nothing uses it, or with `lazy` detached at once (what still has files open there keeps
 /// them).
-pub fn unmount_private(mnt: &Path, lazy: bool) -> Result<Unmounted> {
+pub(crate) fn unmount_private(mnt: &Path, lazy: bool) -> Result<Unmounted> {
     let req = format!(
         "{}\t{}",
         if lazy { "UNMOUNT_LAZY" } else { "UNMOUNT_IDLE" },
@@ -755,7 +761,7 @@ pub fn unmount_private(mnt: &Path, lazy: bool) -> Result<Unmounted> {
 
 /// The mount points (resolved) of this user's holder on this node, as seen from the node's
 /// mount namespace (for `cvenv info` and the cleanup of old mount points).
-pub fn holder_mounts() -> Vec<PathBuf> {
+pub(crate) fn holder_mounts() -> Vec<PathBuf> {
     if in_holder_namespace() {
         return vec![]; // its /proc entry is hidden from here; `state` sees the mounts anyway
     }
@@ -788,12 +794,8 @@ fn fuse_mounts(mountinfo: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// the holder
-// ---------------------------------------------------------------------------
-
 /// `cvenv __mount-ns [--foreground] DIR TIMEOUT` (TIMEOUT 0: never quit, never unmount).
-pub fn holder_main(args: &[String]) -> Result<()> {
+pub(crate) fn holder_main(args: &[String]) -> Result<()> {
     let args: Vec<&String> = args.iter().filter(|a| *a != "--foreground").collect();
     let (dir, timeout) = match args.as_slice() {
         [d, t] => (PathBuf::from(d), t.parse::<u64>().unwrap_or(600)),

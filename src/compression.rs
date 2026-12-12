@@ -15,14 +15,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Compression {
+pub(crate) enum Compression {
     Zstd,
     Lz4,
     Gzip,
 }
 
 impl Compression {
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Compression::Zstd => "zstd",
             Compression::Lz4 => "lz4",
@@ -30,7 +30,7 @@ impl Compression {
         }
     }
 
-    pub fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         match s.trim().to_lowercase().as_str() {
             "zstd" => Some(Compression::Zstd),
             "lz4" => Some(Compression::Lz4),
@@ -41,7 +41,7 @@ impl Compression {
 
     /// The mksquashfs arguments. zstd level 3: about gzip's size, and faster to pack (the
     /// default, 15, takes several times longer for a few percent).
-    pub fn mksquashfs_args(self) -> Vec<String> {
+    pub(crate) fn mksquashfs_args(self) -> Vec<String> {
         let a: &[&str] = match self {
             Compression::Zstd => &["-comp", "zstd", "-Xcompression-level", "3"],
             Compression::Lz4 => &["-comp", "lz4"],
@@ -81,7 +81,7 @@ enum Reader {
 }
 
 /// The compression of a new squashfuse-backend image (packed with `mksquashfs`).
-pub fn for_squashfuse(mksquashfs: &Path) -> Compression {
+pub(crate) fn for_squashfuse(mksquashfs: &Path) -> Compression {
     setting().unwrap_or_else(|| {
         let reader = Backend::Squashfuse.locate_tool().map(Reader::Squashfuse);
         auto(mksquashfs, reader.as_ref())
@@ -90,7 +90,7 @@ pub fn for_squashfuse(mksquashfs: &Path) -> Compression {
 
 /// How a SIF built by `app` is compressed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct ApptainerChoice {
+pub(crate) struct ApptainerChoice {
     /// what to pass with `--mksquashfs-args` (None: nothing; Apptainer uses gzip)
     pub pass: Option<Compression>,
     /// what the image will be (None: the user's own mksquashfs arguments decide)
@@ -112,7 +112,7 @@ fn user_decides(user_args: &[String]) -> bool {
 /// `user_args`. Apptainer's gzip stays when it can't be told otherwise (SingularityCE, an
 /// Apptainer without `--mksquashfs-args`), and the user's own mksquashfs arguments (in
 /// `user_args`, or Apptainer's `*_MKSQUASHFS_ARGS` variables) take precedence.
-pub fn for_apptainer(app: &Path, user_args: &[String]) -> ApptainerChoice {
+pub(crate) fn for_apptainer(app: &Path, user_args: &[String]) -> ApptainerChoice {
     if user_decides(user_args) {
         return ApptainerChoice {
             pass: None,
@@ -196,7 +196,7 @@ fn conf_value<'a>(conf: &'a str, key: &str) -> Option<&'a str> {
 
 /// The compression of an image cvenv packs itself for Apptainer to mount (a wrap-install
 /// tree). SingularityCE can't read zstd: a `zstd` setting falls back to gzip there.
-pub fn for_apptainer_mount(app: &Path, mksquashfs: &Path) -> Compression {
+pub(crate) fn for_apptainer_mount(app: &Path, mksquashfs: &Path) -> Compression {
     let singularity = crate::build::is_singularity(app);
     match setting() {
         Some(Compression::Zstd) if singularity => {
@@ -212,7 +212,7 @@ pub fn for_apptainer_mount(app: &Path, mksquashfs: &Path) -> Compression {
 /// For a Slurm build submitted from this node: gzip, and why, when `compression` is `auto` and
 /// this node can't read zstd images of `backend`, so the job (which only checks its own node)
 /// builds an image this node can mount too. None: let the job decide.
-pub fn for_slurm_job(
+pub(crate) fn for_slurm_job(
     backend: crate::env::Backend,
     user_args: &[String],
 ) -> Option<(Compression, &'static str)> {
@@ -250,7 +250,7 @@ pub fn for_slurm_job(
 
 /// What `auto` picks on this node, for the `cvenv config` listing: e.g. `auto (on this node:
 /// zstd for squashfuse, gzip for apptainer)`.
-pub fn auto_summary() -> String {
+pub(crate) fn auto_summary() -> String {
     let mk = crate::wrap::find_mksquashfs().ok();
     let mut parts = vec![];
     if let (Some(mk), Some(sq)) = (&mk, Backend::Squashfuse.locate_tool()) {

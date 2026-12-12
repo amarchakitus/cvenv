@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// POSIX shell quoting.
-pub fn q(s: &str) -> String {
+pub(crate) fn q(s: &str) -> String {
     if !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c))
@@ -22,11 +22,11 @@ pub fn q(s: &str) -> String {
     }
 }
 
-pub fn qp(p: &Path) -> String {
+pub(crate) fn qp(p: &Path) -> String {
     q(&p.to_string_lossy())
 }
 
-pub fn home() -> PathBuf {
+pub(crate) fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/"))
@@ -34,7 +34,7 @@ pub fn home() -> PathBuf {
 
 /// `p` for people: under the caller's home directory (as `$HOME` or resolved) it starts with
 /// `~`; anyone else's home stays spelled out. Not for scripts or `--json`, which need the path.
-pub fn tilde(p: &Path) -> String {
+pub(crate) fn tilde(p: &Path) -> String {
     let home = home();
     let resolved = std::fs::canonicalize(&home).ok();
     tilde_with(p, std::iter::once(home).chain(resolved))
@@ -58,7 +58,7 @@ fn tilde_with(p: &Path, homes: impl IntoIterator<Item = PathBuf>) -> String {
 }
 
 /// Lexically normalise a path (no symlink resolution).
-pub fn normalize(p: &Path) -> PathBuf {
+pub(crate) fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {
@@ -130,11 +130,11 @@ fn expand_with(s: &str, home_dir: &Path, lookup: &impl Fn(&str) -> Option<String
 }
 
 /// Expand `~` and `$VARS`, make absolute and normalise.
-pub fn expand(s: &str) -> PathBuf {
+pub(crate) fn expand(s: &str) -> PathBuf {
     expand_with(s, &home(), &|k| std::env::var(k).ok())
 }
 
-pub fn absolute(p: &Path) -> PathBuf {
+pub(crate) fn absolute(p: &Path) -> PathBuf {
     if p.is_absolute() {
         normalize(p)
     } else {
@@ -146,18 +146,18 @@ pub fn absolute(p: &Path) -> PathBuf {
     }
 }
 
-pub fn is_under(path: &Path, parent: &Path) -> bool {
+pub(crate) fn is_under(path: &Path, parent: &Path) -> bool {
     normalize(path).starts_with(normalize(parent))
 }
 
-pub fn realpath(p: &Path) -> PathBuf {
+pub(crate) fn realpath(p: &Path) -> PathBuf {
     fs::canonicalize(p).unwrap_or_else(|_| absolute(p))
 }
 
 /// `p` with symlinks resolved; for a path that doesn't exist (yet), its nearest existing
 /// ancestor is resolved and the rest appended (a missing manifest under a symlinked $HOME
 /// still compares equal to its canonical form).
-pub fn canonical(p: &Path) -> PathBuf {
+pub(crate) fn canonical(p: &Path) -> PathBuf {
     let p = absolute(p);
     if let Ok(r) = fs::canonicalize(&p) {
         return r;
@@ -169,7 +169,7 @@ pub fn canonical(p: &Path) -> PathBuf {
 }
 
 /// The same location once symlinks are resolved (`/home/u/x` and `/gpfs/home/u/x`).
-pub fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     a == b || canonical(a) == canonical(b)
 }
 
@@ -179,7 +179,7 @@ const NOBODY_UIDS: [u32; 2] = [65534, 4294967294];
 /// Whether `p` belongs to the current user: None if it doesn't exist. Root owns everything;
 /// a file shown as owned by `nobody` (NFSv4 ID mapping failed) counts as ours if we can
 /// write to it, so owners aren't locked out of their own envs.
-pub fn owned_by_me(p: &Path) -> Option<bool> {
+pub(crate) fn owned_by_me(p: &Path) -> Option<bool> {
     use std::os::unix::fs::MetadataExt;
     let m = fs::metadata(p).ok()?;
     Some(owner_matches(m.uid(), unsafe { libc::geteuid() }, || {
@@ -197,13 +197,13 @@ fn owner_matches(owner: u32, me: u32, writable: impl FnOnce() -> bool) -> bool {
     }
 }
 
-pub fn sha256_bytes(b: &[u8]) -> String {
+pub(crate) fn sha256_bytes(b: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(b);
     hex(&h.finalize())
 }
 
-pub fn sha256_file(p: &Path) -> Result<String> {
+pub(crate) fn sha256_file(p: &Path) -> Result<String> {
     let mut f = File::open(p).with_context(|| format!("reading {}", p.display()))?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
@@ -222,7 +222,7 @@ fn hex(b: &[u8]) -> String {
 }
 
 /// Bytes free for unprivileged users on the filesystem holding `p`.
-pub fn free_space(p: &Path) -> Option<u64> {
+pub(crate) fn free_space(p: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -232,7 +232,7 @@ pub fn free_space(p: &Path) -> Option<u64> {
     Some((s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
 }
 
-pub fn human_size(n: u64) -> String {
+pub(crate) fn human_size(n: u64) -> String {
     let mut v = n as f64;
     for unit in ["B", "K", "M", "G", "T"] {
         if v < 1024.0 || unit == "T" {
@@ -249,7 +249,7 @@ pub fn human_size(n: u64) -> String {
 
 /// A temporary name in `dir` for replacing `name`, unique per call: PIDs repeat across the
 /// nodes sharing a directory. `remove_stale_temps` cleans up what a killed process left.
-pub fn unique_tmp(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn unique_tmp(dir: &Path, name: &str) -> PathBuf {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -266,7 +266,7 @@ pub fn unique_tmp(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Write a file atomically (temp file in the same directory + rename).
-pub fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let tmp = unique_tmp(
@@ -304,11 +304,11 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<()> {
 }
 
 /// Prefix of `write_atomic`'s temp files.
-pub const TMP_PREFIX: &str = ".tmp-";
+const TMP_PREFIX: &str = ".tmp-";
 
 /// Remove `unique_tmp` files and links in `dir` older than a day (left by crashes; with
 /// unique names they are never overwritten).
-pub fn remove_stale_temps(dir: &Path) {
+pub(crate) fn remove_stale_temps(dir: &Path) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.filter_map(|e| e.ok()) {
         // by name first: no stat of every entry (shims) on a parallel filesystem
@@ -329,12 +329,12 @@ pub fn remove_stale_temps(dir: &Path) {
 
 /// `mode` for a file in the wrong group: the group gets what everyone else gets (0770 -> 0700,
 /// 0775 -> 0755), not its intended access, nor less than others (0707).
-pub fn group_as_other(mode: u32) -> u32 {
+pub(crate) fn group_as_other(mode: u32) -> u32 {
     (mode & !0o070) | ((mode & 0o007) << 3)
 }
 
 /// Whether `p` now has group `gid`.
-pub fn keep_group(p: &Path, gid: u32) -> bool {
+pub(crate) fn keep_group(p: &Path, gid: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
     if fs::metadata(p).is_ok_and(|m| m.gid() == gid) {
         return true;
@@ -348,7 +348,7 @@ pub fn keep_group(p: &Path, gid: u32) -> bool {
 /// Split a string into words like a POSIX shell: whitespace separates words, single quotes
 /// are literal, double quotes allow `\"`, `\\`, `\$` and `` \` `` escapes, and a backslash
 /// outside quotes escapes the next character. No expansions.
-pub fn split_shell_words(s: &str) -> Vec<String> {
+pub(crate) fn split_shell_words(s: &str) -> Vec<String> {
     let mut words = vec![];
     let mut cur = String::new();
     let mut in_word = false;
@@ -408,12 +408,12 @@ pub fn split_shell_words(s: &str) -> Vec<String> {
     words
 }
 
-pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     read_optional_json(path).ok().flatten()
 }
 
 /// Only an absent file may be initialized as new state.
-pub fn read_optional_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+pub(crate) fn read_optional_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -435,14 +435,14 @@ pub fn read_optional_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result
     })
 }
 
-pub fn write_json<T: serde::Serialize>(path: &Path, v: &T) -> Result<()> {
+pub(crate) fn write_json<T: serde::Serialize>(path: &Path, v: &T) -> Result<()> {
     let mut s = serde_json::to_string_pretty(v)?;
     s.push('\n');
     write_atomic(path, s.as_bytes(), None)
 }
 
 /// A `flock` (exclusive unless taken with `lock_shared`), released on drop.
-pub struct FileLock {
+pub(crate) struct FileLock {
     f: File,
 }
 
@@ -491,7 +491,7 @@ fn open_shared_lock(path: &Path) -> Result<File> {
 }
 
 /// The outcome of a lock attempt that didn't block (or gave up waiting).
-pub enum TryLock {
+pub(crate) enum TryLock {
     Locked(FileLock),
     /// someone else holds it
     Busy,
@@ -513,7 +513,7 @@ fn try_flock(f: File, op: libc::c_int) -> TryLock {
 /// once, none while someone holds it exclusively (e.g. builds using the package cache, which
 /// `cvenv cache clean` clears). On a filesystem without `flock` it holds nothing (and
 /// `try_lock_exclusive` says so).
-pub fn lock_shared(path: &Path) -> Result<FileLock> {
+pub(crate) fn lock_shared(path: &Path) -> Result<FileLock> {
     let f = open_shared_lock(path)?;
     loop {
         if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH) } == 0 {
@@ -531,12 +531,12 @@ pub fn lock_shared(path: &Path) -> Result<FileLock> {
 }
 
 /// An exclusive lock on `path`, if it is free right now.
-pub fn try_lock_exclusive(path: &Path) -> Result<TryLock> {
+pub(crate) fn try_lock_exclusive(path: &Path) -> Result<TryLock> {
     Ok(try_flock(open_shared_lock(path)?, libc::LOCK_EX))
 }
 
 /// An exclusive lock on `path`, waiting up to `timeout` for others to release it.
-pub fn lock_exclusive_within(path: &Path, timeout: std::time::Duration) -> Result<TryLock> {
+pub(crate) fn lock_exclusive_within(path: &Path, timeout: std::time::Duration) -> Result<TryLock> {
     let t0 = std::time::Instant::now();
     loop {
         match try_lock_exclusive(path)? {
@@ -548,7 +548,7 @@ pub fn lock_exclusive_within(path: &Path, timeout: std::time::Duration) -> Resul
     }
 }
 
-pub fn lock_file(path: &Path, blocking: bool, what: &str) -> Result<FileLock> {
+pub(crate) fn lock_file(path: &Path, blocking: bool, what: &str) -> Result<FileLock> {
     let f = open_lock(path)?;
     let flags = libc::LOCK_EX | if blocking { 0 } else { libc::LOCK_NB };
     let mut rc = unsafe { libc::flock(f.as_raw_fd(), flags) };
@@ -583,7 +583,7 @@ pub fn lock_file(path: &Path, blocking: bool, what: &str) -> Result<FileLock> {
 
 /// Remove a directory tree, fixing permissions on the way (fakeroot builds can
 /// leave read-only directories behind).
-pub fn remove_tree(p: &Path) {
+pub(crate) fn remove_tree(p: &Path) {
     if fs::remove_dir_all(p).is_ok() || !p.exists() {
         return;
     }
@@ -601,7 +601,7 @@ pub fn remove_tree(p: &Path) {
 /// Fails on a directory of another filesystem (a mount): a caller deleting `src` afterwards
 /// would delete that filesystem's files, and copying them is rarely what was meant. Skips
 /// sockets, fifos and devices.
-pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+pub(crate) fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     let root_dev = fs::symlink_metadata(src)
         .with_context(|| format!("reading {}", src.display()))?
@@ -693,7 +693,7 @@ fn set_mtime(p: &Path, m: &fs::Metadata) {
     }
 }
 
-pub fn which(name: &str) -> Option<PathBuf> {
+pub(crate) fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for d in std::env::split_paths(&path) {
         let c = d.join(name);
@@ -704,7 +704,7 @@ pub fn which(name: &str) -> Option<PathBuf> {
     None
 }
 
-pub fn is_writable(p: &Path) -> bool {
+pub(crate) fn is_writable(p: &Path) -> bool {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     CString::new(p.as_os_str().as_bytes())
@@ -713,7 +713,7 @@ pub fn is_writable(p: &Path) -> bool {
 }
 
 /// A regular file this user may execute (not just one with some x bit set).
-pub fn is_executable(p: &Path) -> bool {
+pub(crate) fn is_executable(p: &Path) -> bool {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     fs::metadata(p).map(|m| m.is_file()).unwrap_or(false)
@@ -722,7 +722,7 @@ pub fn is_executable(p: &Path) -> bool {
             .unwrap_or(false)
 }
 
-pub fn now_iso() -> String {
+pub(crate) fn now_iso() -> String {
     chrono::Local::now()
         .format("%Y-%m-%dT%H:%M:%S%z")
         .to_string()
@@ -730,7 +730,7 @@ pub fn now_iso() -> String {
 
 /// A user's name for messages (`getent`: the static binary can't use NSS modules itself),
 /// else `uid N`.
-pub fn user_label(uid: u32) -> String {
+pub(crate) fn user_label(uid: u32) -> String {
     Command::new("getent")
         .args(["passwd", &uid.to_string()])
         .stdin(Stdio::null())
@@ -747,7 +747,7 @@ pub fn user_label(uid: u32) -> String {
         .unwrap_or_else(|| format!("uid {}", uid))
 }
 
-pub fn username() -> String {
+pub(crate) fn username() -> String {
     std::env::var("USER")
         .ok()
         .filter(|u| !u.is_empty())

@@ -10,11 +10,11 @@ fn message(code: &str, prefix: &str, msg: &str) {
     );
 }
 
-pub fn info(msg: &str) {
+pub(crate) fn info(msg: &str) {
     message("1;34", "cvenv:", msg);
 }
 
-pub fn warn(msg: &str) {
+pub(crate) fn warn(msg: &str) {
     message("1;33", "cvenv: warning:", msg);
 }
 
@@ -28,7 +28,7 @@ fn hint(msg: &str) {
 }
 
 /// A warning with a suggested fix.
-pub fn warn_hint(msg: &str, fix: &str) {
+pub(crate) fn warn_hint(msg: &str, fix: &str) {
     warn(msg);
     hint(fix);
 }
@@ -36,7 +36,7 @@ pub fn warn_hint(msg: &str, fix: &str) {
 /// An error with a suggested fix: `main` prints the message as the error and the fix as a
 /// `hint:` line (keeps error messages to what went wrong).
 #[derive(Debug)]
-pub struct Hinted {
+pub(crate) struct Hinted {
     pub msg: String,
     pub hint: String,
 }
@@ -49,7 +49,7 @@ impl std::fmt::Display for Hinted {
 
 impl std::error::Error for Hinted {}
 
-pub fn hinted(msg: impl Into<String>, hint: impl Into<String>) -> anyhow::Error {
+pub(crate) fn hinted(msg: impl Into<String>, hint: impl Into<String>) -> anyhow::Error {
     anyhow::Error::new(Hinted {
         msg: msg.into(),
         hint: hint.into(),
@@ -65,7 +65,7 @@ macro_rules! bail_hint {
 }
 
 /// Print an error (and its hint, if any) for `main`.
-pub fn report(e: &anyhow::Error) {
+pub(crate) fn report(e: &anyhow::Error) {
     error_line(&format!("{:#}", e));
     if let Some(h) = e.downcast_ref::<Hinted>() {
         hint(&h.hint);
@@ -73,7 +73,7 @@ pub fn report(e: &anyhow::Error) {
 }
 
 /// Print an error and its fix, and exit with `code` (for user-facing usage errors).
-pub fn die_hint(msg: &str, fix: &str, code: i32) -> ! {
+pub(crate) fn die_hint(msg: &str, fix: &str, code: i32) -> ! {
     error_line(msg);
     hint(fix);
     std::process::exit(code)

@@ -22,7 +22,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::time::Instant;
 
 /// (Bootstrap, From) for an image reference.
-pub fn parse_base_image(r: &str) -> (String, String) {
+pub(crate) fn parse_base_image(r: &str) -> (String, String) {
     for kind in [
         "docker-daemon",
         "docker",
@@ -44,7 +44,7 @@ pub fn parse_base_image(r: &str) -> (String, String) {
 /// Base image of Apptainer builds unless `base-image` is set. Pinned (not `latest`, not the
 /// host pixi's version): `%setup` copies the host pixi into the image, so this only provides
 /// the OS. Bump it deliberately in releases (check the tag exists for amd64 and arm64).
-pub const DEFAULT_BASE_IMAGE: &str = "docker://ghcr.io/prefix-dev/pixi:0.84.2-noble";
+const DEFAULT_BASE_IMAGE: &str = "docker://ghcr.io/prefix-dev/pixi:0.84.2-noble";
 
 /// PATH while capturing the pixi activation in `%post`; only entries in front of it are kept.
 pub(crate) const ACTIVATION_BASE_PATH: &str =
@@ -226,12 +226,12 @@ fn make_deffile(
 }
 
 /// `<build-tmpdir>/cvenv-$USER`: node-local scratch for builds and caches.
-pub fn build_tmp_root() -> Result<PathBuf> {
+pub(crate) fn build_tmp_root() -> Result<PathBuf> {
     scratch_dir(build_tmp_path())
 }
 
 /// Where `build_tmp_root` is, without creating it.
-pub fn build_tmp_path() -> PathBuf {
+pub(crate) fn build_tmp_path() -> PathBuf {
     config::build_tmpdir().join(format!("cvenv-{}", username()))
 }
 
@@ -282,7 +282,7 @@ fn bind_path_with(
 }
 
 /// The `base-image` setting, else `DEFAULT_BASE_IMAGE`.
-pub fn default_base_image() -> String {
+pub(crate) fn default_base_image() -> String {
     config::value("base-image")
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_BASE_IMAGE.to_string())
@@ -301,7 +301,7 @@ fn build_failure_hint(log: &str, args: &[String]) -> Option<&'static str> {
 /// Extra `apptainer build` arguments: the `build-apptainer-args` setting (shell words), then
 /// the env's `[tool.cvenv] build-apptainer-args` list (e.g. `--fakeroot` where unprivileged
 /// user namespaces are disabled). Not part of `build_cfg_hash`: they don't change the image.
-pub fn build_apptainer_args(env: &Env) -> Vec<String> {
+fn build_apptainer_args(env: &Env) -> Vec<String> {
     let mut v: Vec<String> = config::value("build-apptainer-args")
         .map(|a| split_shell_words(&a))
         .unwrap_or_default();
@@ -313,7 +313,7 @@ pub fn build_apptainer_args(env: &Env) -> Vec<String> {
 /// image cache go to node-local scratch, never to `$HOME/.apptainer/cache` on the quota'd
 /// filesystem. Only the variables of `app`'s own prefix are set (the other prefix is removed:
 /// Apptainer warns when both are set); an existing CACHEDIR of either prefix is kept.
-pub fn apply_apptainer_scratch_env(
+pub(crate) fn apply_apptainer_scratch_env(
     cmd: &mut Command,
     app: &Path,
     work: &Path,
@@ -361,12 +361,12 @@ fn scratch_env_with(
 /// behind a site's wrapper): a link to `apptainer` is Apptainer; anything else named
 /// `singularity` says what it is in `--version` (asked once per binary: see
 /// `runtime_version`).
-pub fn is_singularity(app: &Path) -> bool {
+pub(crate) fn is_singularity(app: &Path) -> bool {
     is_singularity_with(app, runtime_version)
 }
 
 /// `is_singularity` with the caller's version lookup (tests).
-pub(crate) fn is_singularity_with(app: &Path, version: impl Fn(&Path) -> Option<String>) -> bool {
+fn is_singularity_with(app: &Path, version: impl Fn(&Path) -> Option<String>) -> bool {
     let name = |p: &Path| {
         p.file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -481,7 +481,7 @@ fn incremental_blocker(env: &Env, base_hash: &str) -> Option<String> {
 }
 
 /// Run `cmd`, copying its stdout+stderr to `log` and to our stderr.
-pub fn run_logged(cmd: &mut Command, log: &mut fs::File) -> Result<ExitStatus> {
+pub(crate) fn run_logged(cmd: &mut Command, log: &mut fs::File) -> Result<ExitStatus> {
     let (reader, writer) = std::io::pipe()?;
     cmd.stdin(Stdio::null())
         .stdout(writer.try_clone()?)
@@ -605,7 +605,7 @@ fn warn_if_low_scratch_space() {
 
 /// Build `env`'s image (or refresh a wrap); a failure that ran out of disk space or quota says
 /// where to look.
-pub fn build_env(env: &Env, opts: &RebuildOpts) -> Result<()> {
+pub(crate) fn build_env(env: &Env, opts: &RebuildOpts) -> Result<()> {
     let started = std::time::SystemTime::now();
     // what it installs counts as used, for the pruning of the package cache: before the build
     // (the lock as it was) and after it (as it is now), whether or not it succeeds
@@ -669,7 +669,7 @@ pub(crate) struct BuildWorkspace {
 }
 
 impl BuildWorkspace {
-    pub fn prepare(env: &Env, opts: &RebuildOpts, output_dir: &str) -> Result<Self> {
+    pub(crate) fn prepare(env: &Env, opts: &RebuildOpts, output_dir: &str) -> Result<Self> {
         if !env.manifest.is_file() {
             bail!("manifest not found: {}", env.manifest.display());
         }
@@ -968,7 +968,7 @@ fn classify_squeue(success: bool, stdout: &str, stderr: &str) -> SlurmJob {
 
 /// State of a submitted Slurm build ("PENDING", "RUNNING", ...) if it is still queued/running.
 /// Forgets the job (removes `.cvenv/slurm-job`) once Slurm reports it finished or gone.
-pub fn slurm_build_state(env: &Env) -> Option<(String, String)> {
+pub(crate) fn slurm_build_state(env: &Env) -> Option<(String, String)> {
     let job_file = env.art().join("slurm-job");
     let job = fs::read_to_string(&job_file).ok()?.trim().to_string();
     if job.is_empty() {
@@ -995,12 +995,12 @@ pub fn slurm_build_state(env: &Env) -> Option<(String, String)> {
 
 /// True while a build runs: a local build holding the lock, or a queued/running Slurm job
 /// (flock is not reliable across nodes on parallel filesystems, so jobs are tracked by id).
-pub fn is_building(env: &Env) -> bool {
+pub(crate) fn is_building(env: &Env) -> bool {
     slurm_build_state(env).is_some() || build_lock_held(env)
 }
 
 /// True while a local build holds the env's build lock (no `squeue`).
-pub fn build_lock_held(env: &Env) -> bool {
+pub(crate) fn build_lock_held(env: &Env) -> bool {
     let p = env.build_lock_path();
     if !p.exists() {
         return false;
@@ -1060,7 +1060,7 @@ pub(crate) struct RebuildOpts {
 
 /// `cvenv rebuild`: here, or in a Slurm job (`--slurm`, or `rebuild-mode = slurm` outside a
 /// job).
-pub fn rebuild(env: &Env, o: &RebuildOpts) -> Result<()> {
+pub(crate) fn rebuild(env: &Env, o: &RebuildOpts) -> Result<()> {
     let mode = config::value("rebuild-mode");
     let mode_slurm = mode
         .as_deref()
@@ -1086,7 +1086,7 @@ pub fn rebuild(env: &Env, o: &RebuildOpts) -> Result<()> {
 
 /// Submit `cvenv rebuild --local` for `env` as a Slurm batch job, with the options `o` that
 /// apply to the build itself.
-pub fn submit_slurm(env: &Env, o: &RebuildOpts) -> Result<()> {
+fn submit_slurm(env: &Env, o: &RebuildOpts) -> Result<()> {
     let wait = o.wait;
     let sbatch = crate::util::which("sbatch")
         .ok_or_else(|| anyhow::anyhow!("sbatch not found: Slurm builds need a Slurm cluster"))?;

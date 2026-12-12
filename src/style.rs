@@ -7,7 +7,7 @@ const LITERAL: &str = "1;36";
 const PLACEHOLDER: &str = "36";
 
 /// Whether the output stream gets colors.
-pub fn enabled(stream: impl std::io::IsTerminal) -> bool {
+pub(crate) fn enabled(stream: impl std::io::IsTerminal) -> bool {
     enabled_with(stream.is_terminal(), |k| std::env::var_os(k))
 }
 
@@ -22,7 +22,7 @@ fn enabled_with(is_tty: bool, env: impl Fn(&str) -> Option<std::ffi::OsString>) 
     var("TERM").is_none_or(|t| t != "dumb") && is_tty
 }
 
-pub fn paint(on: bool, code: &str, text: &str) -> String {
+pub(crate) fn paint(on: bool, code: &str, text: &str) -> String {
     if on && !text.is_empty() {
         format!("\x1b[{}m{}\x1b[0m", code, text)
     } else {
@@ -31,17 +31,17 @@ pub fn paint(on: bool, code: &str, text: &str) -> String {
 }
 
 /// A header (`Usage:`, a table's column names), as in help text.
-pub fn header(on: bool, text: &str) -> String {
+pub(crate) fn header(on: bool, text: &str) -> String {
     paint(on, HEADER, text)
 }
 
 /// A literal (a command, a flag, a config key), as in help text.
-pub fn literal(on: bool, text: &str) -> String {
+pub(crate) fn literal(on: bool, text: &str) -> String {
     paint(on, LITERAL, text)
 }
 
 /// `code` spans in a message, highlighted (the backticks stay).
-pub fn code_spans(on: bool, text: &str) -> String {
+pub(crate) fn code_spans(on: bool, text: &str) -> String {
     if !on {
         return text.to_string();
     }
@@ -108,7 +108,7 @@ fn command_line(on: bool, s: &str, literals: usize) -> String {
 /// Help text laid out as cvenv writes it, like uv's: a header is an unindented line ending
 /// in `:` (or `Usage: ...`); an entry is an indented line whose name column ends at two or more
 /// spaces; an indented line starting with `cvenv ` is an example; anything else is prose.
-pub fn help(on: bool, text: &str) -> String {
+pub(crate) fn help(on: bool, text: &str) -> String {
     if !on {
         return text.to_string();
     }
@@ -164,7 +164,7 @@ fn help_line(line: &str) -> String {
 }
 
 /// clap's help in the same palette.
-pub const CLAP: clap::builder::Styles = {
+pub(crate) const CLAP: clap::builder::Styles = {
     use clap::builder::styling::{AnsiColor, Effects};
     clap::builder::Styles::styled()
         .header(AnsiColor::Green.on_default().effects(Effects::BOLD))

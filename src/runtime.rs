@@ -12,24 +12,24 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Where things live inside every image.
-pub const IMG_ROOT: &str = "/opt/cvenv";
-pub const IMG_PIXI: &str = "/opt/cvenv/bin/pixi";
-pub const IMG_ENVS: &str = "/opt/cvenv/envs";
+pub(crate) const IMG_ROOT: &str = "/opt/cvenv";
+pub(crate) const IMG_PIXI: &str = "/opt/cvenv/bin/pixi";
+pub(crate) const IMG_ENVS: &str = "/opt/cvenv/envs";
 /// pixi's home inside images (its config sets `detached-environments` to IMG_ENVS).
-pub const IMG_PIXI_HOME: &str = "/opt/cvenv/pixi-home";
+pub(crate) const IMG_PIXI_HOME: &str = "/opt/cvenv/pixi-home";
 /// Host pixi settings that would make the image's pixi read the user's config (bound in with
 /// $HOME) instead of the image's. Dropped when entering a pixi image; host pixi keeps them.
-pub const PIXI_CONFIG_VARS: &[&str] = &["PIXI_HOME", "PIXI_CONFIG_FILE", "PIXI_NO_CONFIG"];
+const PIXI_CONFIG_VARS: &[&str] = &["PIXI_HOME", "PIXI_CONFIG_FILE", "PIXI_NO_CONFIG"];
 /// `<env>/.cvenv/inner-bin`: symlinks to the real executables inside the image. Bound over
 /// the shim directory inside the container, so `<env>/.cvenv/bin/python` is the shim on the
 /// host and the real interpreter in the container - `sys.executable` is valid on both sides.
-pub const LAYER_DIR: &str = "inner-bin";
+pub(crate) const LAYER_DIR: &str = "inner-bin";
 /// `<env>/.cvenv/install.sqfs`: the squashed tree of a wrap-install env.
-pub const INSTALL_SQFS: &str = "install.sqfs";
+pub(crate) const INSTALL_SQFS: &str = "install.sqfs";
 
 /// Host variables removed before entering the container: they would point the
 /// containerised interpreter at host installations.
-pub const HOST_ENV_DROP: &[&str] = &[
+pub(crate) const HOST_ENV_DROP: &[&str] = &[
     "PYTHONHOME",
     "VIRTUAL_ENV",
     "CONDA_PREFIX",
@@ -48,7 +48,7 @@ pub const HOST_ENV_DROP: &[&str] = &[
 /// `penv` is apptainer's own environment, which keeps the `unset-env` variables (an apptainer
 /// from a module may need LD_LIBRARY_PATH); `container_command` takes them out in the
 /// container.
-pub fn drop_host_vars(env: &Env, penv: &mut BTreeMap<String, String>, launcher: bool) {
+pub(crate) fn drop_host_vars(env: &Env, penv: &mut BTreeMap<String, String>, launcher: bool) {
     for k in HOST_ENV_DROP {
         penv.remove(*k);
     }
@@ -78,15 +78,15 @@ fn container_unsets(env: &Env, host: &BTreeMap<String, String>) -> Vec<(String, 
 /// `cvenv __unset-env NAME... -- CMD ARGS...` (added by `container_command`). The host's
 /// values come in `UNSET_HOST_PREFIX<NAME>` variables, not as arguments: others on the node can
 /// read a command line, but not the environment.
-pub const UNSET_ENV_CMD: &str = "__unset-env";
-pub const UNSET_HOST_PREFIX: &str = "CVENV_UNSET_HOST_";
+pub(crate) const UNSET_ENV_CMD: &str = "__unset-env";
+const UNSET_HOST_PREFIX: &str = "CVENV_UNSET_HOST_";
 
 /// `cvenv __unset-env`: runs inside the container (this static binary, bound in), so it works
 /// in images without a shell, and apptainer itself keeps its environment. Not a plain unset:
 /// Apptainer adds entries of its own, e.g. /.singularity.d/libs to LD_LIBRARY_PATH, where
 /// `--nv`/`--rocm` put the host's GPU driver libraries; those and the image's stay. Replaces
 /// the process with the command; exits with 255 if it can't be run, like apptainer.
-pub fn unset_env_main(args: &[String]) -> Result<()> {
+pub(crate) fn unset_env_main(args: &[String]) -> Result<()> {
     let sep = args
         .iter()
         .position(|a| a == "--")
@@ -186,12 +186,8 @@ const DEFAULT_SHIM_EXCLUDE: &[&str] = &[
     "micromamba",
 ];
 
-// ---------------------------------------------------------------------------
-// tool discovery
-// ---------------------------------------------------------------------------
-
 /// A cvenv shim: a file in a directory that holds the `.cvenv-shim` link.
-pub fn is_shim(p: &Path) -> bool {
+pub(crate) fn is_shim(p: &Path) -> bool {
     p.parent()
         .map(|d| d.join(SHIM_LINK).exists())
         .unwrap_or(false)
@@ -214,12 +210,12 @@ impl Backend {
     }
 
     /// Probe without warnings for status and configuration reports.
-    pub fn locate_tool(self) -> Option<PathBuf> {
+    pub(crate) fn locate_tool(self) -> Option<PathBuf> {
         self.search_tool(|_| {})
     }
 
     /// Resolve the executable for a command, warning about unusable configured paths.
-    pub fn require_tool(self) -> Result<PathBuf> {
+    pub(crate) fn require_tool(self) -> Result<PathBuf> {
         let tool = self.search_tool(|p| {
             warn(&format!(
                 "configured {} {} is not executable; searching PATH",
@@ -239,7 +235,7 @@ impl Backend {
 
 /// The backend a build uses: `--backend` > `backend` setting > the env's current backend >
 /// auto-detection (Apptainer if installed, otherwise squashfuse).
-pub fn select_backend(
+pub(crate) fn select_backend(
     env: Option<&Env>,
     requested: Option<Backend>,
     kind: Kind,
@@ -277,7 +273,7 @@ pub fn select_backend(
     )
 }
 
-pub fn find_pixi() -> Result<PathBuf> {
+pub(crate) fn find_pixi() -> Result<PathBuf> {
     let mut cands = vec![];
     if let Some(v) = config::value("pixi") {
         cands.push(expand(&v));
@@ -299,7 +295,7 @@ pub fn find_pixi() -> Result<PathBuf> {
     )
 }
 
-pub fn pixi_version(pixi: &Path) -> Option<String> {
+pub(crate) fn pixi_version(pixi: &Path) -> Option<String> {
     let out = Command::new(pixi).arg("--version").output().ok()?;
     let s = String::from_utf8_lossy(&out.stdout);
     s.split_whitespace()
@@ -433,10 +429,6 @@ fn visible_in(p: &Path, bound: &[PathBuf]) -> bool {
         .any(|b| is_under(p, b) || is_under(p, &crate::util::canonical(b)))
 }
 
-// ---------------------------------------------------------------------------
-// container command line
-// ---------------------------------------------------------------------------
-
 fn truthy(v: &str) -> bool {
     matches!(
         v.trim().to_lowercase().as_str(),
@@ -451,7 +443,7 @@ fn falsy(v: &str) -> bool {
     )
 }
 
-pub fn gpu_flags(env: &Env) -> Vec<String> {
+pub(crate) fn gpu_flags(env: &Env) -> Vec<String> {
     gpu_flags_with(
         env,
         std::env::var("CVENV_GPU").ok().as_deref(),
@@ -508,12 +500,12 @@ fn gpu_flags_with(
     flags
 }
 
-pub struct ContainerCmd {
-    pub argv: Vec<String>,
-    pub env: BTreeMap<String, String>,
+struct ContainerCmd {
+    argv: Vec<String>,
+    env: BTreeMap<String, String>,
 }
 
-pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<ContainerCmd> {
+fn container_command(env: &Env, args: &[String], mode: &str) -> Result<ContainerCmd> {
     let app = Backend::Apptainer.require_tool()?;
     let cfg = env.cfg();
     let meta = env.meta().unwrap_or_default();
@@ -799,20 +791,20 @@ pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Conta
 /// Replace the current process with the command running in the env: `apptainer <mode>
 /// ... image args`, or (squashfuse backend) the command itself from the mounted image.
 /// pixi's task cache directory (`<detached-environments>/<workspace>/task-cache-v0`).
-pub const TASK_CACHE_DIR: &str = "task-cache-v0";
+pub(crate) const TASK_CACHE_DIR: &str = "task-cache-v0";
 /// squashfuse images link `TASK_CACHE_DIR` to `/proc/self/fd/TASK_CACHE_FD`: the writable
 /// directory `cvenv run` opens there for pixi.
-pub const TASK_CACHE_FD: i32 = 87;
+pub(crate) const TASK_CACHE_FD: i32 = 87;
 
 /// Replace this process with `args` (mode "exec") or an interactive bash ("shell") in `env`.
-pub fn exec_in_container(env: &Env, args: &[String], mode: &str) -> Result<()> {
+pub(crate) fn exec_in_container(env: &Env, args: &[String], mode: &str) -> Result<()> {
     let mut c = command_in_container(env, args, mode)?;
     let err = c.exec();
     Err(err).with_context(|| format!("failed to run {}", c.get_program().to_string_lossy()))
 }
 
 /// Run `args` in `env` and wait for it.
-pub fn run_in_container(env: &Env, args: &[String]) -> Result<std::process::ExitStatus> {
+pub(crate) fn run_in_container(env: &Env, args: &[String]) -> Result<std::process::ExitStatus> {
     let mut c = command_in_container(env, args, "exec")?;
     c.status()
         .with_context(|| format!("failed to run {}", c.get_program().to_string_lossy()))
@@ -843,10 +835,6 @@ fn command_in_container(env: &Env, args: &[String], mode: &str) -> Result<Comman
     Ok(c)
 }
 
-// ---------------------------------------------------------------------------
-// shims
-// ---------------------------------------------------------------------------
-
 fn shim_excluded(name: &str, env: &Env) -> bool {
     let matches = |pats: &[String]| {
         pats.iter().any(|p| {
@@ -865,7 +853,7 @@ fn shim_excluded(name: &str, env: &Env) -> bool {
 
 /// The cvenv binary the env's shims and activate script run: the `shared-install` copy for a
 /// shared env (others may not reach this one), else this one.
-pub fn shim_exe(env: &Env) -> PathBuf {
+fn shim_exe(env: &Env) -> PathBuf {
     env.share()
         .and_then(|_| crate::share::shared_install())
         .map(|s| s.exe)
@@ -874,7 +862,7 @@ pub fn shim_exe(env: &Env) -> PathBuf {
 
 /// `<shim_dir>/.cvenv-shim` -> the cvenv binary (`shim_exe`). Every shim is a relative symlink
 /// to it, so re-pointing this one link updates them all.
-pub fn write_shim_link(env: &Env) -> Result<()> {
+pub(crate) fn write_shim_link(env: &Env) -> Result<()> {
     let d = env.shim_dir();
     fs::create_dir_all(&d).with_context(|| format!("creating {}", d.display()))?;
     let link = d.join(SHIM_LINK);
@@ -890,7 +878,7 @@ pub fn write_shim_link(env: &Env) -> Result<()> {
     Ok(())
 }
 
-pub fn write_activate_script(env: &Env) -> Result<()> {
+pub(crate) fn write_activate_script(env: &Env) -> Result<()> {
     let p = env.art().join("activate");
     let body = format!(
         "# Source this file to activate cvenv env '{name}' (like a venv):\n\
@@ -933,7 +921,7 @@ fn valid_command(name: &str) -> bool {
 /// (Re)create the host-valid path layer: `<art>/inner-bin/NAME -> <path inside the image>`.
 /// Updated in place (unchanged links stay, changed ones are replaced atomically, obsolete ones
 /// removed last), so running containers that bind it never see it missing.
-pub fn write_layer(env: &Env, exec_paths: &BTreeMap<String, String>) -> Result<()> {
+pub(crate) fn write_layer(env: &Env, exec_paths: &BTreeMap<String, String>) -> Result<()> {
     let d = env.art().join(LAYER_DIR);
     // left by older versions, which rebuilt the layer next to it and renamed it over
     crate::util::remove_tree(&env.art().join(format!(".{}.tmp", LAYER_DIR)));
@@ -955,7 +943,7 @@ pub fn write_layer(env: &Env, exec_paths: &BTreeMap<String, String>) -> Result<(
 }
 
 /// Recreate the shim symlinks for `bins`; returns how many were created.
-pub fn write_shims(env: &Env, bins: &[String]) -> Result<usize> {
+pub(crate) fn write_shims(env: &Env, bins: &[String]) -> Result<usize> {
     write_shim_link(env)?;
     let d = env.shim_dir();
     // pip guards: while an env is active `pip` must never fall through to a host
@@ -984,7 +972,7 @@ pub fn write_shims(env: &Env, bins: &[String]) -> Result<usize> {
 }
 
 /// If `argv0` is a shim (a symlink in a shim directory), return (env, command name).
-pub fn shim_target(argv0: &str) -> Option<(PathBuf, String)> {
+pub(crate) fn shim_target(argv0: &str) -> Option<(PathBuf, String)> {
     let name = Path::new(argv0).file_name()?.to_string_lossy().to_string();
     if name == "cvenv" || name == SHIM_LINK {
         return None;
@@ -1006,10 +994,6 @@ pub fn shim_target(argv0: &str) -> Option<(PathBuf, String)> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// shell integration
-// ---------------------------------------------------------------------------
-
 /// How to activate env `name` in this shell: `cvenv activate` needs the shell hook.
 pub(crate) fn activate_cmd(name: &str, hooked: bool) -> String {
     if hooked {
@@ -1020,7 +1004,7 @@ pub(crate) fn activate_cmd(name: &str, hooked: bool) -> String {
 }
 
 /// `path` (a PATH value) without the directories in `remove`.
-pub fn path_without(path: &str, remove: &[PathBuf]) -> String {
+pub(crate) fn path_without(path: &str, remove: &[PathBuf]) -> String {
     path.split(':')
         .filter(|p| !p.is_empty())
         .filter(|p| {
@@ -1035,7 +1019,7 @@ pub fn path_without(path: &str, remove: &[PathBuf]) -> String {
 const RESTORE_PS1: &str =
     "if [ -n \"${_CVENV_OLD_PS1+x}\" ]; then PS1=\"$_CVENV_OLD_PS1\"; unset _CVENV_OLD_PS1; fi";
 
-pub fn activation_code(env: &Env) -> String {
+pub(crate) fn activation_code(env: &Env) -> String {
     let mut remove = vec![env.shim_dir()];
     if let Ok(old) = std::env::var("CVENV_SHIM_DIR") {
         remove.push(PathBuf::from(old));
@@ -1064,7 +1048,7 @@ pub fn activation_code(env: &Env) -> String {
     lines.join("\n") + "\n"
 }
 
-pub fn deactivation_code() -> String {
+pub(crate) fn deactivation_code() -> String {
     let mut remove = vec![];
     if let Ok(old) = std::env::var("CVENV_SHIM_DIR") {
         remove.push(PathBuf::from(old));
@@ -1080,7 +1064,7 @@ pub fn deactivation_code() -> String {
         + "\n"
 }
 
-pub fn shell_init() -> String {
+pub(crate) fn shell_init() -> String {
     let exe = qp(&exe_path());
     format!(
         r#"# cvenv shell integration (generated by `cvenv shell-init`)
