@@ -1,8 +1,9 @@
 //! Running commands inside an env's image: tool discovery, binds, GPUs, shims, activation.
 
 use crate::config::{self, exe_path};
+use crate::diagnostics::warn;
 use crate::env::{Backend, Env, Kind, SHIM_LINK};
-use crate::util::{expand, is_executable, is_under, q, qp, realpath, warn, which, write_atomic};
+use crate::util::{expand, is_executable, is_under, q, qp, realpath, which, write_atomic};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
@@ -108,7 +109,7 @@ pub fn unset_env_main(args: &[String]) -> Result<()> {
         }
     }
     let err = Command::new(&cmd[0]).args(&cmd[1..]).exec();
-    crate::util::report(&anyhow::anyhow!("failed to run {}: {}", cmd[0], err));
+    crate::diagnostics::report(&anyhow::anyhow!("failed to run {}: {}", cmd[0], err));
     std::process::exit(255)
 }
 
@@ -231,7 +232,7 @@ impl Backend {
                 Self::Apptainer => "load it (e.g. `module load apptainer`) or `cvenv config set apptainer PATH`",
                 Self::Squashfuse => "install it (`pixi global install squashfuse`; installation.sh fetches it on Debian/Ubuntu), or `cvenv config set squashfuse PATH`",
             };
-            crate::util::hinted(format!("{} not found", self.label()), fix)
+            crate::diagnostics::hinted(format!("{} not found", self.label()), fix)
         })
     }
 }
@@ -832,7 +833,7 @@ fn command_in_container(env: &Env, args: &[String], mode: &str) -> Result<Comman
     }
     let cc = container_command(env, args, mode)?;
     if std::env::var_os("CVENV_DEBUG").is_some() {
-        crate::util::info(&format!(
+        crate::diagnostics::info(&format!(
             "exec: {}",
             cc.argv.iter().map(|a| q(a)).collect::<Vec<_>>().join(" ")
         ));
@@ -1008,6 +1009,15 @@ pub fn shim_target(argv0: &str) -> Option<(PathBuf, String)> {
 // ---------------------------------------------------------------------------
 // shell integration
 // ---------------------------------------------------------------------------
+
+/// How to activate env `name` in this shell: `cvenv activate` needs the shell hook.
+pub(crate) fn activate_cmd(name: &str, hooked: bool) -> String {
+    if hooked {
+        format!("cvenv activate {}", name)
+    } else {
+        format!("eval \"$(cvenv activate {})\"", name)
+    }
+}
 
 /// `path` (a PATH value) without the directories in `remove`.
 pub fn path_without(path: &str, remove: &[PathBuf]) -> String {

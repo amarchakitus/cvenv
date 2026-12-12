@@ -1,7 +1,8 @@
 //! Build fingerprints, lockfile dependencies and checks after a move.
 
 use super::{tasks_for, Env, Meta};
-use crate::util::{read_json, sha256_bytes, warn, write_json};
+use crate::diagnostics::warn;
+use crate::util::{read_json, sha256_bytes, write_json};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as J};
@@ -549,7 +550,7 @@ impl MoveBreaks {
 /// installed env by the manifest's path), companion envs (only there for tasks) and path or
 /// editable dependencies (installed by absolute path). Without a lock, assume it does.
 fn move_matters(env: &Env) -> Option<MoveBreaks> {
-    let platform = crate::cmd::init::host_platform();
+    let platform = crate::env::host_platform();
     if env.companion_of.is_some() || !tasks_for(env, &env.pixi_env, platform).is_empty() {
         return Some(MoveBreaks::Tasks);
     }
@@ -718,7 +719,7 @@ mod tests {
     fn harmless_moves_are_checked_once() {
         let d = TempDir::new("moveonce");
         fs::create_dir_all(d.join(ART_DIR)).unwrap();
-        let plat = crate::cmd::init::host_platform();
+        let plat = crate::env::host_platform();
         let manifest = format!(
             "[workspace]\nname = \"t\"\nchannels = [\"conda-forge\"]\n\
              platforms = [\"{plat}\"]\n\n[dependencies]\npython = \"*\"\n"
@@ -784,7 +785,7 @@ mod tests {
         fs::write(d.join("pixi.toml"), "[workspace]\nname = \"t\"\n").unwrap();
         // no lock: can't tell
         assert_eq!(move_matters(&e), Some(MoveBreaks::NoLock));
-        let plat = crate::cmd::init::host_platform();
+        let plat = crate::env::host_platform();
         let other = if plat == "linux-64" {
             "linux-aarch64"
         } else {

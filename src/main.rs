@@ -15,6 +15,7 @@ mod cmd;
 mod companion;
 mod compression;
 mod config;
+mod diagnostics;
 mod env;
 mod privns;
 mod runtime;
@@ -281,7 +282,7 @@ fn main() {
         dispatch(&args[1..])
     };
     if let Err(e) = result {
-        util::report(&e);
+        diagnostics::report(&e);
         std::process::exit(1);
     }
 }
@@ -305,7 +306,10 @@ fn dispatch(argv: &[String]) -> Result<()> {
             return dispatch(&rest);
         }
         None | Some("-h") | Some("--help") | Some("help") => {
-            print!("{}", style::help(style::enabled(1), &top_help()));
+            print!(
+                "{}",
+                style::help(style::enabled(std::io::stdout()), &top_help())
+            );
             return Ok(());
         }
         Some("agent-guide") => {

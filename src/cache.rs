@@ -16,10 +16,11 @@
 //! you set is yours to prune).
 
 use crate::config;
+use crate::diagnostics::{info, warn};
 use crate::env::Env;
 use crate::util::{
-    human_size, info, lock_exclusive_within, lock_shared, remove_tree, tilde, try_lock_exclusive,
-    warn, FileLock, TryLock,
+    human_size, lock_exclusive_within, lock_shared, remove_tree, tilde, try_lock_exclusive,
+    FileLock, TryLock,
 };
 use anyhow::Result;
 use std::collections::BTreeMap;
@@ -81,7 +82,7 @@ fn hold(cache: &Path) -> Result<FileLock> {
 /// Mark the conda packages of `env`'s pixi environment as used now (before and after its
 /// build: a build that fails keeps its packages from being pruned before it is retried).
 pub fn mark_used(cache: &Path, env: &Env) {
-    let platform = crate::cmd::init::host_platform();
+    let platform = crate::env::host_platform();
     let pkgs = cache.join("pkgs");
     let now = fs::FileTimes::new().set_modified(SystemTime::now());
     for name in crate::env::lock_conda_packages(&env.lock_path(), &env.pixi_env, platform) {
@@ -258,7 +259,7 @@ fn count(n: usize) -> String {
 fn exclusive(cache: &Path, force: bool) -> Result<Option<FileLock>> {
     let lock = cache.join(LOCK);
     let unsupported = || {
-        crate::util::hinted(
+        crate::diagnostics::hinted(
             format!(
                 "can't tell whether a build is using {}: its filesystem doesn't support file locks",
                 tilde(cache)
@@ -475,7 +476,7 @@ mod tests {
     #[test]
     fn marks_the_packages_an_env_installs() {
         let d = TempDir::new("cache-mark");
-        let plat = crate::cmd::init::host_platform();
+        let plat = crate::env::host_platform();
         fs::write(d.join("pixi.toml"), "[workspace]\nname = \"t\"\n").unwrap();
         fs::write(
             d.join("pixi.lock"),

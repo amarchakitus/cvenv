@@ -32,7 +32,7 @@ pub fn keys_help() -> String {
          the config file.\n\nExamples:\n  cvenv config\n  cvenv config get store\n  \
          cvenv config set slurm-args \"-p general --mem=32G\"\n  cvenv config unset mount-root",
     );
-    crate::style::help(crate::style::enabled(1), &s)
+    crate::style::help(crate::style::enabled(std::io::stdout()), &s)
 }
 
 pub fn config_dir() -> PathBuf {

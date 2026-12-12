@@ -6,18 +6,16 @@
 //! environment serves instead, if there is one.
 
 use crate::build::{build_env, RebuildOpts};
+use crate::diagnostics::{info, warn};
 use crate::env::{
-    image_staleness, load_registry, tasks_for, CompanionOf, Env, Kind, Record, ShareSpec, TaskDef,
+    host_platform, image_staleness, load_registry, tasks_for, CompanionOf, Env, Kind, Record,
+    ShareSpec, TaskDef,
 };
-use crate::util::{info, remove_tree, warn};
+use crate::util::remove_tree;
 use anyhow::{bail, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const COMPANIONS_DIR: &str = "companions";
-
-pub(crate) fn platform() -> &'static str {
-    crate::cmd::init::host_platform()
-}
 
 /// The env that runs pixi environment `pixi_env` of `primary`'s manifest.
 pub fn companion(primary: &Env, pixi_env: &str) -> Env {
@@ -122,7 +120,7 @@ pub fn plan(e: &Env, env: &str, task: &str, args: &[String]) -> Result<Vec<Node>
             let def = self
                 .tasks
                 .entry(env.to_string())
-                .or_insert_with(|| tasks_for(e, env, platform()))
+                .or_insert_with(|| tasks_for(e, env, host_platform()))
                 .get(task)
                 .cloned();
             let Some(def) = def else {
@@ -157,29 +155,29 @@ pub fn plan(e: &Env, env: &str, task: &str, args: &[String]) -> Result<Vec<Node>
 /// The pixi environment `cvenv run NAME` runs task NAME in: the env's own, else the
 /// `default-environment` the task names. None: NAME is not a task here.
 pub fn task_env(e: &Env, name: &str) -> Option<String> {
-    if tasks_for(e, &e.pixi_env, platform()).contains_key(name) {
+    if tasks_for(e, &e.pixi_env, host_platform()).contains_key(name) {
         return Some(e.pixi_env.clone());
     }
     let defined = defined_envs(e);
     defined.iter().find_map(|env| {
-        let d = tasks_for(e, env, platform())
+        let d = tasks_for(e, env, host_platform())
             .get(name)?
             .default_environment
             .clone()?;
-        (defined.contains(&d) && tasks_for(e, &d, platform()).contains_key(name)).then_some(d)
+        (defined.contains(&d) && tasks_for(e, &d, host_platform()).contains_key(name)).then_some(d)
     })
 }
 
 /// The other pixi environments the tasks of `e` run in (and so need companion envs).
 pub fn required_envs(e: &Env) -> BTreeSet<String> {
-    let mut starts: Vec<(String, String)> = tasks_for(e, &e.pixi_env, platform())
+    let mut starts: Vec<(String, String)> = tasks_for(e, &e.pixi_env, host_platform())
         .into_keys()
         .map(|t| (e.pixi_env.clone(), t))
         .collect();
     // tasks of other environments that `cvenv run` reaches through their default-environment
-    let own = tasks_for(e, &e.pixi_env, platform());
+    let own = tasks_for(e, &e.pixi_env, host_platform());
     for env in defined_envs(e) {
-        for name in tasks_for(e, &env, platform()).into_keys() {
+        for name in tasks_for(e, &env, host_platform()).into_keys() {
             if !own.contains_key(&name) {
                 if let Some(d) = task_env(e, &name) {
                     starts.push((d, name));

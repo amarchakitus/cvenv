@@ -6,8 +6,9 @@
 //! be told how to compress (and can't read zstd), so its images stay gzip.
 
 use crate::config;
+use crate::diagnostics::{info, warn};
 use crate::env::Backend;
-use crate::util::{info, realpath, warn, which};
+use crate::util::{realpath, which};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

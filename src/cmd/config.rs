@@ -1,8 +1,10 @@
 //! `cvenv config`.
 
 use crate::config::{self, ValueKind};
-use crate::util::{expand, info, is_executable, stdout_is_tty, tilde};
+use crate::diagnostics::info;
+use crate::util::{expand, is_executable, tilde};
 use anyhow::Result;
+use std::io::IsTerminal;
 use std::path::Path;
 
 #[derive(clap::Subcommand)]
@@ -125,7 +127,7 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
             print!(
                 "{}",
                 listing(
-                    crate::style::enabled(1),
+                    crate::style::enabled(std::io::stdout()),
                     &tilde(&config::config_path()),
                     &tilde(&config::registry_path()),
                     &rows
@@ -156,7 +158,7 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
             match v {
                 Some(v) => println!("{}", v),
                 // scripts get an empty line for an unset key, people the default
-                None if stdout_is_tty() => {
+                None if std::io::stdout().is_terminal() => {
                     println!("{}", not_set(&setting.default_description().0))
                 }
                 None => println!(),

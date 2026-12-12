@@ -1,10 +1,12 @@
 //! Managing env directories: `move`, `unregister`, `register`, `share`.
 
+use crate::diagnostics::{info, warn};
 use crate::env::{resolve_env, update_registry, valid_name, Backend, Env, Kind};
-use crate::util::{expand, info, is_under, now_iso, remove_tree, stdin_is_tty, warn};
+use crate::util::{expand, is_under, now_iso, remove_tree};
 use crate::{build, config, env, runtime, share, squash, util, wrap};
 use anyhow::{bail, Result};
 use std::fs;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 /// Refuse to touch the files of an env that isn't this user's, or that is being built.
@@ -81,7 +83,7 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
     {
         // fail early if a build is running
         let _l = util::lock_file(
-            &e.art().join(".build.lock"),
+            &e.build_lock_path(),
             false,
             &format!("env '{}' (a build is running)", e.name),
         )?;
@@ -131,8 +133,7 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
     share::reapply(&moved);
     info(&format!("moved '{}' to {}", name, dest.display()));
     if e.is_pixi() && e.manifest_inside() && moved.built() {
-        let has_tasks =
-            !env::tasks_for(&moved, &moved.pixi_env, super::init::host_platform()).is_empty();
+        let has_tasks = !env::tasks_for(&moved, &moved.pixi_env, env::host_platform()).is_empty();
         if has_tasks {
             // pixi finds the installed env by the manifest's path: no task runs until then
             info("rebuilding: pixi tasks find the env by its manifest's path");
@@ -283,7 +284,7 @@ pub(crate) fn cmd_unmount(sel: Option<&str>, lazy: bool) -> Result<()> {
             }
             crate::privns::Unmounted::Busy => {
                 any = true;
-                util::warn_hint(
+                crate::diagnostics::warn_hint(
                     &format!("{} is in use in your private namespace", mnt.display()),
                     &lazy_hint,
                 );
@@ -297,7 +298,10 @@ pub(crate) fn cmd_unmount(sel: Option<&str>, lazy: bool) -> Result<()> {
                 if squash::unmount(mnt, lazy) {
                     info(&format!("unmounted {}", mnt.display()));
                 } else {
-                    util::warn_hint(&format!("{} is in use", mnt.display()), &lazy_hint);
+                    crate::diagnostics::warn_hint(
+                        &format!("{} is in use", mnt.display()),
+                        &lazy_hint,
+                    );
                 }
             }
             MountState::Stale => {
@@ -372,7 +376,7 @@ pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> 
             vec![util::canonical(&e.art())]
         };
         if !yes {
-            if !stdin_is_tty() {
+            if !std::io::stdin().is_terminal() {
                 bail!("refusing to delete without --yes");
             }
             eprint!(
@@ -563,7 +567,7 @@ pub(crate) fn cmd_share(o: ShareOpts) -> Result<()> {
         for c in checks.iter().filter(|c| c.problem.is_some()) {
             // blocking problems first: the order of `checks` puts the minor one last
             let (msg, fix) = c.problem.as_ref().unwrap();
-            util::warn_hint(&format!("{}: {}", c.what, msg), fix);
+            crate::diagnostics::warn_hint(&format!("{}: {}", c.what, msg), fix);
         }
     };
     if !rebuild_now {

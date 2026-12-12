@@ -1,8 +1,9 @@
 //! `cvenv init`: creating or adopting a pixi workspace (`--import`, `--cuda`).
 
-use crate::env::{find_manifest, Env, Kind, Record};
+use crate::diagnostics::{info, warn, warn_hint};
+use crate::env::{find_manifest, host_platform, Env, Kind, Record};
 use crate::runtime::find_pixi;
-use crate::util::{expand, info, is_under, now_iso, remove_tree, warn, warn_hint};
+use crate::util::{expand, is_under, now_iso, remove_tree};
 use crate::{config, env, runtime, util};
 use anyhow::{bail, Context, Result};
 use std::fs;
@@ -316,19 +317,10 @@ pub(crate) fn cmd_init(opts: InitOpts) -> Result<()> {
     Ok(())
 }
 
-/// How to activate env `name` in this shell: `cvenv activate` needs the shell hook.
-pub(crate) fn activate_cmd(name: &str, hooked: bool) -> String {
-    if hooked {
-        format!("cvenv activate {}", name)
-    } else {
-        format!("eval \"$(cvenv activate {})\"", name)
-    }
-}
-
 /// What to do after `cvenv init NAME`: add packages (only to a new, empty manifest), build,
 /// activate (`eval` without the shell hook).
 fn next_steps(name: &str, empty: bool, hooked: bool) -> String {
-    let activate = activate_cmd(name, hooked);
+    let activate = runtime::activate_cmd(name, hooked);
     let mut steps = vec![];
     if empty {
         steps.push((
@@ -344,15 +336,6 @@ fn next_steps(name: &str, empty: bool, hooked: bool) -> String {
         out.push_str(&format!("  {:<w$}   # {}\n", c, what, w = w));
     }
     out
-}
-
-/// The conda platform of this machine (new manifests default to it; an aarch64 cluster
-/// can't install a manifest that only lists linux-64).
-pub(crate) fn host_platform() -> &'static str {
-    match std::env::consts::ARCH {
-        "aarch64" => "linux-aarch64",
-        _ => "linux-64",
-    }
 }
 
 /// `cvenv init` argument that is a directory rather than an env name.

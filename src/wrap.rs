@@ -6,11 +6,12 @@
 use crate::build::{build_tmp_root, parse_base_image};
 use crate::compression::{self, Compression};
 use crate::config;
+use crate::diagnostics::{info, warn, warn_hint};
 use crate::env::{load_registry, Backend, Env, Kind, Meta, Record, WRAP_CFG};
 use crate::runtime::{select_backend, write_layer, write_shims, HOST_ENV_DROP, INSTALL_SQFS};
 use crate::util::{
-    expand, human_size, info, is_executable, is_under, lock_file, now_iso, q, realpath,
-    remove_tree, warn, warn_hint, which, write_atomic, write_json,
+    expand, human_size, is_executable, is_under, now_iso, q, realpath, remove_tree, which,
+    write_atomic, write_json,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
@@ -281,7 +282,7 @@ pub fn cmd_wrap(name: &str, source: &str, path: Option<String>, opts: WrapOpts) 
     // status, so stderr
     eprintln!(
         "Next steps:\n  {act}    # or: cvenv run --env {n} CMD\n  settings: {cfg}",
-        act = crate::cmd::init::activate_cmd(name, std::env::var_os("CVENV_SHELL_HOOK").is_some()),
+        act = crate::runtime::activate_cmd(name, std::env::var_os("CVENV_SHELL_HOOK").is_some()),
         n = name,
         cfg = env.manifest.display()
     );
@@ -289,11 +290,7 @@ pub fn cmd_wrap(name: &str, source: &str, path: Option<String>, opts: WrapOpts) 
 }
 
 fn wrap_image(env: &Env, source: &str, opts: &WrapOpts) -> Result<()> {
-    let _lock = lock_file(
-        &env.art().join(".build.lock"),
-        false,
-        &format!("env '{}'", env.name),
-    )?;
+    let _lock = env.lock_build()?;
     let t0 = Instant::now();
     fetch_image(source, &env.image(), opts.link)?;
     // a local image is recorded as an absolute path, so `cvenv rebuild` works from any
@@ -732,7 +729,7 @@ fn replace_existing(env: &Env, meta: &Meta, tree: &Path) -> Result<()> {
     let squashed = fs::metadata(&sqfs)
         .and_then(|m| m.modified())
         .map_err(|_| {
-            crate::util::hinted(
+            crate::diagnostics::hinted(
                 format!(
                     "env '{}' has no squashed tree ({})",
                     env.name,
@@ -759,11 +756,7 @@ fn replace_existing(env: &Env, meta: &Meta, tree: &Path) -> Result<()> {
             tree.display()
         );
     }
-    let _lock = lock_file(
-        &env.art().join(".build.lock"),
-        false,
-        &format!("env '{}'", env.name),
-    )?;
+    let _lock = env.lock_build()?;
     replace_with_stub(env, tree, &meta.bin_dirs)
 }
 
@@ -808,11 +801,7 @@ fn install_image(
     bin_dirs: &[String],
     backend: Backend,
 ) -> Result<()> {
-    let _lock = lock_file(
-        &env.art().join(".build.lock"),
-        false,
-        &format!("env '{}'", env.name),
-    )?;
+    let _lock = env.lock_build()?;
     let t0 = Instant::now();
     let sif = env.art().join(crate::env::IMAGE_NAME);
     if backend == Backend::Apptainer {
@@ -950,7 +939,7 @@ fn replace_with_stub(env: &Env, tree: &Path, bin_dirs: &[String]) -> Result<()> 
                 }
                 if crate::squash::state(tree) != crate::squash::MountState::NotMounted {
                     // can't remove the stub under a mount: leave everything as it is
-                    return Err(e.context(crate::util::Hinted {
+                    return Err(e.context(crate::diagnostics::Hinted {
                         msg: format!(
                             "the image did not work at {}, which could not be unmounted; the \
                              original tree is at {}",
@@ -1071,7 +1060,7 @@ pub fn note_replaced(env: &Env) {
         return;
     }
     // under the build lock, re-read: a build may be writing image.json right now
-    let Ok(_lock) = crate::util::lock_file(&env.art().join(".build.lock"), false, &env.name) else {
+    let Ok(_lock) = env.lock_build() else {
         return;
     };
     if let Some(mut m) = env.meta().filter(|m| needs(m)) {
@@ -1256,7 +1245,7 @@ mod tests {
         };
         let err = check_replace_flags(&env, &meta, &bad_opts, Some("/other/env")).unwrap_err();
         let msg = format!("{:#}", err);
-        assert!(err.downcast_ref::<crate::util::Hinted>().is_some());
+        assert!(err.downcast_ref::<crate::diagnostics::Hinted>().is_some());
         for flag in ["--backend", "--base-image", "--bin-dir", "--path"] {
             assert!(msg.contains(flag), "missing {flag} in: {msg}");
         }

@@ -34,8 +34,9 @@
 //! use shared mounts as before.
 
 use crate::config;
+use crate::diagnostics::info;
 use crate::squash::{state, MountState};
-use crate::util::{info, sha256_bytes, which};
+use crate::util::{sha256_bytes, which};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
 use std::fs;

@@ -6,9 +6,9 @@ const HEADER: &str = "1;32";
 const LITERAL: &str = "1;36";
 const PLACEHOLDER: &str = "36";
 
-/// Whether output to `fd` (1 stdout, 2 stderr) gets colors.
-pub fn enabled(fd: i32) -> bool {
-    enabled_with(unsafe { libc::isatty(fd) == 1 }, |k| std::env::var_os(k))
+/// Whether the output stream gets colors.
+pub fn enabled(stream: impl std::io::IsTerminal) -> bool {
+    enabled_with(stream.is_terminal(), |k| std::env::var_os(k))
 }
 
 fn enabled_with(is_tty: bool, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
