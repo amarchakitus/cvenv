@@ -2,7 +2,8 @@
 
 use crate::config::{config_dir, registry_path};
 use crate::util::{
-    absolute, info, is_under, lock_file, read_json, realpath, sha256_bytes, warn, write_json,
+    absolute, info, is_under, lock_file, read_json, read_optional_json, realpath, sha256_bytes,
+    warn, write_json,
 };
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -141,7 +142,7 @@ pub struct Registry {
 }
 
 pub fn load_registry() -> Result<Registry> {
-    let mut r: Registry = crate::util::read_optional_json(&registry_path())?.unwrap_or_default();
+    let mut r: Registry = read_optional_json(&registry_path())?.unwrap_or_default();
     r.version = 1;
     Ok(r)
 }
@@ -492,25 +493,33 @@ impl Env {
         }
     }
 
-    /// Write `.cvenv/env.json` (best effort: shared envs may not be writable by us).
+    /// Refresh the descriptor while retaining identity and sharing metadata.
     pub fn write_env_file(&self) -> Result<()> {
+        let path = self.art().join(ENV_FILE);
+        let ef = self.descriptor(read_optional_json(&path)?);
+        write_json(&path, &ef)
+    }
+
+    fn descriptor(&self, previous: Option<EnvFile>) -> EnvFile {
         let manifest = self
             .manifest
             .strip_prefix(&self.path)
             .map(Path::to_path_buf)
             .unwrap_or_else(|_| self.manifest.clone());
-        let ef = EnvFile {
+        let (id, share, legacy_share, legacy_share_probe) = previous
+            .map(|f| (f.id, f.share, f.legacy_share, f.legacy_share_probe))
+            .unwrap_or_default();
+        EnvFile {
             name: self.name.clone(),
             kind: self.kind,
             manifest,
             pixi_env: self.pixi_env.clone(),
-            id: self.env_id(),
-            share: self.share_record(),
-            legacy_share: self.legacy_share(),
-            legacy_share_probe: self.legacy_share_probe(),
+            id: id.filter(|id| valid_name(id)),
+            share,
+            legacy_share,
+            legacy_share_probe,
             settings: self.settings_to_save(),
-        };
-        write_json(&self.art().join(ENV_FILE), &ef)
+        }
     }
 
     /// The `[tool.cvenv]` settings to keep in env.json (None: not a pixi env, or its manifest
@@ -567,14 +576,7 @@ impl Env {
     /// Record the sharing in env.json: `Some(spec)` shared, `None` private.
     pub fn set_share(&self, share: Option<ShareSpec>) -> Result<()> {
         let path = self.art().join(ENV_FILE);
-        let mut ef = match read_json::<EnvFile>(&path) {
-            Some(ef) => ef,
-            None => {
-                self.write_env_file()?;
-                read_json::<EnvFile>(&path)
-                    .ok_or_else(|| anyhow!("could not read {}", path.display()))?
-            }
-        };
+        let mut ef = read_optional_json(&path)?.unwrap_or_else(|| self.descriptor(None));
         ef.share = Some(share);
         ef.legacy_share = None;
         ef.legacy_share_probe = None;
@@ -589,7 +591,7 @@ impl Env {
 
     pub fn set_legacy_share(&self, ls: LegacyShare) -> Result<()> {
         let path = self.art().join(ENV_FILE);
-        if let Some(mut ef) = read_json::<EnvFile>(&path) {
+        if let Some(mut ef) = read_optional_json::<EnvFile>(&path)? {
             ef.legacy_share = Some(ls);
             ef.legacy_share_probe = None;
             write_json(&path, &ef)?;
@@ -604,7 +606,7 @@ impl Env {
 
     pub fn set_legacy_share_probe(&self, dir: Option<PathBuf>) -> Result<()> {
         let path = self.art().join(ENV_FILE);
-        if let Some(mut ef) = read_json::<EnvFile>(&path) {
+        if let Some(mut ef) = read_optional_json::<EnvFile>(&path)? {
             if ef.legacy_share_probe != dir {
                 ef.legacy_share_probe = dir;
                 write_json(&path, &ef)?;
@@ -622,8 +624,14 @@ impl Env {
 
     /// The env's permanent id, created (and saved in env.json) on first use.
     pub fn ensure_env_id(&self) -> Result<String> {
-        if let Some(id) = self.env_id() {
-            return Ok(id);
+        let path = self.art().join(ENV_FILE);
+        let previous: Option<EnvFile> = read_optional_json(&path)?;
+        if let Some(id) = previous
+            .as_ref()
+            .and_then(|f| f.id.as_ref())
+            .filter(|id| valid_name(id))
+        {
+            return Ok(id.clone());
         }
         let seed = format!(
             "{}|{}|{}|{:?}",
@@ -633,23 +641,9 @@ impl Env {
             std::time::SystemTime::now()
         );
         let id = sha256_bytes(seed.as_bytes())[..16].to_string();
-        let manifest = self
-            .manifest
-            .strip_prefix(&self.path)
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|_| self.manifest.clone());
-        let ef = EnvFile {
-            name: self.name.clone(),
-            kind: self.kind,
-            manifest,
-            pixi_env: self.pixi_env.clone(),
-            id: Some(id.clone()),
-            share: self.share_record(),
-            legacy_share: self.legacy_share(),
-            legacy_share_probe: self.legacy_share_probe(),
-            settings: self.settings_to_save(),
-        };
-        write_json(&self.art().join(ENV_FILE), &ef)?;
+        let mut ef = self.descriptor(previous);
+        ef.id = Some(id.clone());
+        write_json(&path, &ef)?;
         Ok(id)
     }
 
@@ -1969,6 +1963,37 @@ mod tests {
                 gid: Some(7)
             })
         );
+    }
+
+    #[test]
+    fn descriptor_preserves_identity_sharing_and_manifest_location() {
+        let d = TempDir::new("descriptor");
+        let mut e = Env::new("test", &rec(&d));
+        e.ensure_art().unwrap();
+        let path = e.art().join(ENV_FILE);
+        e.write_env_file().unwrap();
+        let mut file: EnvFile = read_json(&path).unwrap();
+        assert_eq!(file.manifest, Path::new("pixi.toml"));
+        file.share = Some(None);
+        file.legacy_share = Some(LegacyShare {
+            mode: 0o750,
+            gid: Some(42),
+        });
+        file.legacy_share_probe = Some(d.join("old"));
+        write_json(&path, &file).unwrap();
+        let id = e.ensure_env_id().unwrap();
+        e.manifest = d.with_extension("toml");
+        e.write_env_file().unwrap();
+        assert_eq!(e.ensure_env_id().unwrap(), id);
+        let saved: EnvFile = read_json(&path).unwrap();
+        assert_eq!(saved.manifest, e.manifest);
+        assert_eq!(saved.share, file.share);
+        assert_eq!(saved.legacy_share, file.legacy_share);
+        assert_eq!(saved.legacy_share_probe, file.legacy_share_probe);
+        fs::write(&path, "{").unwrap();
+        assert!(e.write_env_file().is_err());
+        assert!(e.ensure_env_id().is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "{");
     }
 
     #[test]
