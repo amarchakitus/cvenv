@@ -276,8 +276,11 @@ pub(crate) fn private_mounts_forced() -> bool {
 }
 
 /// Whether `mount-mode` lets commands mount privately (`auto` or `private`).
-pub(crate) fn private_mounts_allowed() -> bool {
-    matches!(mount_mode(), Ok(MountMode::Auto | MountMode::Private))
+pub(crate) fn private_mounts_allowed(cfg: &crate::config::Snapshot) -> bool {
+    matches!(
+        crate::config::mount_mode_in(cfg),
+        Ok(MountMode::Auto | MountMode::Private)
+    )
 }
 
 /// The runtime directory of this user's systemd instance, if one is running here.

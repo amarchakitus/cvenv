@@ -11,8 +11,8 @@ mod settings;
 #[cfg(test)]
 pub(crate) use settings::DEFAULT_MOUNT_RETENTION_DAYS;
 pub(crate) use settings::{
-    backend, build_tmpdir, mount_mode, mount_retention, mount_timeout, setting, MountMode,
-    ValueKind, DEFAULT_CACHE_RETENTION_DAYS, KEYS,
+    backend, build_tmpdir, mount_mode, mount_mode_in, mount_retention, mount_timeout, setting,
+    MountMode, ValueKind, DEFAULT_CACHE_RETENTION_DAYS, KEYS,
 };
 
 /// The `Keys:` section of `cvenv config --help`, from `KEYS`.
@@ -217,8 +217,10 @@ fn install_key(key: &str) -> String {
     format!("CVENV_INSTALL_{}", key.to_uppercase().replace('-', "_"))
 }
 
-pub(crate) fn load_config() -> Map<String, Value> {
-    read_json(&config_path()).unwrap_or_default()
+pub(crate) struct Snapshot(Map<String, Value>);
+
+pub(crate) fn load_config() -> Snapshot {
+    Snapshot(read_json(&config_path()).unwrap_or_default())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -251,18 +253,28 @@ fn value_with_source_from(
         .map(|v| (v.clone(), Source::InstallConf))
 }
 
-pub(crate) fn value_with_source(key: &str, cfg: &Map<String, Value>) -> Option<(String, Source)> {
-    value_with_source_from(key, |e| std::env::var(e).ok(), cfg, install_conf())
+impl Snapshot {
+    pub(crate) fn value_with_source(&self, key: &str) -> Option<(String, Source)> {
+        value_with_source_from(key, |e| std::env::var(e).ok(), &self.0, install_conf())
+    }
+
+    pub(crate) fn value(&self, key: &str) -> Option<String> {
+        self.value_with_source(key).map(|(v, _)| v)
+    }
+
+    pub(crate) fn store_dir(&self) -> PathBuf {
+        self.value("store")
+            .map(|v| expand(&v))
+            .unwrap_or_else(|| home().join(".cvenv").join("envs"))
+    }
 }
 
 pub(crate) fn value(key: &str) -> Option<String> {
-    value_with_source(key, &load_config()).map(|(v, _)| v)
+    load_config().value(key)
 }
 
 pub(crate) fn store_dir() -> PathBuf {
-    value("store")
-        .map(|v| expand(&v))
-        .unwrap_or_else(|| home().join(".cvenv").join("envs"))
+    load_config().store_dir()
 }
 
 pub(crate) fn set_value(key: &str, val: Option<&str>) -> Result<()> {

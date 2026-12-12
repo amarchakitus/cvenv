@@ -1,7 +1,7 @@
 //! Setting names, types, defaults and input validation.
 
+use super::Snapshot;
 use crate::env::Backend;
-use crate::runtime::apptainer_conf;
 use crate::util::expand;
 use anyhow::{bail, Result};
 use std::path::PathBuf;
@@ -29,7 +29,6 @@ pub(crate) struct Setting {
     pub env: &'static str,
     pub kind: ValueKind,
     description: &'static str,
-    default: fn() -> (String, bool),
 }
 
 pub(crate) const KEYS: &[Setting] = &[
@@ -37,144 +36,120 @@ pub(crate) const KEYS: &[Setting] = &[
         key: "store",
         env: "CVENV_STORE",
         kind: ValueKind::Path,
-        default: || fixed(super::store_dir().display().to_string()),
         description: "default directory in which new envs are created",
     },
     Setting {
         key: "backend",
         env: "CVENV_BACKEND",
         kind: ValueKind::Backend,
-        default: backend_default,
         description: "image backend for builds: auto | apptainer | squashfuse",
     },
     Setting {
         key: "compression",
         env: "CVENV_COMPRESSION",
         kind: ValueKind::Compression,
-        default: || fixed(crate::compression::auto_summary()),
         description: "compression of new images: auto (zstd where it can be read, else gzip) | zstd | lz4 | gzip",
     },
     Setting {
         key: "apptainer",
         env: "CVENV_APPTAINER",
         kind: ValueKind::Path,
-        default: || found(Backend::Apptainer.locate_tool()),
         description: "apptainer (or singularity) executable",
     },
     Setting {
         key: "apptainer-conf",
         env: "CVENV_APPTAINER_CONF",
         kind: ValueKind::Path,
-        default: || found(
-                Backend::Apptainer
-                    .locate_tool()
-                    .and_then(|a| apptainer_conf(&a)),
-            ),
         description: "apptainer.conf (to detect site bind paths)",
     },
     Setting {
         key: "squashfuse",
         env: "CVENV_SQUASHFUSE",
         kind: ValueKind::Path,
-        default: || found(Backend::Squashfuse.locate_tool()),
         description: "squashfuse_ll (or squashfuse) executable",
     },
     Setting {
         key: "mount-timeout",
         env: "CVENV_MOUNT_TIMEOUT",
         kind: ValueKind::Seconds,
-        default: || fixed(DEFAULT_MOUNT_TIMEOUT.to_string()),
         description: "seconds an unused squashfuse mount stays",
     },
     Setting {
         key: "mount-mode",
         env: "CVENV_MOUNT_MODE",
         kind: ValueKind::MountMode,
-        default: mount_mode_default,
         description: "squashfuse mounts: auto (private where possible, else shared) | private | systemd | direct",
     },
     Setting {
         key: "mount-root",
         env: "CVENV_MOUNT_ROOT",
         kind: ValueKind::Path,
-        default: || fixed(crate::squash::mount_root().display().to_string()),
         description: "where squashfuse images are mounted (default <store>/.cvenv-mnt)",
     },
     Setting {
         key: "mount-retention",
         env: "CVENV_MOUNT_RETENTION",
         kind: ValueKind::Days,
-        default: || fixed(DEFAULT_MOUNT_RETENTION_DAYS.to_string()),
         description: "days before an old build's mount directory is removed",
     },
     Setting {
         key: "cache-retention",
         env: "CVENV_CACHE_RETENTION",
         kind: ValueKind::Days,
-        default: || fixed(DEFAULT_CACHE_RETENTION_DAYS.to_string()),
         description: "days before packages no build used leave the package cache",
     },
     Setting {
         key: "pixi",
         env: "CVENV_PIXI",
         kind: ValueKind::Path,
-        default: || found(crate::runtime::find_pixi().ok()),
         description: "pixi executable (also copied into images)",
     },
     Setting {
         key: "build-tmpdir",
         env: "CVENV_BUILD_TMPDIR",
         kind: ValueKind::Path,
-        default: || fixed(DEFAULT_TMP.into()),
         description: "node-local scratch dir for builds",
     },
     Setting {
         key: "pixi-cache",
         env: "CVENV_PIXI_CACHE",
         kind: ValueKind::Path,
-        default: || fixed("(none)".into()),
         description: "persistent package cache for builds",
     },
     Setting {
         key: "base-image",
         env: "CVENV_BASE_IMAGE",
         kind: ValueKind::Text,
-        default: || fixed(crate::build::default_base_image()),
         description: "default base image for Apptainer builds (default: the pinned pixi image)",
     },
     Setting {
         key: "build-apptainer-args",
         env: "CVENV_BUILD_APPTAINER_ARGS",
         kind: ValueKind::Text,
-        default: || fixed("(none)".into()),
         description: "extra `apptainer build` arguments, e.g. --fakeroot (shell words)",
     },
     Setting {
         key: "rebuild-mode",
         env: "CVENV_REBUILD_MODE",
         kind: ValueKind::RebuildMode,
-        default: || fixed("local".into()),
         description: "where `cvenv rebuild` builds: local | slurm",
     },
     Setting {
         key: "slurm-args",
         env: "CVENV_SLURM_ARGS",
         kind: ValueKind::Text,
-        default: || fixed("(none)".into()),
         description: "sbatch arguments for `cvenv rebuild --slurm`",
     },
     Setting {
         key: "shared-install",
         env: "CVENV_SHARED_INSTALL",
         kind: ValueKind::Path,
-        default: || fixed("(none)".into()),
         description: "a directory others can read, for the cvenv copy that shared envs' shims run",
     },
     Setting {
         key: "repo",
         env: "CVENV_REPO",
         kind: ValueKind::Text,
-        default: || fixed(crate::update::DEFAULT_REPO.into()),
         description: "GitHub repo that `cvenv self-update` installs releases from",
     },
 ];
@@ -201,8 +176,8 @@ pub(crate) fn mount_retention() -> std::time::Duration {
     std::time::Duration::from_secs(days.saturating_mul(86400))
 }
 
-pub(crate) fn build_tmpdir() -> PathBuf {
-    super::value("build-tmpdir")
+pub(crate) fn build_tmpdir(cfg: &Snapshot) -> PathBuf {
+    cfg.value("build-tmpdir")
         .map(|v| expand(&v))
         .unwrap_or_else(|| DEFAULT_TMP.into())
 }
@@ -246,7 +221,12 @@ impl MountMode {
 }
 
 pub(crate) fn mount_mode() -> Result<MountMode> {
-    let value = super::value("mount-mode")
+    mount_mode_in(&super::load_config())
+}
+
+pub(crate) fn mount_mode_in(cfg: &Snapshot) -> Result<MountMode> {
+    let value = cfg
+        .value("mount-mode")
         .unwrap_or_default()
         .trim()
         .to_lowercase();
@@ -265,9 +245,9 @@ impl Setting {
             "cache-retention" => {
                 format!("{text} (default {DEFAULT_CACHE_RETENTION_DAYS}, 0: never)")
             }
-            "mount-timeout" | "mount-retention" | "build-tmpdir" => {
-                format!("{text} (default {})", self.default_description().0)
-            }
+            "mount-timeout" => format!("{text} (default {DEFAULT_MOUNT_TIMEOUT})"),
+            "mount-retention" => format!("{text} (default {DEFAULT_MOUNT_RETENTION_DAYS})"),
+            "build-tmpdir" => format!("{text} (default {DEFAULT_TMP})"),
             _ => text.into(),
         }
     }
@@ -309,8 +289,30 @@ impl Setting {
 
     /// What an unset key means here, and whether that was detected on this node (a tool found)
     /// rather than a fixed default.
-    pub(crate) fn default_description(&self) -> (String, bool) {
-        (self.default)()
+    pub(crate) fn default_description(&self, cfg: &Snapshot) -> (String, bool) {
+        match self.key {
+            "store" => fixed(cfg.store_dir().display().to_string()),
+            "mount-root" => fixed(crate::squash::mount_root_in(cfg).display().to_string()),
+            "backend" => backend_default(cfg),
+            "mount-mode" => mount_mode_default(cfg),
+            "compression" => fixed(crate::compression::auto_summary(cfg)),
+            "apptainer" => found(Backend::Apptainer.locate_tool_in(cfg)),
+            "squashfuse" => found(Backend::Squashfuse.locate_tool_in(cfg)),
+            "pixi" => found(crate::runtime::find_pixi_in(cfg).ok()),
+            "apptainer-conf" => found(
+                Backend::Apptainer
+                    .locate_tool_in(cfg)
+                    .and_then(|app| crate::runtime::apptainer_conf_in(&app, cfg)),
+            ),
+            "mount-timeout" => fixed(DEFAULT_MOUNT_TIMEOUT.to_string()),
+            "mount-retention" => fixed(DEFAULT_MOUNT_RETENTION_DAYS.to_string()),
+            "cache-retention" => fixed(DEFAULT_CACHE_RETENTION_DAYS.to_string()),
+            "build-tmpdir" => fixed(DEFAULT_TMP.into()),
+            "base-image" => fixed(crate::build::DEFAULT_BASE_IMAGE.into()),
+            "rebuild-mode" => fixed("local".into()),
+            "repo" => fixed(crate::update::DEFAULT_REPO.into()),
+            _ => fixed("(none)".into()),
+        }
     }
 }
 
@@ -325,11 +327,11 @@ fn fixed(value: String) -> (String, bool) {
     (value, false)
 }
 
-fn backend_default() -> (String, bool) {
+fn backend_default(cfg: &Snapshot) -> (String, bool) {
     fixed(
         match (
-            Backend::Apptainer.locate_tool(),
-            Backend::Squashfuse.locate_tool(),
+            Backend::Apptainer.locate_tool_in(cfg),
+            Backend::Squashfuse.locate_tool_in(cfg),
         ) {
             (Some(_), _) => "auto (new envs: apptainer on this node)".into(),
             (None, Some(_)) => "auto (new envs: squashfuse on this node)".into(),
@@ -338,14 +340,14 @@ fn backend_default() -> (String, bool) {
     )
 }
 
-fn mount_mode_default() -> (String, bool) {
+fn mount_mode_default(cfg: &Snapshot) -> (String, bool) {
     fixed({
         let shared = if crate::squash::mount::systemd_user_runtime().is_some() {
             "systemd"
         } else {
             "direct"
         };
-        if crate::privns::known_unsupported() {
+        if crate::privns::known_unsupported_in(cfg) {
             format!(
                 "auto ({} on this node: private mounts don't work here)",
                 shared

@@ -43,7 +43,7 @@ pub(crate) fn parse_base_image(r: &str) -> (String, String) {
 /// Base image of Apptainer builds unless `base-image` is set. Pinned (not `latest`, not the
 /// host pixi's version): `%setup` copies the host pixi into the image, so this only provides
 /// the OS. Bump it deliberately in releases (check the tag exists for amd64 and arm64).
-const DEFAULT_BASE_IMAGE: &str = "docker://ghcr.io/prefix-dev/pixi:0.84.2-noble";
+pub(crate) const DEFAULT_BASE_IMAGE: &str = "docker://ghcr.io/prefix-dev/pixi:0.84.2-noble";
 
 /// PATH while capturing the pixi activation in `%post`; only entries in front of it are kept.
 pub(crate) const ACTIVATION_BASE_PATH: &str =
@@ -231,11 +231,15 @@ pub(crate) fn build_tmp_root() -> Result<PathBuf> {
 
 /// Where `build_tmp_root` is, without creating it.
 pub(crate) fn build_tmp_path() -> PathBuf {
-    config::build_tmpdir().join(format!("cvenv-{}", username()))
+    build_tmp_path_in(&config::load_config())
+}
+
+pub(crate) fn build_tmp_path_in(cfg: &config::Snapshot) -> PathBuf {
+    config::build_tmpdir(cfg).join(format!("cvenv-{}", username()))
 }
 
 /// Create the scratch directory with private permissions.
-fn scratch_dir(d: PathBuf) -> Result<PathBuf> {
+pub(crate) fn scratch_dir(d: PathBuf) -> Result<PathBuf> {
     if !d.is_dir() {
         if let Err(e) = fs::create_dir_all(&d) {
             return Err(crate::diagnostics::hinted(

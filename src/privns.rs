@@ -190,7 +190,11 @@ fn is_init_uid_map(m: &str) -> bool {
 
 /// Private mounts failed on this node since it booted because user namespaces were refused.
 pub(crate) fn known_unsupported() -> bool {
-    let f = crate::build::build_tmp_path().join(UNSUPPORTED);
+    known_unsupported_in(&config::load_config())
+}
+
+pub(crate) fn known_unsupported_in(cfg: &config::Snapshot) -> bool {
+    let f = crate::build::build_tmp_path_in(cfg).join(UNSUPPORTED);
     fs::read_to_string(f).is_ok_and(|s| s.lines().next() == Some(boot_id().as_str()))
 }
 

@@ -179,3 +179,34 @@ fn config_writes_preserve_invalid_files() {
         }
     }
 }
+
+#[test]
+fn list_resolves_defaults_from_the_same_snapshot_as_configured_values() {
+    let ctx = TestCtx::new("config-snapshot");
+    let path = ctx.config.join("config.json");
+    std::fs::write(&path, r#"{"store":"/initial-store"}"#).unwrap();
+    // Compression discovery runs between the store row and the derived mount root.
+    ctx.fake_tool(
+        "apptainer",
+        r#"#!/bin/sh
+echo '{"store":"/changed-store"}' > "$CVENV_CONFIG_DIR/config.json"
+"#,
+    );
+    let output = ctx
+        .cvenv()
+        .env_remove("CVENV_STORE")
+        .args(["config", "list"])
+        .output()
+        .unwrap();
+    let list = CmdResult::new("config list", output);
+    list.assert_ok();
+    assert!(std::fs::read_to_string(path)
+        .unwrap()
+        .contains("changed-store"));
+    assert!(
+        list.stdout.contains("/initial-store/.cvenv-mnt"),
+        "{}",
+        list.stdout
+    );
+    assert!(!list.stdout.contains("/changed-store"));
+}

@@ -397,6 +397,10 @@ pub(crate) fn refresh_wrap(env: &Env) -> Result<()> {
 }
 
 pub(crate) fn find_mksquashfs() -> Result<PathBuf> {
+    find_mksquashfs_with(|| Backend::Apptainer.require_tool().ok())
+}
+
+pub(crate) fn find_mksquashfs_with(apptainer: impl FnOnce() -> Option<PathBuf>) -> Result<PathBuf> {
     if let Some(p) = which("mksquashfs") {
         return Ok(p);
     }
@@ -410,7 +414,7 @@ pub(crate) fn find_mksquashfs() -> Result<PathBuf> {
         }
     }
     // apptainer installations usually ship one
-    if let Ok(app) = Backend::Apptainer.require_tool() {
+    if let Some(app) = apptainer() {
         let base = realpath(&app);
         if let Some(root) = base.parent().and_then(Path::parent) {
             for c in [

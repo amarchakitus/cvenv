@@ -194,8 +194,8 @@ pub(crate) fn is_shim(p: &Path) -> bool {
 }
 
 impl Backend {
-    fn search_tool(self, invalid: impl FnOnce(&Path)) -> Option<PathBuf> {
-        if let Some(v) = config::value(self.label()) {
+    fn search_tool(self, cfg: &config::Snapshot, invalid: impl FnOnce(&Path)) -> Option<PathBuf> {
+        if let Some(v) = cfg.value(self.label()) {
             let path = expand(&v);
             if is_executable(&path) {
                 return Some(path);
@@ -211,12 +211,16 @@ impl Backend {
 
     /// Probe without warnings for status and configuration reports.
     pub(crate) fn locate_tool(self) -> Option<PathBuf> {
-        self.search_tool(|_| {})
+        self.locate_tool_in(&config::load_config())
+    }
+
+    pub(crate) fn locate_tool_in(self, cfg: &config::Snapshot) -> Option<PathBuf> {
+        self.search_tool(cfg, |_| {})
     }
 
     /// Resolve the executable for a command, warning about unusable configured paths.
     pub(crate) fn require_tool(self) -> Result<PathBuf> {
-        let tool = self.search_tool(|p| {
+        let tool = self.search_tool(&config::load_config(), |p| {
             warn(&format!(
                 "configured {} {} is not executable; searching PATH",
                 self.label(),
@@ -274,8 +278,12 @@ pub(crate) fn select_backend(
 }
 
 pub(crate) fn find_pixi() -> Result<PathBuf> {
+    find_pixi_in(&config::load_config())
+}
+
+pub(crate) fn find_pixi_in(cfg: &config::Snapshot) -> Result<PathBuf> {
     let mut cands = vec![];
-    if let Some(v) = config::value("pixi") {
+    if let Some(v) = cfg.value("pixi") {
         cands.push(expand(&v));
     }
     if let Some(p) = which("pixi") {
@@ -309,7 +317,11 @@ pub(crate) fn pixi_version(pixi: &Path) -> Option<String> {
 }
 
 pub(crate) fn apptainer_conf(app: &Path) -> Option<PathBuf> {
-    if let Some(v) = config::value("apptainer-conf") {
+    apptainer_conf_in(app, &config::load_config())
+}
+
+pub(crate) fn apptainer_conf_in(app: &Path, cfg: &config::Snapshot) -> Option<PathBuf> {
+    if let Some(v) = cfg.value("apptainer-conf") {
         let p = expand(&v);
         if p.is_file() {
             return Some(p);

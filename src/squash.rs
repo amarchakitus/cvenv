@@ -126,9 +126,13 @@ pub(crate) fn task_pixi_home(env: &Env) -> Result<PathBuf> {
 
 /// Where squashfuse images are mounted: `<mount-root>/<env-id>/<build-id>`.
 pub(crate) fn mount_root() -> PathBuf {
-    config::value("mount-root")
+    mount_root_in(&config::load_config())
+}
+
+pub(crate) fn mount_root_in(cfg: &config::Snapshot) -> PathBuf {
+    cfg.value("mount-root")
         .map(|v| expand(&v))
-        .unwrap_or_else(|| config::store_dir().join(".cvenv-mnt"))
+        .unwrap_or_else(|| cfg.store_dir().join(".cvenv-mnt"))
 }
 
 /// Whether the mount point `m` is a replaced build of the env whose builds are in

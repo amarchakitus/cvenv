@@ -96,7 +96,7 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
                 .iter()
                 .map(|setting| {
                     let (k, kind) = (setting.key, setting.kind);
-                    let (val, src) = match config::value_with_source(k, &cfg) {
+                    let (val, src) = match cfg.value_with_source(k) {
                         Some((v, src)) => {
                             let src = match src {
                                 config::Source::Env(e) => format!("env {}", e),
@@ -107,7 +107,7 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
                             let auto =
                                 kind.supports_auto() && v.trim().eq_ignore_ascii_case("auto");
                             let v = if auto {
-                                setting.default_description().0
+                                setting.default_description(&cfg).0
                             } else {
                                 v
                             };
@@ -116,7 +116,7 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
                                 None => (show(kind, &v), src),
                             }
                         }
-                        None => match setting.default_description() {
+                        None => match setting.default_description(&cfg) {
                             (v, true) => (show(kind, &v), "detected".into()),
                             (v, false) => (show(kind, &v), "default".into()),
                         },
@@ -147,19 +147,21 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
         );
     };
     // the default mount root is under the store: changing one may move the other
-    let old_root = (key == "store").then(crate::squash::mount_root);
+    let old_root = (key == "store" && !matches!(action, Some(ConfigAction::Get { .. })))
+        .then(crate::squash::mount_root);
     match action {
         Some(ConfigAction::Get { .. }) => {
+            let cfg = config::load_config();
             let v = if key == "store" {
-                Some(config::store_dir().display().to_string())
+                Some(cfg.store_dir().display().to_string())
             } else {
-                config::value(key)
+                cfg.value(key)
             };
             match v {
                 Some(v) => println!("{}", v),
                 // scripts get an empty line for an unset key, people the default
                 None if std::io::stdout().is_terminal() => {
-                    println!("{}", not_set(&setting.default_description().0))
+                    println!("{}", not_set(&setting.default_description(&cfg).0))
                 }
                 None => println!(),
             }
