@@ -62,8 +62,20 @@ fn retention_of(v: Option<&str>) -> Retention {
     }
 }
 
+/// Keep the returned guard alive until the build stops using the shared cache.
+pub fn prepare(work: &Path, fresh: bool) -> Result<(PathBuf, Option<FileLock>)> {
+    let cache = if fresh {
+        work.join("pixi-cache")
+    } else {
+        dir()
+    };
+    fs::create_dir_all(&cache)?;
+    let guard = if fresh { None } else { Some(hold(&cache)?) };
+    Ok((cache, guard))
+}
+
 /// Held by a build while it uses `cache`: entries are only removed when no build holds it.
-pub fn hold(cache: &Path) -> Result<FileLock> {
+fn hold(cache: &Path) -> Result<FileLock> {
     lock_shared(&cache.join(LOCK))
 }
 
@@ -396,6 +408,16 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         assert_eq!(left, [LOCK]);
+    }
+
+    #[test]
+    fn fresh_cache_is_private_to_the_build() {
+        let work = TempDir::new("fresh");
+        let (cache, guard) = prepare(&work, true).unwrap();
+        assert_eq!(cache, work.join("pixi-cache"));
+        assert!(cache.is_dir());
+        assert!(guard.is_none());
+        assert!(!cache.join(LOCK).exists());
     }
 
     #[test]

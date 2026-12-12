@@ -705,20 +705,7 @@ fn build_env_here(
     remove_tree(&work);
     fs::create_dir_all(work.join("out"))?;
     let out = work.join("out");
-    let cache = if fresh_cache {
-        work.join("pixi-cache")
-    } else {
-        config::value("pixi-cache")
-            .map(|v| expand(&v))
-            .unwrap_or_else(|| tmp_root.join("pixi-cache"))
-    };
-    fs::create_dir_all(&cache)?;
-    // nothing is pruned from the cache while this build uses it
-    let _cache_lock = if fresh_cache {
-        None
-    } else {
-        Some(crate::cache::hold(&cache)?)
-    };
+    let (cache, _cache_lock) = crate::cache::prepare(&work, fresh_cache)?;
 
     let base_hash = build_cfg_hash(env, &base);
     // copy of the current image to build from (the build replaces image.sif at the end)
