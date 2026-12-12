@@ -153,16 +153,8 @@ enum Cmd {
         /// Env directory (default: <store>/NAME)
         #[arg(long)]
         path: Option<String>,
-        /// Symlink a local .sif instead of copying it
-        #[arg(long)]
-        link: bool,
-        /// Container directory whose executables are exposed (repeatable; default: the
-        /// container's PATH, interpreters/launchers only from /usr/bin and /bin)
-        #[arg(long = "bin-dir")]
-        bin_dir: Vec<String>,
-        /// Extra command to expose (repeatable)
-        #[arg(long = "command")]
-        command: Vec<String>,
+        #[command(flatten)]
+        opts: wrap::WrapOpts,
     },
     /// Pack an existing installation (e.g. a conda env) into one file
     WrapInstall {
@@ -172,20 +164,8 @@ enum Cmd {
         /// Env directory (default: <store>/NAME)
         #[arg(long)]
         path: Option<String>,
-        /// Container providing the OS around the installation (default: the pixi image;
-        /// use e.g. docker://rockylinux:8 for software built against the host OS)
-        #[arg(long)]
-        base_image: Option<String>,
-        /// Directory inside DIR whose executables are exposed (repeatable; default: bin)
-        #[arg(long = "bin-dir")]
-        bin_dir: Vec<String>,
-        /// Move the original tree aside and leave a stub at DIR, so you can delete the
-        /// original files (old absolute paths keep working through cvenv)
-        #[arg(long)]
-        replace: bool,
-        /// apptainer or squashfuse (default: the `backend` setting / auto-detection)
-        #[arg(long, value_parser = parse_backend)]
-        backend: Option<Backend>,
+        #[command(flatten)]
+        opts: wrap::InstallOpts,
     },
     /// Register an existing env directory (e.g. one shared by a colleague)
     Register {
@@ -342,38 +322,14 @@ fn dispatch(argv: &[String]) -> Result<()> {
             name,
             image,
             path,
-            link,
-            bin_dir,
-            command,
-        } => wrap::cmd_wrap(
-            &name,
-            &image,
-            path,
-            wrap::WrapOpts {
-                link,
-                bin_dirs: bin_dir,
-                commands: command,
-            },
-        ),
+            opts,
+        } => wrap::cmd_wrap(&name, &image, path, opts),
         Cmd::WrapInstall {
             name,
             dir,
             path,
-            base_image,
-            bin_dir,
-            replace,
-            backend,
-        } => wrap::cmd_wrap_install(
-            &name,
-            &dir,
-            path,
-            wrap::InstallOpts {
-                base_image,
-                bin_dirs: bin_dir,
-                replace,
-                backend,
-            },
-        ),
+            opts,
+        } => wrap::cmd_wrap_install(&name, &dir, path, opts),
         Cmd::Register { path, name } => cmd_register(&path, name.as_deref()),
         Cmd::Share(opts) => cmd_share(opts),
         Cmd::Envs { json } => cmd_envs(json),
