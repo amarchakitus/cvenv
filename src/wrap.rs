@@ -236,6 +236,25 @@ fn parse_container_scan(stdout: &str, default_dirs: bool) -> BTreeMap<String, St
     map
 }
 
+fn wrapped_env(name: &str, path: Option<String>, kind: Kind) -> Result<Env> {
+    let dir = crate::env::new_env_dir(name, path)?;
+    crate::env::ensure_art_dir(&dir)?;
+    let cfg_file = dir.join(WRAP_CFG);
+    if !cfg_file.exists() {
+        fs::write(&cfg_file, WRAP_CFG_TEMPLATE)?;
+    }
+    Ok(Env::new(
+        name,
+        &Record {
+            path: dir,
+            manifest: cfg_file,
+            kind,
+            pixi_env: "default".into(),
+            created: None,
+        },
+    ))
+}
+
 fn register(env: &Env) -> Result<()> {
     let mut rec = env.record();
     rec.created = Some(now_iso());
@@ -243,43 +262,36 @@ fn register(env: &Env) -> Result<()> {
     env.write_env_file()
 }
 
-// ---------------------------------------------------------------------------
-// cvenv wrap
-// ---------------------------------------------------------------------------
-
-pub struct WrapOpts {
-    pub link: bool,
-    pub bin_dirs: Vec<String>,
-    pub commands: Vec<String>,
+#[derive(clap::Args)]
+pub(crate) struct WrapOpts {
+    /// Symlink a local .sif instead of copying it
+    #[arg(long)]
+    link: bool,
+    /// Container directory whose executables are exposed (repeatable; default: the
+    /// container's PATH, interpreters/launchers only from /usr/bin and /bin)
+    #[arg(long = "bin-dir", value_name = "BIN_DIR")]
+    bin_dirs: Vec<String>,
+    /// Extra command to expose (repeatable)
+    #[arg(long = "command", value_name = "COMMAND")]
+    commands: Vec<String>,
 }
 
-pub fn cmd_wrap(name: &str, source: &str, path: Option<String>, opts: WrapOpts) -> Result<()> {
-    let dir = crate::env::new_env_dir(name, path)?;
-    crate::env::ensure_art_dir(&dir)?;
-    let cfg_file = dir.join(WRAP_CFG);
-    if !cfg_file.exists() {
-        fs::write(&cfg_file, WRAP_CFG_TEMPLATE)?;
-    }
-    let env = Env::new(
-        name,
-        &Record {
-            path: dir.clone(),
-            manifest: cfg_file,
-            kind: Kind::Wrap,
-            pixi_env: "default".into(),
-            created: None,
-        },
-    );
+pub(crate) fn cmd_wrap(
+    name: &str,
+    source: &str,
+    path: Option<String>,
+    opts: WrapOpts,
+) -> Result<()> {
+    let env = wrapped_env(name, path, Kind::Wrap)?;
     // keep the registry clean if pulling/scanning fails
     if let Err(e) = wrap_image(&env, source, &opts) {
         warn(&format!(
             "wrapping failed; nothing was registered ({} can be removed)",
-            dir.display()
+            env.path.display()
         ));
         return Err(e);
     }
     register(&env)?;
-    // status, so stderr
     eprintln!(
         "Next steps:\n  {act}    # or: cvenv run --env {n} CMD\n  settings: {cfg}",
         act = crate::runtime::activate_cmd(name, std::env::var_os("CVENV_SHELL_HOOK").is_some()),
@@ -360,7 +372,7 @@ fn preview(bins: &[String]) -> String {
 }
 
 /// `cvenv rebuild` for a wrapped container: re-pull/re-copy the source and rescan.
-pub fn refresh_wrap(env: &Env) -> Result<()> {
+pub(crate) fn refresh_wrap(env: &Env) -> Result<()> {
     let meta = env
         .meta()
         .ok_or_else(|| anyhow::anyhow!("no metadata for wrapped env '{}'", env.name))?;
@@ -377,18 +389,14 @@ pub fn refresh_wrap(env: &Env) -> Result<()> {
         &source,
         &WrapOpts {
             link: meta.link,
-            bin_dirs: meta.bin_dirs.clone(),
-            commands: meta.commands.clone(),
+            bin_dirs: meta.bin_dirs,
+            commands: meta.commands,
         },
     )?;
     env.write_env_file()
 }
 
-// ---------------------------------------------------------------------------
-// cvenv wrap-install
-// ---------------------------------------------------------------------------
-
-pub fn find_mksquashfs() -> Result<PathBuf> {
+pub(crate) fn find_mksquashfs() -> Result<PathBuf> {
     if let Some(p) = which("mksquashfs") {
         return Ok(p);
     }
@@ -479,14 +487,25 @@ fn list_host_bins(root: &Path, bin_dirs: &[String]) -> BTreeMap<String, String> 
     map
 }
 
-pub struct InstallOpts {
-    pub base_image: Option<String>,
-    pub bin_dirs: Vec<String>,
-    pub replace: bool,
-    pub backend: Option<Backend>,
+#[derive(clap::Args)]
+pub(crate) struct InstallOpts {
+    /// Container providing the OS around the installation (default: the pixi image;
+    /// use e.g. docker://rockylinux:8 for software built against the host OS)
+    #[arg(long)]
+    base_image: Option<String>,
+    /// Directory inside DIR whose executables are exposed (repeatable; default: bin)
+    #[arg(long = "bin-dir", value_name = "BIN_DIR")]
+    bin_dirs: Vec<String>,
+    /// Move the original tree aside and leave a stub at DIR, so you can delete the
+    /// original files (old absolute paths keep working through cvenv)
+    #[arg(long)]
+    replace: bool,
+    /// apptainer or squashfuse (default: the `backend` setting / auto-detection)
+    #[arg(long, value_parser = crate::parse_backend)]
+    backend: Option<Backend>,
 }
 
-pub fn cmd_wrap_install(
+pub(crate) fn cmd_wrap_install(
     name: &str,
     tree: &str,
     path: Option<String>,
@@ -560,22 +579,7 @@ pub fn cmd_wrap_install(
             opts.base_image.as_deref().unwrap_or_default()
         );
     }
-    let dir = crate::env::new_env_dir(name, path)?;
-    crate::env::ensure_art_dir(&dir)?;
-    let cfg_file = dir.join(WRAP_CFG);
-    if !cfg_file.exists() {
-        fs::write(&cfg_file, WRAP_CFG_TEMPLATE)?;
-    }
-    let env = Env::new(
-        name,
-        &Record {
-            path: dir.clone(),
-            manifest: cfg_file,
-            kind: Kind::WrapInstall,
-            pixi_env: "default".into(),
-            created: None,
-        },
-    );
+    let env = wrapped_env(name, path, Kind::WrapInstall)?;
     let base = opts
         .base_image
         .as_deref()
@@ -584,7 +588,7 @@ pub fn cmd_wrap_install(
     if let Err(e) = install_image(&env, &tree, &base, &bin_dirs, backend) {
         warn(&format!(
             "wrap-install failed; nothing was registered ({} can be removed)",
-            dir.display()
+            env.path.display()
         ));
         return Err(e);
     }
@@ -995,7 +999,7 @@ fn replace_with_stub(env: &Env, tree: &Path, bin_dirs: &[String]) -> Result<()> 
 
 /// After `unregister --delete` of a wrap-install env: release its mount on the original
 /// path (unless something still uses it) and say what is left there.
-pub fn after_delete(install_path: &Path, backend: Backend) {
+pub(crate) fn after_delete(install_path: &Path, backend: Backend) {
     if backend == Backend::Squashfuse
         && matches!(
             crate::squash::state(install_path),
@@ -1046,7 +1050,7 @@ pub fn after_delete(install_path: &Path, backend: Backend) {
 
 /// Envs replaced before `replaced` was recorded (cvenv <= 0.5.1): record it once the stub
 /// is visible (not mounted over), so later checks don't depend on the mount state.
-pub fn note_replaced(env: &Env) {
+pub(crate) fn note_replaced(env: &Env) {
     if env.unregistered || env.kind != Kind::WrapInstall || !env.is_owner() {
         return;
     }
@@ -1070,7 +1074,7 @@ pub fn note_replaced(env: &Env) {
 }
 
 /// Re-point a stub's bin dirs after the env directory moved.
-pub fn relink_stub(env: &Env) {
+pub(crate) fn relink_stub(env: &Env) {
     if let Some(meta) = env.meta() {
         if let Some(tree) = &meta.install_path {
             if is_stub(meta.replaced, tree) {
@@ -1090,7 +1094,7 @@ pub fn relink_stub(env: &Env) {
 }
 
 /// `cvenv rebuild` for a wrap-install env: re-squash the tree (if it still exists).
-pub fn refresh_install(env: &Env, backend: Option<Backend>) -> Result<()> {
+pub(crate) fn refresh_install(env: &Env, backend: Option<Backend>) -> Result<()> {
     let meta = env
         .meta()
         .ok_or_else(|| anyhow::anyhow!("no metadata for env '{}'", env.name))?;
