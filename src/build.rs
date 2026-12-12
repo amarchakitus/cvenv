@@ -225,18 +225,13 @@ fn make_deffile(
 
 /// `<build-tmpdir>/cvenv-$USER`: node-local scratch for builds and caches.
 pub fn build_tmp_root() -> Result<PathBuf> {
-    let base = config::value("build-tmpdir")
-        .map(|v| expand(&v))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let base = config::build_tmpdir();
     scratch_dir(&base)
 }
 
 /// Where `build_tmp_root` is, without creating it.
 pub fn build_tmp_path() -> PathBuf {
-    config::value("build-tmpdir")
-        .map(|v| expand(&v))
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join(format!("cvenv-{}", username()))
+    config::build_tmpdir().join(format!("cvenv-{}", username()))
 }
 
 /// `<base>/cvenv-$USER`, created private.
@@ -1118,7 +1113,7 @@ pub fn submit_slurm(env: &Env, o: &RebuildOpts) -> Result<()> {
     let backend = o
         .backend
         .or_else(|| env.built().then(|| env.backend()))
-        .or_else(|| config::value("backend").and_then(|v| Backend::parse(&v)))
+        .or_else(|| config::backend().ok().flatten())
         .unwrap_or(if Backend::Apptainer.locate_tool().is_some() {
             Backend::Apptainer
         } else {

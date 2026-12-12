@@ -254,18 +254,8 @@ pub fn select_backend(
     if let Some(b) = requested {
         return Ok(b);
     }
-    if let Some(v) = config::value("backend") {
-        match v.trim().to_lowercase().as_str() {
-            "" | "auto" => {}
-            other => {
-                return Backend::parse(other).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "invalid `backend` setting '{}' (auto, apptainer or squashfuse)",
-                        other
-                    )
-                })
-            }
-        }
+    if let Some(backend) = config::backend()? {
+        return Ok(backend);
     }
     if let Some(e) = env {
         if e.built() {

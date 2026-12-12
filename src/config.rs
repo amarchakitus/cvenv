@@ -7,128 +7,25 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-/// (key, environment override, description)
-pub const KEYS: &[(&str, &str, &str)] = &[
-    (
-        "store",
-        "CVENV_STORE",
-        "default directory in which new envs are created",
-    ),
-    (
-        "backend",
-        "CVENV_BACKEND",
-        "image backend for builds: auto | apptainer | squashfuse",
-    ),
-    (
-        "compression",
-        "CVENV_COMPRESSION",
-        "compression of new images: auto (zstd where it can be read, else gzip) | zstd | lz4 | gzip",
-    ),
-    (
-        "apptainer",
-        "CVENV_APPTAINER",
-        "apptainer (or singularity) executable",
-    ),
-    (
-        "apptainer-conf",
-        "CVENV_APPTAINER_CONF",
-        "apptainer.conf (to detect site bind paths)",
-    ),
-    (
-        "squashfuse",
-        "CVENV_SQUASHFUSE",
-        "squashfuse_ll (or squashfuse) executable",
-    ),
-    (
-        "mount-timeout",
-        "CVENV_MOUNT_TIMEOUT",
-        "seconds an unused squashfuse mount stays (default 600)",
-    ),
-    (
-        "mount-mode",
-        "CVENV_MOUNT_MODE",
-        "squashfuse mounts: auto (private where possible, else shared) | private | systemd | direct",
-    ),
-    (
-        "mount-root",
-        "CVENV_MOUNT_ROOT",
-        "where squashfuse images are mounted (default <store>/.cvenv-mnt)",
-    ),
-    (
-        "mount-retention",
-        "CVENV_MOUNT_RETENTION",
-        "days before an old build's mount directory is removed (default 14)",
-    ),
-    (
-        "cache-retention",
-        "CVENV_CACHE_RETENTION",
-        "days before packages no build used leave the package cache (default 30, 0: never)",
-    ),
-    (
-        "pixi",
-        "CVENV_PIXI",
-        "pixi executable (also copied into images)",
-    ),
-    (
-        "build-tmpdir",
-        "CVENV_BUILD_TMPDIR",
-        "node-local scratch dir for builds (default /tmp)",
-    ),
-    (
-        "pixi-cache",
-        "CVENV_PIXI_CACHE",
-        "persistent package cache for builds",
-    ),
-    (
-        "base-image",
-        "CVENV_BASE_IMAGE",
-        "default base image for Apptainer builds (default: the pinned pixi image)",
-    ),
-    (
-        "build-apptainer-args",
-        "CVENV_BUILD_APPTAINER_ARGS",
-        "extra `apptainer build` arguments, e.g. --fakeroot (shell words)",
-    ),
-    (
-        "rebuild-mode",
-        "CVENV_REBUILD_MODE",
-        "where `cvenv rebuild` builds: local | slurm",
-    ),
-    (
-        "slurm-args",
-        "CVENV_SLURM_ARGS",
-        "sbatch arguments for `cvenv rebuild --slurm`",
-    ),
-    (
-        "shared-install",
-        "CVENV_SHARED_INSTALL",
-        "a directory others can read, for the cvenv copy that shared envs' shims run",
-    ),
-    (
-        "repo",
-        "CVENV_REPO",
-        "GitHub repo that `cvenv self-update` installs releases from",
-    ),
-];
-
-pub const PATH_KEYS: &[&str] = &[
-    "store",
-    "apptainer",
-    "apptainer-conf",
-    "squashfuse",
-    "mount-root",
-    "pixi",
-    "build-tmpdir",
-    "pixi-cache",
-    "shared-install",
-];
+mod settings;
+#[cfg(test)]
+pub use settings::DEFAULT_MOUNT_RETENTION_DAYS;
+pub use settings::{
+    backend, build_tmpdir, mount_mode, mount_retention, mount_timeout, setting, MountMode,
+    ValueKind, DEFAULT_CACHE_RETENTION_DAYS, KEYS,
+};
 
 /// The `Keys:` section of `cvenv config --help`, from `KEYS`.
 pub fn keys_help() -> String {
-    let w = KEYS.iter().map(|k| k.0.len()).max().unwrap_or(0);
+    let w = KEYS.iter().map(|k| k.key.len()).max().unwrap_or(0);
     let mut s = String::from("Keys:\n");
-    for (k, _, desc) in KEYS {
-        s.push_str(&format!("  {:<w$}  {}\n", k, desc, w = w));
+    for setting in KEYS {
+        s.push_str(&format!(
+            "  {:<w$}  {}\n",
+            setting.key,
+            setting.description(),
+            w = w
+        ));
     }
     s.push_str(
         "\nAn environment variable CVENV_<KEY> (e.g. CVENV_STORE) takes precedence over \
@@ -136,10 +33,6 @@ pub fn keys_help() -> String {
          cvenv config set slurm-args \"-p general --mem=32G\"\n  cvenv config unset mount-root",
     );
     crate::style::help(crate::style::enabled(1), &s)
-}
-
-pub fn key_env(key: &str) -> Option<&'static str> {
-    KEYS.iter().find(|k| k.0 == key).map(|k| k.1)
 }
 
 pub fn config_dir() -> PathBuf {
@@ -341,7 +234,7 @@ fn value_with_source_from(
     cfg: &Map<String, Value>,
     inst: &BTreeMap<String, String>,
 ) -> Option<(String, Source)> {
-    if let Some(env) = key_env(key) {
+    if let Some(env) = setting(key).map(|s| s.env) {
         if let Some(v) = env_lookup(env) {
             if !v.is_empty() {
                 return Some((v, Source::Env(env)));
@@ -466,15 +359,13 @@ mod tests {
     }
 
     #[test]
-    fn path_keys_are_valid_and_keys_are_unique() {
+    fn keys_are_unique() {
         let mut seen_keys = std::collections::BTreeSet::new();
         let mut seen_envs = std::collections::BTreeSet::new();
-        for (k, e, _) in KEYS {
-            assert!(seen_keys.insert(*k), "duplicate key {k}");
-            assert!(seen_envs.insert(*e), "duplicate env {e}");
-        }
-        for pk in PATH_KEYS {
-            assert!(seen_keys.contains(pk), "PATH_KEYS entry '{pk}' not in KEYS");
+        for setting in KEYS {
+            let (k, e) = (setting.key, setting.env);
+            assert!(seen_keys.insert(k), "duplicate key {k}");
+            assert!(seen_envs.insert(e), "duplicate env {e}");
         }
     }
 }

@@ -27,7 +27,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-pub const DEFAULT_RETENTION_DAYS: u64 = 30;
 const LOCK: &str = ".lock";
 /// How long `cvenv cache prune`/`clean` wait for running builds (as uv does).
 const LOCK_TIMEOUT: Duration = Duration::from_secs(300);
@@ -55,7 +54,7 @@ fn retention() -> Retention {
 
 fn retention_of(v: Option<&str>) -> Retention {
     match v.map(|v| v.trim().parse::<u64>()) {
-        None => Retention::Days(DEFAULT_RETENTION_DAYS),
+        None => Retention::Days(config::DEFAULT_CACHE_RETENTION_DAYS),
         Some(Ok(0)) => Retention::Never,
         Some(Ok(d)) => Retention::Days(d),
         Some(Err(_)) => Retention::Invalid(v.unwrap_or_default().to_string()),
@@ -461,7 +460,10 @@ mod tests {
 
     #[test]
     fn retention_setting() {
-        assert_eq!(retention_of(None), Retention::Days(DEFAULT_RETENTION_DAYS));
+        assert_eq!(
+            retention_of(None),
+            Retention::Days(config::DEFAULT_CACHE_RETENTION_DAYS)
+        );
         assert_eq!(retention_of(Some(" 7 ")), Retention::Days(7));
         assert_eq!(retention_of(Some("0")), Retention::Never);
         assert_eq!(
