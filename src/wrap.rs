@@ -246,7 +246,7 @@ fn new_env_dir(name: &str, path: Option<String>) -> Result<PathBuf> {
             name
         );
     }
-    let reg = load_registry();
+    let reg = load_registry()?;
     if let Some(r) = reg.envs.get(name) {
         bail!("env '{}' already exists at {}", name, r.path.display());
     }
@@ -526,7 +526,7 @@ pub fn cmd_wrap_install(
     }
     // `wrap-install NAME DIR --replace` after a first run without --replace: just replace
     if opts.replace {
-        if let Some(rec) = load_registry().envs.get(name) {
+        if let Some(rec) = load_registry()?.envs.get(name) {
             let existing = Env::new(name, rec);
             if let (Kind::WrapInstall, Some(meta)) = (existing.kind, existing.meta()) {
                 if meta.install_path.as_deref() == Some(tree.as_path()) {

@@ -83,7 +83,7 @@ fn env_row(name: &str, e: &Env) -> EnvRow {
 }
 
 pub(crate) fn cmd_envs(json: bool) -> Result<()> {
-    let reg = load_registry();
+    let reg = load_registry()?;
     let rows: Vec<EnvRow> = reg
         .envs
         .iter()

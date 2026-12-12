@@ -52,7 +52,7 @@ pub(crate) fn cmd_init(
             name
         );
     }
-    let reg = load_registry();
+    let reg = load_registry()?;
     if let Some(r) = reg.envs.get(name) {
         bail!("env '{}' already exists at {}", name, r.path.display());
     }
