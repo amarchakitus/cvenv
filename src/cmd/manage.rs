@@ -1,6 +1,6 @@
 //! Managing env directories: `move`, `unregister`, `register`, `share`.
 
-use crate::env::{load_registry, resolve_env, update_registry, valid_name, Backend, Env, Kind};
+use crate::env::{resolve_env, update_registry, valid_name, Backend, Env, Kind};
 use crate::util::{expand, info, is_under, now_iso, remove_tree, stdin_is_tty, warn};
 use crate::{build, config, env, runtime, share, squash, util, wrap};
 use anyhow::{bail, Result};
@@ -434,20 +434,9 @@ pub(crate) fn cmd_register(path: &str, name: Option<&str>) -> Result<()> {
         }
         e.name = n.to_string();
     }
-    let reg = load_registry()?;
-    if let Some(r) = reg.envs.get(&e.name) {
-        bail!(
-            "you already have an env named '{}' ({}); pick another with --name",
-            e.name,
-            r.path.display()
-        );
-    }
     let mut rec = e.record();
     rec.created = Some(now_iso());
-    update_registry(|r| {
-        r.envs.insert(e.name.clone(), rec);
-        Ok(())
-    })?;
+    env::register(&e.name, rec, env::Registration::Existing)?;
     info(&format!("registered '{}' -> {}", e.name, e.path.display()));
     // a copied env: check its move now, once, rather than on its first commands
     if let Some(m) = e.meta().filter(|m| env::moved_from(&e, m).is_some()) {
