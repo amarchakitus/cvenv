@@ -318,3 +318,80 @@ fn directory_beats_active_but_activation_requires_a_project_or_selector() {
         .stderr
         .contains("no env selected"));
 }
+
+#[test]
+fn squash_rebuild_only_publishes_a_completed_image() {
+    let ctx = TestCtx::new("squash-publish");
+    let art = ctx.seed_env(SeedEnv::pixi("ml")).join(".cvenv");
+    ctx.fake_tool(
+        "pixi",
+        r#"#!/bin/sh
+set -eu
+case "$1" in
+  --version) echo "pixi 0.84.2" ;;
+  install)
+    root=$(cut -d '"' -f 2 "$PIXI_HOME/config.toml")
+    mkdir -p "$root/demo/envs/default/conda-meta"
+    echo "$PIXI_CACHE_DIR" > cache-path ;;
+  shell-hook) echo '{"environment_variables":{"EXAMPLE":"yes"}}' ;;
+  list) echo "$BUILD_LABEL" ;;
+  *) exit 1 ;;
+esac
+"#,
+    );
+    ctx.fake_tool(
+        "mksquashfs",
+        r#"#!/bin/sh
+[ "$1" = -help ] && exit 0
+cat "$1/.cvenv-src/packages.txt" > "$2" || exit 1
+[ "$BUILD_LABEL" != fail ]
+"#,
+    );
+    let build = |label: &str| {
+        let mut cmd = ctx.cvenv();
+        cmd.args(["rebuild", "-n", "ml", "--backend", "squashfuse"])
+            .env("CVENV_COMPRESSION", "gzip")
+            .env("BUILD_LABEL", label);
+        if label == "new" {
+            cmd.env("CVENV_PIXI_CACHE", ctx.root.join("custom"));
+        }
+        CmdResult::new(label, cmd.output().unwrap())
+    };
+    build("old").assert_ok();
+    let meta = || fs::read(art.join("image.json")).unwrap();
+    let old = meta();
+    let first: serde_json::Value = serde_json::from_slice(&old).unwrap();
+    let image = art.join(first["squash_image"].as_str().unwrap());
+    let mount = std::path::Path::new(first["mount_dir"].as_str().unwrap());
+    let cache_path = || {
+        fs::read_to_string(art.parent().unwrap().join("cache-path"))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    assert!(std::path::Path::new(&cache_path()).starts_with(&ctx.tmp));
+    assert!(build("fail")
+        .assert_fail()
+        .stderr
+        .contains("mksquashfs failed"));
+    assert_eq!(meta(), old);
+    assert_eq!(fs::read_to_string(&image).unwrap(), "old\n");
+    assert_eq!(
+        fs::read_to_string(art.join("packages.txt")).unwrap(),
+        "old\n"
+    );
+    build("new").assert_ok();
+    assert_eq!(std::path::Path::new(&cache_path()), ctx.root.join("custom"));
+    let new: serde_json::Value = serde_json::from_slice(&meta()).unwrap();
+    assert_ne!(first["squash_image"], new["squash_image"]);
+    assert!(mount.is_dir());
+    assert!(!image.exists());
+    assert_eq!(
+        fs::read_to_string(art.join(new["squash_image"].as_str().unwrap())).unwrap(),
+        "new\n"
+    );
+    assert_eq!(
+        fs::read_to_string(art.join("packages.txt")).unwrap(),
+        "new\n"
+    );
+}

@@ -1230,10 +1230,6 @@ pub fn task_pixi_home(env: &Env) -> Result<PathBuf> {
     pixi_home_for(&build_tmp_root()?.join("pixi-home").join(key), &mnt)
 }
 
-// ---------------------------------------------------------------------------
-// building
-// ---------------------------------------------------------------------------
-
 /// Split `pixi shell-hook --json` variables into (variables to set, PATH entries to prepend).
 fn split_activation(
     vars: &serde_json::Map<String, serde_json::Value>,
@@ -1323,6 +1319,217 @@ fn check_no_stage_leak(prefix: &Path, stage: &Path) -> Result<()> {
     Ok(())
 }
 
+const STAGE_DIR: &str = "root";
+
+struct StagedEnv {
+    prefix: PathBuf,
+    bins: Vec<String>,
+    activation: BTreeMap<String, String>,
+    path_prepend: Vec<String>,
+    packages: Vec<u8>,
+}
+
+fn capture_activation(
+    env: &Env,
+    pixi: &Path,
+    home_dir: &Path,
+    cache: &Path,
+    work: &Path,
+    cuda: Option<&str>,
+    log: &mut fs::File,
+) -> Result<(BTreeMap<String, String>, Vec<String>)> {
+    let manifest = env.manifest.display().to_string();
+    let mut hook = Command::new(pixi);
+    hook.args([
+        "shell-hook",
+        "--json",
+        "--frozen",
+        "--manifest-path",
+        &manifest,
+        "-e",
+        &env.pixi_env,
+    ])
+    .current_dir(env.manifest_dir())
+    .env_clear()
+    .env("HOME", home())
+    .env("USER", crate::util::username())
+    .env("PATH", BASE_PATH)
+    .env("PIXI_HOME", home_dir)
+    .env("PIXI_CACHE_DIR", cache)
+    .env("TMPDIR", work)
+    .stdin(Stdio::null());
+    if let Some(cu) = cuda {
+        hook.env("CONDA_OVERRIDE_CUDA", cu);
+    }
+    let out = hook.output().context("running `pixi shell-hook`")?;
+    log.write_all(&out.stderr)?;
+    if !out.status.success() {
+        bail!(
+            "capturing the pixi activation failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let v: serde_json::Value =
+        serde_json::from_slice(&out.stdout).context("parsing `pixi shell-hook --json` output")?;
+    let vars = v
+        .get("environment_variables")
+        .and_then(|x| x.as_object())
+        .ok_or_else(|| anyhow!("unexpected `pixi shell-hook --json` output"))?;
+    let (activation, path_prepend) = split_activation(vars, BASE_PATH);
+    writeln!(
+        log,
+        "# activation: {} variables, PATH += {}",
+        activation.len(),
+        path_prepend.join(":")
+    )?;
+
+    Ok((activation, path_prepend))
+}
+
+/// Install through the mount symlink so embedded paths survive publication.
+fn stage_pixi(
+    env: &Env,
+    pixi: &Path,
+    work: &Path,
+    cache: &Path,
+    mnt: &Path,
+    update: bool,
+    log: &mut fs::File,
+) -> Result<StagedEnv> {
+    let stage = work.join(STAGE_DIR);
+    let home_dir = pixi_home_for(&work.join("pixi-home"), mnt)?;
+    let cuda = std::env::var("CONDA_OVERRIDE_CUDA")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| cuda_requirement(env));
+    let manifest = env.manifest.display().to_string();
+    let pixi_cmd = |args: &[&str]| -> Command {
+        let mut c = Command::new(pixi);
+        c.args(args)
+            .current_dir(env.manifest_dir())
+            .env("PIXI_HOME", &home_dir)
+            .env("PIXI_CACHE_DIR", cache)
+            .env("RATTLER_CACHE_DIR", cache)
+            .env("UV_CACHE_DIR", cache.join("uv"))
+            .env("PIXI_NO_PROGRESS", "true")
+            .env("TMPDIR", work);
+        for k in HOST_ENV_DROP {
+            c.env_remove(k);
+        }
+        // host settings that would override PIXI_HOME's config (install location)
+        c.env_remove("PIXI_CONFIG_FILE")
+            .env_remove("PIXI_NO_CONFIG");
+        if let Some(cu) = &cuda {
+            // pixi checks [system-requirements] against the build machine, which usually has no GPU
+            c.env("CONDA_OVERRIDE_CUDA", cu);
+        }
+        c
+    };
+    if update
+        && !run_logged(
+            &mut pixi_cmd(&["update", "--manifest-path", &manifest]),
+            log,
+        )?
+        .success()
+    {
+        bail!("`pixi update` failed");
+    }
+    if !run_logged(
+        &mut pixi_cmd(&["install", "--manifest-path", &manifest, "-e", &env.pixi_env]),
+        log,
+    )?
+    .success()
+    {
+        bail!("`pixi install` failed");
+    }
+    let proj = fs::read_dir(mnt)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name())
+        .find(|n| {
+            mnt.join(n)
+                .join("envs")
+                .join(&env.pixi_env)
+                .join("conda-meta")
+                .is_dir()
+        })
+        .ok_or_else(|| anyhow!("pixi did not install the env under {}", mnt.display()))?;
+    let prefix = mnt.join(proj).join("envs").join(&env.pixi_env);
+    check_no_stage_leak(&prefix, &stage)?;
+
+    let (activation, path_prepend) =
+        capture_activation(env, pixi, &home_dir, cache, work, cuda.as_deref(), log)?;
+    let mut bins: Vec<String> = fs::read_dir(prefix.join("bin"))
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    bins.sort();
+    let pkgs = pixi_cmd(&[
+        "list",
+        "--frozen",
+        "--manifest-path",
+        &manifest,
+        "-e",
+        &env.pixi_env,
+    ])
+    .stdin(Stdio::null())
+    .output()?;
+    // pixi's task cache goes next to the env, which is read-only once squashed: a link to
+    // the directory `cvenv run` opens on TASK_CACHE_FD
+    let workspace_dir = prefix.parent().and_then(Path::parent).unwrap_or(mnt);
+    let tc = workspace_dir.join(crate::runtime::TASK_CACHE_DIR);
+    if fs::symlink_metadata(&tc).is_ok() {
+        remove_tree(&tc);
+        let _ = fs::remove_file(&tc);
+    }
+    std::os::unix::fs::symlink(
+        format!("/proc/self/fd/{}", crate::runtime::TASK_CACHE_FD),
+        &tc,
+    )?;
+    let src = stage.join(".cvenv-src");
+    fs::create_dir_all(&src)?;
+    fs::copy(
+        &env.manifest,
+        src.join(env.manifest.file_name().unwrap_or_default()),
+    )?;
+    if env.lock_path().is_file() {
+        fs::copy(env.lock_path(), src.join("pixi.lock"))?;
+    }
+    fs::write(src.join("packages.txt"), &pkgs.stdout)?;
+
+    Ok(StagedEnv {
+        prefix,
+        bins,
+        activation,
+        path_prepend,
+        packages: pkgs.stdout,
+    })
+}
+
+fn create_image(
+    mksquashfs: &Path,
+    stage: &Path,
+    partial: &Path,
+    log: &mut fs::File,
+) -> Result<crate::compression::Compression> {
+    let compression = crate::compression::for_squashfuse(mksquashfs);
+    let mut mk = Command::new(mksquashfs);
+    mk.arg(stage)
+        .arg(partial)
+        .args(["-noappend", "-no-progress", "-no-xattrs"])
+        .args(compression.mksquashfs_args());
+    if mksquashfs_has_quiet(mksquashfs) {
+        mk.arg("-quiet"); // squashfs-tools >= 4.4; older ones (e.g. EL8's 4.3) reject it
+    }
+    if !run_logged(&mut mk, log)?.success() {
+        bail!("mksquashfs failed");
+    }
+    Ok(compression)
+}
+
+/// Stage and package the workspace before switching the active image.
 pub fn build(
     env: &Env,
     update: bool,
@@ -1364,7 +1571,7 @@ pub fn build(
     let tmp_root = build_tmp_root()?;
     let work = tmp_root.join(format!("build-{}-{}", env.name, std::process::id()));
     remove_tree(&work);
-    let stage = work.join("root");
+    let stage = work.join(STAGE_DIR);
     fs::create_dir_all(&stage)?;
     let (cache, _cache_lock) = crate::cache::prepare(&work, fresh_cache)?;
 
@@ -1412,168 +1619,18 @@ pub fn build(
             mnt.display(),
             stage.display()
         )?;
-        let home_dir = pixi_home_for(&work.join("pixi-home"), &mnt)?;
-        let cuda = std::env::var("CONDA_OVERRIDE_CUDA")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .or_else(|| cuda_requirement(env));
-        let manifest = env.manifest.display().to_string();
-        let pixi_cmd = |args: &[&str]| -> Command {
-            let mut c = Command::new(&pixi);
-            c.args(args)
-                .current_dir(env.manifest_dir())
-                .env("PIXI_HOME", &home_dir)
-                .env("PIXI_CACHE_DIR", &cache)
-                .env("RATTLER_CACHE_DIR", &cache)
-                .env("UV_CACHE_DIR", cache.join("uv"))
-                .env("PIXI_NO_PROGRESS", "true")
-                .env("TMPDIR", &work);
-            for k in HOST_ENV_DROP {
-                c.env_remove(k);
-            }
-            // host settings that would override PIXI_HOME's config (install location)
-            c.env_remove("PIXI_CONFIG_FILE")
-                .env_remove("PIXI_NO_CONFIG");
-            if let Some(cu) = &cuda {
-                // pixi checks [system-requirements] against the build machine, which usually has no GPU
-                c.env("CONDA_OVERRIDE_CUDA", cu);
-            }
-            c
-        };
-        if update
-            && !run_logged(
-                &mut pixi_cmd(&["update", "--manifest-path", &manifest]),
-                &mut log,
-            )?
-            .success()
-        {
-            bail!("`pixi update` failed");
-        }
-        if !run_logged(
-            &mut pixi_cmd(&["install", "--manifest-path", &manifest, "-e", &env.pixi_env]),
-            &mut log,
-        )?
-        .success()
-        {
-            bail!("`pixi install` failed");
-        }
-        let proj = fs::read_dir(&mnt)?
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name())
-            .find(|n| {
-                mnt.join(n)
-                    .join("envs")
-                    .join(&env.pixi_env)
-                    .join("conda-meta")
-                    .is_dir()
-            })
-            .ok_or_else(|| anyhow!("pixi did not install the env under {}", mnt.display()))?;
-        let prefix = mnt.join(proj).join("envs").join(&env.pixi_env);
-        check_no_stage_leak(&prefix, &stage)?;
-
-        // the pixi activation (incl. activate.d scripts), captured as variables
-        let mut hook = Command::new(&pixi);
-        hook.args([
-            "shell-hook",
-            "--json",
-            "--frozen",
-            "--manifest-path",
-            &manifest,
-            "-e",
-            &env.pixi_env,
-        ])
-        .current_dir(env.manifest_dir())
-        .env_clear()
-        .env("HOME", home())
-        .env("USER", crate::util::username())
-        .env("PATH", BASE_PATH)
-        .env("PIXI_HOME", &home_dir)
-        .env("PIXI_CACHE_DIR", &cache)
-        .env("TMPDIR", &work)
-        .stdin(Stdio::null());
-        if let Some(cu) = &cuda {
-            hook.env("CONDA_OVERRIDE_CUDA", cu);
-        }
-        let out = hook.output().context("running `pixi shell-hook`")?;
-        log.write_all(&out.stderr)?;
-        if !out.status.success() {
-            bail!(
-                "capturing the pixi activation failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-        }
-        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
-            .context("parsing `pixi shell-hook --json` output")?;
-        let vars = v
-            .get("environment_variables")
-            .and_then(|x| x.as_object())
-            .ok_or_else(|| anyhow!("unexpected `pixi shell-hook --json` output"))?;
-        let (activation, path_prepend) = split_activation(vars, BASE_PATH);
-        writeln!(
-            log,
-            "# activation: {} variables, PATH += {}",
-            activation.len(),
-            path_prepend.join(":")
-        )?;
-
-        let mut bins: Vec<String> = fs::read_dir(prefix.join("bin"))
-            .map(|rd| {
-                rd.filter_map(|e| e.ok())
-                    .map(|e| e.file_name().to_string_lossy().to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
-        bins.sort();
-        let pkgs = pixi_cmd(&[
-            "list",
-            "--frozen",
-            "--manifest-path",
-            &manifest,
-            "-e",
-            &env.pixi_env,
-        ])
-        .stdin(Stdio::null())
-        .output()?;
-        // provenance inside the image, like /opt/cvenv/src in apptainer images
-        // pixi's task cache goes next to the env, which is read-only once squashed: a link to
-        // the directory `cvenv run` opens on TASK_CACHE_FD
-        let workspace_dir = prefix.parent().and_then(Path::parent).unwrap_or(&mnt);
-        let tc = workspace_dir.join(crate::runtime::TASK_CACHE_DIR);
-        if fs::symlink_metadata(&tc).is_ok() {
-            remove_tree(&tc);
-            let _ = fs::remove_file(&tc);
-        }
-        std::os::unix::fs::symlink(
-            format!("/proc/self/fd/{}", crate::runtime::TASK_CACHE_FD),
-            &tc,
-        )?;
-        let src = stage.join(".cvenv-src");
-        fs::create_dir_all(&src)?;
-        fs::copy(
-            &env.manifest,
-            src.join(env.manifest.file_name().unwrap_or_default()),
-        )?;
-        if env.lock_path().is_file() {
-            fs::copy(env.lock_path(), src.join("pixi.lock"))?;
-        }
-        fs::write(src.join("packages.txt"), &pkgs.stdout)?;
-
+        let StagedEnv {
+            prefix,
+            bins,
+            activation,
+            path_prepend,
+            packages,
+        } = stage_pixi(env, &pixi, &work, &cache, &mnt, update, &mut log)?;
         info(&format!(
             "squashing {} (single file for the whole env)",
             prefix.display()
         ));
-        let compression = crate::compression::for_squashfuse(&mksquashfs);
-        let mut mk = Command::new(&mksquashfs);
-        mk.arg(&stage)
-            .arg(&partial)
-            .args(["-noappend", "-no-progress", "-no-xattrs"])
-            .args(compression.mksquashfs_args());
-        if mksquashfs_has_quiet(&mksquashfs) {
-            mk.arg("-quiet"); // squashfs-tools >= 4.4; older ones (e.g. EL8's 4.3) reject it
-        }
-        if !run_logged(&mut mk, &mut log)?.success() {
-            bail!("mksquashfs failed");
-        }
+        let compression = create_image(&mksquashfs, &stage, &partial, &mut log)?;
         fs::rename(&partial, &image)?;
         // the build symlink becomes the (empty) mount point: private unless shared below
         // (create_dir would leave it 0775 under umask 0002)
@@ -1587,7 +1644,7 @@ pub fn build(
         let fresh = Env::new(&env.name, &env.record()); // re-read the manifest: pixi may have touched it
         let image_size = fs::metadata(&image)?.len();
         Ok((
-            pkgs.stdout,
+            packages,
             Meta {
                 kind: Kind::Pixi,
                 backend: Backend::Squashfuse,
@@ -1634,7 +1691,6 @@ pub fn build(
             }
             let _ = fs::remove_file(&partial);
             let _ = fs::remove_file(&image); // new id: nothing refers to it yet
-                                             // pixi's .pixi/envs link into this (failed) build's mount directory
             drop_pixi_envs_link_under(env, &id_dir);
             if !keep_build_dir {
                 remove_tree(&work);
