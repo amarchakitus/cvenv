@@ -285,16 +285,16 @@ pub fn build_required(primary: &Env, o: &RebuildOpts) -> Result<()> {
                 c.set_share(spec)?;
             }
         }
-        // the lock file was already updated (`--update`) by the env's own build
+        // The primary already updated the lock. A built, registered companion keeps its backend.
         build_env(
             &c,
-            false,
-            o.no_cache,
-            o.keep_build_dir,
-            o.incremental,
-            // its own companions follow it, as does a registered env's first build; once
-            // built, a registered env keeps its backend
-            (own || !c.built()).then(|| primary.backend()),
+            &RebuildOpts {
+                no_cache: o.no_cache,
+                keep_build_dir: o.keep_build_dir,
+                incremental: o.incremental,
+                backend: (own || !c.built()).then(|| primary.backend()),
+                ..Default::default()
+            },
         )?;
     }
     Ok(())

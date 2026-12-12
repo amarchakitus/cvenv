@@ -46,7 +46,8 @@ pub fn parse_base_image(r: &str) -> (String, String) {
 pub const DEFAULT_BASE_IMAGE: &str = "docker://ghcr.io/prefix-dev/pixi:0.84.2-noble";
 
 /// PATH while capturing the pixi activation in `%post`; only entries in front of it are kept.
-const ACTIVATION_BASE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+pub(crate) const ACTIVATION_BASE_PATH: &str =
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// Runs (with bash, in a clean environment) inside `%post`: evaluates the pixi activation and
 /// writes it as a POSIX sh script (`$OUT/activate.sh`, becomes 91-cvenv.sh) plus the env
@@ -225,8 +226,7 @@ fn make_deffile(
 
 /// `<build-tmpdir>/cvenv-$USER`: node-local scratch for builds and caches.
 pub fn build_tmp_root() -> Result<PathBuf> {
-    let base = config::build_tmpdir();
-    scratch_dir(&base)
+    scratch_dir(build_tmp_path())
 }
 
 /// Where `build_tmp_root` is, without creating it.
@@ -234,9 +234,8 @@ pub fn build_tmp_path() -> PathBuf {
     config::build_tmpdir().join(format!("cvenv-{}", username()))
 }
 
-/// `<base>/cvenv-$USER`, created private.
-fn scratch_dir(base: &Path) -> Result<PathBuf> {
-    let d = base.join(format!("cvenv-{}", username()));
+/// Create the scratch directory with private permissions.
+fn scratch_dir(d: PathBuf) -> Result<PathBuf> {
     if !d.is_dir() {
         if let Err(e) = fs::create_dir_all(&d) {
             return Err(crate::util::hinted(
@@ -504,7 +503,7 @@ pub fn run_logged(cmd: &mut Command, log: &mut fs::File) -> Result<ExitStatus> {
 
 /// A workspace's own `.pixi/config.toml` outranks every config cvenv can set: if it sets
 /// `detached-environments`, pixi would install the env outside the image (or mount point).
-pub fn check_workspace_pixi_config(env: &Env) -> Result<()> {
+fn check_workspace_pixi_config(env: &Env) -> Result<()> {
     let p = env.manifest_dir().join(".pixi").join("config.toml");
     let Ok(text) = fs::read_to_string(&p) else {
         return Ok(());
@@ -605,31 +604,17 @@ fn warn_if_low_scratch_space() {
 
 /// Build `env`'s image (or refresh a wrap); a failure that ran out of disk space or quota says
 /// where to look.
-pub fn build_env(
-    env: &Env,
-    update: bool,
-    fresh_cache: bool,
-    keep_build_dir: bool,
-    incremental: bool,
-    backend: Option<Backend>,
-) -> Result<()> {
+pub fn build_env(env: &Env, opts: &RebuildOpts) -> Result<()> {
     let started = std::time::SystemTime::now();
     // what it installs counts as used, for the pruning of the package cache: before the build
     // (the lock as it was) and after it (as it is now), whether or not it succeeds
     let mark = || {
-        if env.kind == Kind::Pixi && !fresh_cache {
+        if env.kind == Kind::Pixi && !opts.no_cache {
             crate::cache::mark_used(&crate::cache::dir(), env);
         }
     };
     mark();
-    let built = build_env_here(
-        env,
-        update,
-        fresh_cache,
-        keep_build_dir,
-        incremental,
-        backend,
-    );
+    let built = build_env_here(env, opts);
     mark();
     built.map_err(|e| {
         if e.downcast_ref::<crate::util::Hinted>().is_some() {
@@ -656,56 +641,76 @@ pub fn build_env(
     })
 }
 
-fn build_env_here(
-    env: &Env,
-    update: bool,
-    fresh_cache: bool,
-    keep_build_dir: bool,
-    incremental: bool,
-    backend: Option<Backend>,
-) -> Result<()> {
+fn build_env_here(env: &Env, opts: &RebuildOpts) -> Result<()> {
     require_owner(env)?;
     if env.kind != Kind::Wrap {
         warn_if_low_scratch_space();
     }
     match env.kind {
         Kind::Wrap => return crate::wrap::refresh_wrap(env),
-        Kind::WrapInstall => return crate::wrap::refresh_install(env, backend),
+        Kind::WrapInstall => return crate::wrap::refresh_install(env, opts.backend),
         Kind::Pixi => {}
     }
-    if select_backend(Some(env), backend, Kind::Pixi)? == Backend::Squashfuse {
-        return crate::squash::build(env, update, fresh_cache, keep_build_dir, incremental);
+    match select_backend(Some(env), opts.backend, Kind::Pixi)? {
+        Backend::Squashfuse => crate::squash::build(env, opts),
+        Backend::Apptainer => build_apptainer(env, opts),
     }
+}
+
+/// Both locks must outlive the build, including metadata and shim publication.
+pub(crate) struct BuildWorkspace {
+    root: PathBuf,
+    pub work: PathBuf,
+    pub output: PathBuf,
+    pub cache: PathBuf,
+    _cache_lock: Option<crate::util::FileLock>,
+    _build_lock: crate::util::FileLock,
+}
+
+impl BuildWorkspace {
+    pub fn prepare(env: &Env, opts: &RebuildOpts, output_dir: &str) -> Result<Self> {
+        if !env.manifest.is_file() {
+            bail!("manifest not found: {}", env.manifest.display());
+        }
+        check_workspace_pixi_config(env)?;
+        env.ensure_art()?;
+        let _build_lock = lock_file(
+            &env.art().join(".build.lock"),
+            false,
+            &format!("env '{}' (another build is running?)", env.name),
+        )?;
+
+        let root = build_tmp_root()?;
+        let work = root.join(format!("build-{}-{}", env.name, std::process::id()));
+        remove_tree(&work);
+        let output = work.join(output_dir);
+        fs::create_dir_all(&output)?;
+        let (cache, _cache_lock) = crate::cache::prepare(&work, opts.no_cache)?;
+        Ok(Self {
+            root,
+            work,
+            output,
+            cache,
+            _cache_lock,
+            _build_lock,
+        })
+    }
+}
+
+fn build_apptainer(env: &Env, opts: &RebuildOpts) -> Result<()> {
     let app = Backend::Apptainer.require_tool()?;
     let pixi_host = find_pixi()?;
     let previous = env.meta();
-    if !env.manifest.is_file() {
-        bail!("manifest not found: {}", env.manifest.display());
-    }
-    check_workspace_pixi_config(env)?;
-    env.ensure_art()?;
-    let _lock = lock_file(
-        &env.art().join(".build.lock"),
-        false,
-        &format!("env '{}' (another build is running?)", env.name),
-    )?;
-
+    let ws = BuildWorkspace::prepare(env, opts, "out")?;
     let base = env
         .cfg()
         .get("base-image")
         .map(crate::env::toml_to_string)
         .unwrap_or_else(default_base_image);
-    let tmp_root = build_tmp_root()?;
-    let work = tmp_root.join(format!("build-{}-{}", env.name, std::process::id()));
-    remove_tree(&work);
-    fs::create_dir_all(work.join("out"))?;
-    let out = work.join("out");
-    let (cache, _cache_lock) = crate::cache::prepare(&work, fresh_cache)?;
-
     let base_hash = build_cfg_hash(env, &base);
     // copy of the current image to build from (the build replaces image.sif at the end)
     let mut from_image: Option<PathBuf> = None;
-    if incremental {
+    if opts.incremental {
         match incremental_blocker(env, &base_hash) {
             None => from_image = Some(env.image()),
             Some(why) => info(&format!(
@@ -714,7 +719,6 @@ fn build_env_here(
             )),
         }
     }
-    let deffile = work.join("cvenv.def");
     // the manifest by its real path (SingularityCE can't bind through symlinks); an
     // incremental build keeps the path of the image it starts from (pixi finds its env by it)
     let in_container = if from_image.is_some() {
@@ -727,41 +731,12 @@ fn build_env_here(
         &in_container,
         &pixi_host,
         &base,
-        update,
+        opts.update,
         from_image.as_deref(),
     );
-    fs::write(&deffile, &def)?;
 
     // not env.image(): while switching from squashfuse that still names the .sqfs image
     let target_image = env.art().join(crate::env::IMAGE_NAME);
-    let partial = PathBuf::from(format!("{}.partial", target_image.display()));
-    let log_path = env.art().join("build.log");
-    let mut args: Vec<String> = vec!["build".into(), "--force".into()];
-    let user_args = build_apptainer_args(env);
-    let compression = crate::compression::for_apptainer(&app, &user_args);
-    args.extend(user_args);
-    if let Some(c) = compression.pass {
-        args.push("--mksquashfs-args".into());
-        args.push(c.mksquashfs_args().join(" "));
-    }
-    args.push(partial.to_string_lossy().to_string());
-    args.push(deffile.to_string_lossy().to_string());
-    // Binds for %post go through APPTAINER_BINDPATH, not `build --bind`: Apptainer passes
-    // `build --bind` paths to the nested %post exec both as -B and as APPTAINER_BINDPATH,
-    // so each would be mounted twice ("destination is already in the mount point list").
-    let (bind_var, other_bind_var, bind_path) = build_bind_path(
-        &app,
-        &[
-            in_container
-                .parent()
-                .unwrap_or(Path::new("/"))
-                .to_string_lossy()
-                .to_string(),
-            format!("{}:/cvenv-build/cache", cache.display()),
-            format!("{}:/cvenv-build/out", out.display()),
-        ],
-    );
-
     info(&format!(
         "building env '{}' (pixi env '{}'){}",
         env.name,
@@ -774,9 +749,105 @@ fn build_env_here(
     ));
     info(&format!("  manifest   : {}", env.manifest.display()));
     info(&format!("  base image : {}", base));
-    info(&format!("  build dir  : {}", work.display()));
+    info(&format!("  build dir  : {}", ws.work.display()));
     info(&format!("  image      : {}", target_image.display()));
     let t0 = Instant::now();
+
+    let compression =
+        run_apptainer_build(env, &app, &ws, &in_container, &def, &target_image, opts)?;
+    let (bins, prefix) = collect_apptainer_output(env, &ws.output)?;
+    let image_size = fs::metadata(&target_image)?.len();
+    let fresh = Env::new(&env.name, &env.record()); // re-read the manifest: the build may have touched it
+    let exec_paths: BTreeMap<String, String> = match &prefix {
+        Some(p) => bins
+            .iter()
+            .map(|b| (b.clone(), format!("{}/bin/{}", p, b)))
+            .collect(),
+        None => BTreeMap::new(),
+    };
+    let meta = Meta {
+        kind: Kind::Pixi,
+        task_cache: prefix.is_some(),
+        prefix,
+        exec_paths,
+        build_cfg: Some(base_hash),
+        name: env.name.clone(),
+        pixi_env: env.pixi_env.clone(),
+        manifest: env.manifest.clone(),
+        built_at: now_iso(),
+        build_seconds: (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+        base_image: base,
+        pixi_version: pixi_version(&pixi_host),
+        apptainer: app.to_string_lossy().to_string(),
+        cvenv_version: env!("CARGO_PKG_VERSION").into(),
+        image_size,
+        fingerprint: compute_fingerprint(&fresh)?,
+        stat: stat_sig(&fresh),
+        bins,
+        container_manifest: Some(in_container),
+        compression: compression.map(|c| c.name().into()),
+        ..Default::default()
+    };
+    env.save_meta(&meta)?;
+    write_layer(env, &meta.exec_paths)?;
+    env.write_env_file()?;
+    let n = write_shims(env, &meta.bins)?;
+    // switched from the squashfuse backend: drop its images, retire its mount point
+    crate::squash::remove_artifacts(env, None);
+    crate::squash::retire_image(previous.as_ref());
+    crate::share::reapply(env);
+    if !opts.keep_build_dir {
+        remove_tree(&ws.work);
+    }
+    info(&format!(
+        "built '{}' in {:.0}s: {} ({}, {} commands shimmed)",
+        env.name,
+        t0.elapsed().as_secs_f64(),
+        target_image.display(),
+        human_size(image_size),
+        n
+    ));
+    Ok(())
+}
+
+fn run_apptainer_build(
+    env: &Env,
+    app: &Path,
+    ws: &BuildWorkspace,
+    manifest: &Path,
+    def: &str,
+    target_image: &Path,
+    opts: &RebuildOpts,
+) -> Result<Option<crate::compression::Compression>> {
+    let deffile = ws.work.join("cvenv.def");
+    fs::write(&deffile, def)?;
+    let partial = PathBuf::from(format!("{}.partial", target_image.display()));
+    let log_path = env.art().join("build.log");
+    let mut args: Vec<String> = vec!["build".into(), "--force".into()];
+    let user_args = build_apptainer_args(env);
+    let compression = crate::compression::for_apptainer(app, &user_args);
+    args.extend(user_args);
+    if let Some(c) = compression.pass {
+        args.push("--mksquashfs-args".into());
+        args.push(c.mksquashfs_args().join(" "));
+    }
+    args.push(partial.to_string_lossy().to_string());
+    args.push(deffile.to_string_lossy().to_string());
+    // Binds for %post go through APPTAINER_BINDPATH, not `build --bind`: Apptainer passes
+    // `build --bind` paths to the nested %post exec both as -B and as APPTAINER_BINDPATH,
+    // so each would be mounted twice ("destination is already in the mount point list").
+    let (bind_var, other_bind_var, bind_path) = build_bind_path(
+        app,
+        &[
+            manifest
+                .parent()
+                .unwrap_or(Path::new("/"))
+                .to_string_lossy()
+                .to_string(),
+            format!("{}:/cvenv-build/cache", ws.cache.display()),
+            format!("{}:/cvenv-build/out", ws.output.display()),
+        ],
+    );
 
     let mut log =
         fs::File::create(&log_path).with_context(|| format!("creating {}", log_path.display()))?;
@@ -791,22 +862,22 @@ fn build_env_here(
         def
     )?;
 
-    let mut cmd = Command::new(&app);
+    let mut cmd = Command::new(app);
     cmd.args(&args)
-        .current_dir(&work)
+        .current_dir(&ws.work)
         .env_remove(other_bind_var)
         .env(bind_var, &bind_path);
     // Apptainer unpacks the base image and runs the build in its TMPDIR: keep those (many)
     // files, and the image cache, on node-local disk, never on the quota'd filesystem
-    apply_apptainer_scratch_env(&mut cmd, &app, &work, &tmp_root)?;
+    apply_apptainer_scratch_env(&mut cmd, app, &ws.work, &ws.root)?;
     for k in HOST_ENV_DROP {
         cmd.env_remove(k);
     }
     let status = run_logged(&mut cmd, &mut log)?;
     if !status.success() {
         let _ = fs::remove_file(&partial);
-        if !keep_build_dir {
-            remove_tree(&work);
+        if !opts.keep_build_dir {
+            remove_tree(&ws.work);
         }
         let msg = format!(
             "build failed ({}); the previous image (if any) is untouched. Log: {}",
@@ -821,7 +892,11 @@ fn build_env_here(
     }
 
     // Atomic swap: running jobs keep using the old (now unlinked) image.
-    fs::rename(&partial, &target_image)?;
+    fs::rename(&partial, target_image)?;
+    Ok(compression.image)
+}
+
+fn collect_apptainer_output(env: &Env, out: &Path) -> Result<(Vec<String>, Option<String>)> {
     let bins: Vec<String> = match fs::read_to_string(out.join("bin-list")) {
         Ok(s) => s
             .lines()
@@ -840,62 +915,11 @@ fn build_env_here(
         }
     }
 
-    let image_size = fs::metadata(&target_image)?.len();
-    let fresh = Env::new(&env.name, &env.record()); // re-read the manifest: the build may have touched it
     let prefix = fs::read_to_string(out.join("prefix"))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let exec_paths: BTreeMap<String, String> = match &prefix {
-        Some(p) => bins
-            .iter()
-            .map(|b| (b.clone(), format!("{}/bin/{}", p, b)))
-            .collect(),
-        None => BTreeMap::new(),
-    };
-    let meta = Meta {
-        kind: Kind::Pixi,
-        task_cache: prefix.is_some(),
-        prefix: prefix.clone(),
-        exec_paths: exec_paths.clone(),
-        build_cfg: Some(base_hash.clone()),
-        name: env.name.clone(),
-        pixi_env: env.pixi_env.clone(),
-        manifest: env.manifest.clone(),
-        built_at: now_iso(),
-        build_seconds: (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-        base_image: base.clone(),
-        pixi_version: pixi_version(&pixi_host),
-        apptainer: app.to_string_lossy().to_string(),
-        cvenv_version: env!("CARGO_PKG_VERSION").into(),
-        image_size,
-        fingerprint: compute_fingerprint(&fresh)?,
-        stat: stat_sig(&fresh),
-        bins: bins.clone(),
-        container_manifest: Some(in_container.clone()),
-        compression: compression.image.map(|c| c.name().into()),
-        ..Default::default()
-    };
-    env.save_meta(&meta)?;
-    write_layer(env, &exec_paths)?;
-    env.write_env_file()?;
-    let n = write_shims(env, &bins)?;
-    // switched from the squashfuse backend: drop its images, retire its mount point
-    crate::squash::remove_artifacts(env, None);
-    crate::squash::retire_image(previous.as_ref());
-    crate::share::reapply(env);
-    if !keep_build_dir {
-        remove_tree(&work);
-    }
-    info(&format!(
-        "built '{}' in {:.0}s: {} ({}, {} commands shimmed)",
-        env.name,
-        t0.elapsed().as_secs_f64(),
-        target_image.display(),
-        human_size(image_size),
-        n
-    ));
-    Ok(())
+    Ok((bins, prefix))
 }
 
 /// Slurm job states after which the job no longer runs (`squeue -o %T`).
@@ -1049,14 +1073,7 @@ pub fn rebuild(env: &Env, o: &RebuildOpts) -> Result<()> {
     if !in_job && !o.local && mode.is_none() && crate::util::which("sbatch").is_some() {
         info("building on this node (`--slurm` builds in a job; set the default with `cvenv config set rebuild-mode`)");
     }
-    build_env(
-        env,
-        o.update,
-        o.no_cache,
-        o.keep_build_dir,
-        o.incremental,
-        o.backend,
-    )?;
+    build_env(env, o)?;
     // the other pixi environments its tasks run in (each its own image)
     crate::companion::build_required(env, o)?;
     crate::companion::remove_unused(env);
@@ -1225,7 +1242,7 @@ mod tests {
         let d = TempDir::new("scratch");
         let file = d.join("not-a-dir");
         fs::write(&file, "").unwrap();
-        let e = scratch_dir(&file).unwrap_err();
+        let e = scratch_dir(file.join("scratch")).unwrap_err();
         let h = e.downcast_ref::<crate::util::Hinted>().unwrap();
         assert!(
             h.msg.starts_with("can't create the scratch directory"),
@@ -1233,7 +1250,7 @@ mod tests {
             h.msg
         );
         assert!(h.hint.contains("build-tmpdir"));
-        assert!(scratch_dir(d.path()).unwrap().is_dir());
+        assert!(scratch_dir(d.join("scratch")).unwrap().is_dir());
     }
 
     #[test]
