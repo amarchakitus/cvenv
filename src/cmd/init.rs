@@ -1,6 +1,6 @@
 //! `cvenv init`: creating or adopting a pixi workspace (`--import`, `--cuda`).
 
-use crate::env::{find_manifest, load_registry, update_registry, valid_name, Env, Kind, Record};
+use crate::env::{find_manifest, Env, Kind, Record};
 use crate::runtime::find_pixi;
 use crate::util::{expand, info, is_under, now_iso, remove_tree, warn, warn_hint};
 use crate::{config, env, runtime, util};
@@ -46,22 +46,7 @@ pub(crate) fn cmd_init(
     if vcs.as_deref() == Some("git") && util::which("git").is_none() {
         bail!("--vcs git: git not found on PATH");
     }
-    if !valid_name(name) {
-        bail!(
-            "invalid env name '{}' (use letters, digits, '.', '_' and '-')",
-            name
-        );
-    }
-    let reg = load_registry()?;
-    if let Some(r) = reg.envs.get(name) {
-        bail!("env '{}' already exists at {}", name, r.path.display());
-    }
-    let path = path
-        .map(|p| expand(&p))
-        .unwrap_or_else(|| config::store_dir().join(name));
-    if let Some(n) = crate::env::env_using_dir(&reg, &path) {
-        bail!("{} is already used by env '{}'", path.display(), n);
-    }
+    let path = env::new_env_dir(name, path)?;
 
     // where the manifest is looked for / created: the project dir, else the env dir
     let ws = project.clone().unwrap_or_else(|| path.clone());
@@ -253,10 +238,7 @@ pub(crate) fn cmd_init(
     } else if python.is_some() {
         warn("--python only applies to --import requirements.txt; use `cvenv add python=X.Y`");
     }
-    update_registry(|r| {
-        r.envs.insert(name.to_string(), rec.clone());
-        Ok(())
-    })?;
+    env::register(name, rec, env::Registration::Create)?;
     runtime::write_shim_link(&env)?;
     runtime::write_activate_script(&env)?;
     env.write_env_file()?;

@@ -6,9 +6,7 @@
 use crate::build::{build_tmp_root, parse_base_image};
 use crate::compression::{self, Compression};
 use crate::config;
-use crate::env::{
-    load_registry, update_registry, valid_name, Backend, Env, Kind, Meta, Record, WRAP_CFG,
-};
+use crate::env::{load_registry, Backend, Env, Kind, Meta, Record, WRAP_CFG};
 use crate::runtime::{
     find_apptainer, select_backend, write_layer, write_shims, HOST_ENV_DROP, INSTALL_SQFS,
 };
@@ -239,34 +237,10 @@ fn parse_container_scan(stdout: &str, default_dirs: bool) -> BTreeMap<String, St
     map
 }
 
-fn new_env_dir(name: &str, path: Option<String>) -> Result<PathBuf> {
-    if !valid_name(name) {
-        bail!(
-            "invalid env name '{}' (use letters, digits, '.', '_' and '-')",
-            name
-        );
-    }
-    let reg = load_registry()?;
-    if let Some(r) = reg.envs.get(name) {
-        bail!("env '{}' already exists at {}", name, r.path.display());
-    }
-    let dir = path
-        .map(|p| expand(&p))
-        .unwrap_or_else(|| config::store_dir().join(name));
-    if let Some(n) = crate::env::env_using_dir(&reg, &dir) {
-        bail!("{} is already used by env '{}'", dir.display(), n);
-    }
-    crate::env::ensure_art_dir(&dir)?;
-    Ok(dir)
-}
-
 fn register(env: &Env) -> Result<()> {
     let mut rec = env.record();
     rec.created = Some(now_iso());
-    update_registry(|r| {
-        r.envs.insert(env.name.clone(), rec);
-        Ok(())
-    })?;
+    crate::env::register(&env.name, rec, crate::env::Registration::Create)?;
     env.write_env_file()
 }
 
@@ -281,7 +255,8 @@ pub struct WrapOpts {
 }
 
 pub fn cmd_wrap(name: &str, source: &str, path: Option<String>, opts: WrapOpts) -> Result<()> {
-    let dir = new_env_dir(name, path)?;
+    let dir = crate::env::new_env_dir(name, path)?;
+    crate::env::ensure_art_dir(&dir)?;
     let cfg_file = dir.join(WRAP_CFG);
     if !cfg_file.exists() {
         fs::write(&cfg_file, WRAP_CFG_TEMPLATE)?;
@@ -588,7 +563,8 @@ pub fn cmd_wrap_install(
             opts.base_image.as_deref().unwrap_or_default()
         );
     }
-    let dir = new_env_dir(name, path)?;
+    let dir = crate::env::new_env_dir(name, path)?;
+    crate::env::ensure_art_dir(&dir)?;
     let cfg_file = dir.join(WRAP_CFG);
     if !cfg_file.exists() {
         fs::write(&cfg_file, WRAP_CFG_TEMPLATE)?;

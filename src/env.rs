@@ -146,6 +146,72 @@ pub fn load_registry() -> Result<Registry> {
     Ok(r)
 }
 
+pub enum Registration {
+    Create,
+    Existing,
+}
+
+impl Registry {
+    fn check_destination(&self, name: &str, path: &Path, registration: Registration) -> Result<()> {
+        if let Some(r) = self.envs.get(name) {
+            if matches!(registration, Registration::Existing) {
+                anyhow::bail!(
+                    "you already have an env named '{}' ({}); pick another with --name",
+                    name,
+                    r.path.display()
+                );
+            }
+            anyhow::bail!("env '{}' already exists at {}", name, r.path.display());
+        }
+        if matches!(registration, Registration::Create) {
+            if let Some(n) = env_using_dir(self, path) {
+                anyhow::bail!("{} is already used by env '{}'", path.display(), n);
+            }
+        }
+        Ok(())
+    }
+
+    fn insert(&mut self, name: &str, record: Record, registration: Registration) -> Result<()> {
+        let creating = matches!(registration, Registration::Create);
+        if let Err(err) = self.check_destination(name, &record.path, registration) {
+            if !creating {
+                return Err(err);
+            }
+            let dir = record.path.display();
+            let hint = match env_using_dir(self, &record.path) {
+                Some(owner) => format!(
+                    "inspect the files left in {dir} before cleanup, as env '{owner}' uses this directory"
+                ),
+                None => format!(
+                    "files were left in {dir}. Remove the directory only if it contains nothing you need"
+                ),
+            };
+            return Err(crate::util::hinted(err.to_string(), hint));
+        }
+        self.envs.insert(name.to_owned(), record);
+        Ok(())
+    }
+}
+
+/// Check the destination before creating files. Registration checks again under lock.
+pub fn new_env_dir(name: &str, path: Option<String>) -> Result<PathBuf> {
+    if !valid_name(name) {
+        anyhow::bail!(
+            "invalid env name '{}' (use letters, digits, '.', '_' and '-')",
+            name
+        );
+    }
+    let dir = path
+        .map(|p| crate::util::expand(&p))
+        .unwrap_or_else(|| crate::config::store_dir().join(name));
+    load_registry()?.check_destination(name, &dir, Registration::Create)?;
+    Ok(dir)
+}
+
+pub fn register(name: &str, record: Record, registration: Registration) -> Result<()> {
+    update_registry(|r| r.insert(name, record, registration))
+}
+
 /// Locked read-modify-write of the registry.
 pub fn update_registry<F: FnOnce(&mut Registry) -> Result<()>>(f: F) -> Result<()> {
     let _l = lock_file(
@@ -1833,6 +1899,34 @@ mod tests {
             pixi_env: "default".into(),
             created: None,
         }
+    }
+
+    #[test]
+    fn registration_rechecks_stale_destinations() {
+        let d = TempDir::new("registration");
+        let first = d.join("first");
+        let other = d.join("other");
+        let mut reg = Registry::default();
+        reg.check_destination("ml", &other, Registration::Create)
+            .unwrap();
+        reg.insert("ml", rec(&first), Registration::Create).unwrap();
+        let lost = reg
+            .insert("ml", rec(&other), Registration::Create)
+            .unwrap_err();
+        let hint = &lost.downcast_ref::<crate::util::Hinted>().unwrap().hint;
+        assert!(hint.contains(other.to_str().unwrap()));
+        assert!(hint.contains("Remove the directory only if"));
+        assert!(reg
+            .insert("ml", rec(&other), Registration::Existing)
+            .is_err());
+        let shared = reg
+            .insert("second", rec(&first), Registration::Create)
+            .unwrap_err();
+        let hint = &shared.downcast_ref::<crate::util::Hinted>().unwrap().hint;
+        assert!(hint.contains("env 'ml' uses this directory"));
+        assert_eq!(reg.envs["ml"].path, first);
+        reg.insert("alias", rec(&first), Registration::Existing)
+            .unwrap();
     }
 
     #[test]
