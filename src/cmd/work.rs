@@ -219,9 +219,9 @@ pub(crate) fn cmd_list(argv: &[String]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn cmd_run(argv: &[String], exec_mode: bool) -> Result<()> {
+pub(crate) fn cmd_run(verb: &str, argv: &[String]) -> Result<()> {
+    let exec_mode = verb == "exec";
     if wants_help(argv) {
-        let verb = if exec_mode { "exec" } else { "run" };
         print_help(&format!(
             "{what}\n\
              \n\

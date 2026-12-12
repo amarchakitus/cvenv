@@ -432,12 +432,30 @@ fn action_message(current: &str, tag: &str) -> (String, bool) {
     }
 }
 
-pub fn self_update(
+#[derive(clap::Args)]
+pub(crate) struct UpdateOpts {
+    /// Only report whether an update is available
+    #[arg(long)]
     check: bool,
+    /// Install this release instead of the latest (e.g. v0.3.0; also downgrades)
+    #[arg(long, value_name = "VER")]
     version: Option<String>,
+    /// Reinstall the same version, or replace a binary built from a checkout
+    #[arg(long)]
     force: bool,
+    /// Also verify the release's signed build provenance with `gh attestation verify`
+    /// (needs the GitHub CLI, logged in)
+    #[arg(long)]
     verify_attestation: bool,
-) -> Result<()> {
+}
+
+pub fn self_update(opts: UpdateOpts) -> Result<()> {
+    let UpdateOpts {
+        check,
+        version,
+        force,
+        verify_attestation,
+    } = opts;
     let current = env!("CARGO_PKG_VERSION");
     let exe = config::exe_path();
     let base = releases_url();
