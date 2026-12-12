@@ -34,7 +34,7 @@ pub(crate) fn require_own_idle(e: &Env, verb: &str) -> Result<()> {
 }
 
 pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
-    let e = resolve_env(Some(name), false, false)?;
+    let e = env::resolve_explicit(name)?;
     // NAME may be a path: the registry knows the env by its name
     let name = e.name.clone();
     let name = name.as_str();
@@ -217,7 +217,7 @@ pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<()> {
 /// shared, if nothing uses them (`lazy`: detach them anyway).
 pub(crate) fn cmd_unmount(sel: Option<&str>, lazy: bool) -> Result<()> {
     use squash::MountState;
-    let e = resolve_env(sel, true, true)?;
+    let e = resolve_env(sel, crate::env::Fallback::DirectoryOrActive)?;
     if crate::privns::in_holder_namespace() {
         crate::bail_hint!(
             "run it outside cvenv commands (e.g. from a new login shell)",
@@ -328,7 +328,7 @@ pub(crate) fn cmd_unmount(sel: Option<&str>, lazy: bool) -> Result<()> {
 }
 
 pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> {
-    let e = resolve_env(Some(name), false, false)?;
+    let e = env::resolve_explicit(name)?;
     // NAME may be a path: the registry knows the env by its name
     let name = e.name.as_str();
     if delete {
@@ -463,7 +463,7 @@ pub(crate) fn cmd_share(
     private: bool,
     o: ShareOpts,
 ) -> Result<()> {
-    let e = resolve_env(Some(sel), false, false)?;
+    let e = env::resolve_explicit(sel)?;
     if e.unregistered || !e.is_owner() {
         bail!(
             "env '{}' belongs to another user (or isn't registered); only its owner can share it",

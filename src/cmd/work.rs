@@ -113,7 +113,7 @@ pub(crate) fn cmd_add_remove(verb: &str, argv: &[String]) -> Result<()> {
         ));
         return Ok(());
     }
-    let e = resolve_env(name.as_deref(), true, true)?;
+    let e = resolve_env(name.as_deref(), crate::env::Fallback::DirectoryOrActive)?;
     require_pixi(&e, verb)?;
     squash::drop_pixi_envs_link(&e);
     let mut args = vec![
@@ -152,7 +152,7 @@ pub(crate) fn cmd_task(argv: &[String]) -> Result<()> {
         }
         return Ok(());
     }
-    let e = resolve_env(name.as_deref(), true, true)?;
+    let e = resolve_env(name.as_deref(), crate::env::Fallback::DirectoryOrActive)?;
     require_pixi(&e, "task")?;
     squash::drop_pixi_envs_link(&e);
     if rest.is_empty() {
@@ -187,7 +187,7 @@ pub(crate) fn cmd_list(argv: &[String]) -> Result<()> {
         return Ok(());
     }
     let (name, rest) = split_env_opt(argv, false)?;
-    let e = resolve_env(name.as_deref(), true, true)?;
+    let e = resolve_env(name.as_deref(), crate::env::Fallback::DirectoryOrActive)?;
     if !e.is_pixi() {
         // wrapped envs: list the exposed commands
         let meta = e
@@ -261,7 +261,7 @@ pub(crate) fn cmd_run(argv: &[String], exec_mode: bool) -> Result<()> {
     if rest.is_empty() {
         bail!("usage: cvenv run [--env NAME] COMMAND [ARGS...]   (COMMAND may be a pixi task)");
     }
-    let e = resolve_env(name.as_deref(), true, true)?;
+    let e = resolve_env(name.as_deref(), crate::env::Fallback::DirectoryOrActive)?;
     if !e.built() {
         crate::bail_hint!(
             format!("build it with `{}`", e.rebuild_hint()),
@@ -497,7 +497,7 @@ pub(crate) fn cmd_shell(argv: &[String]) -> Result<()> {
         return Ok(());
     }
     let (name, rest) = split_env_opt(argv, true)?;
-    let e = resolve_env(name.as_deref(), true, true)?;
+    let e = resolve_env(name.as_deref(), crate::env::Fallback::DirectoryOrActive)?;
     if !e.built() {
         crate::bail_hint!(
             format!("build it with `{}`", e.rebuild_hint()),

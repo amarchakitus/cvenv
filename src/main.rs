@@ -509,7 +509,7 @@ fn dispatch(argv: &[String]) -> Result<()> {
             backend,
             keep_build_dir,
         } => {
-            let e = resolve_env(env.as_deref(), true, true)?;
+            let e = resolve_env(env.as_deref(), crate::env::Fallback::DirectoryOrActive)?;
             build::rebuild(
                 &e,
                 &build::RebuildOpts {

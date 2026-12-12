@@ -6,7 +6,7 @@ use crate::util::{die_hint, info, stdout_is_file, stdout_is_tty};
 use anyhow::Result;
 
 pub(crate) fn cmd_activate(name: Option<&str>) -> Result<()> {
-    let e = resolve_env(name, false, true)?;
+    let e = resolve_env(name, crate::env::Fallback::DirectoryOnly)?;
     // the shell code must reach a shell: `eval "$(cvenv activate)"` (the shell hook, the
     // activate script) reads it from a pipe. A terminal or a file (`cvenv activate NAME` in a
     // batch script, whose output is the job log) would activate nothing.
