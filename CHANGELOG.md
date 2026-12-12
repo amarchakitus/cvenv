@@ -20,6 +20,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `cvenv --help` now lists command summaries from the individual help pages, including the
+  `self update` alias and companion images handled by `unmount`.
+- Commands that update `config.json`, `registry.json` or `env.json` now stop on damaged files
+  and suggest how to recover them. Companion lookup also reports registry errors.
+- If another process registers an env during `init`, `wrap` or `wrap-install`, the error now
+  identifies the directory where files were left.
 - "is mounted by another user on this node" names the user.
 - `cvenv share` releases an idle shared mount of yours before changing its mount point (it used
   to warn and leave it closed to others).

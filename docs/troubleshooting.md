@@ -10,7 +10,23 @@ CVENV_DEBUG=1 cvenv run --env NAME CMD  # the exact container/mount command
 less <env>/.cvenv/build.log             # last local build; build-<jobid>.log for Slurm builds
 ```
 
-Errors are often followed by a `cvenv: hint:` line with the fix.
+Errors are often followed by a `cvenv: hint:` line with the fix. Use `cvenv --help` for a
+command overview and `cvenv help COMMAND` for the full options.
+
+## Damaged configuration, registry or environment descriptor
+
+If cvenv reports invalid JSON or expects a JSON object, make a copy of the named file before
+editing it. Repair it or restore a known good backup, then retry the command. Deleting a file
+can lose settings, registrations or the identity and sharing details in `.cvenv/env.json`.
+A shim can still find a shared env from its descriptor, but checking companion images needs
+the personal registry to determine which envs run the tasks.
+
+## Another process registered the env during creation
+
+If `init`, `wrap` or `wrap-install` loses a registration race, files may remain in the directory
+shown in the hint. Check `cvenv envs` and inspect the directory. Keep it if a registered env
+uses it. Otherwise remove only the files created by the failed command, taking care to
+preserve any existing project files.
 
 ## Where the fixes go
 
