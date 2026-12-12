@@ -4,10 +4,10 @@ use super::{
     drop_pixi_envs_link_under, gc_mount_root, mount_root, pixi_home_for, remove_artifacts,
     retire_mount, state, unmount, MountState, PRIVATE_MOUNT_MODE,
 };
-use crate::build::{build_tmp_root, run_logged};
+use crate::build::{run_logged, BuildWorkspace, RebuildOpts, ACTIVATION_BASE_PATH};
 use crate::env::{compute_fingerprint, cuda_requirement, stat_sig, Backend, Env, Kind, Meta};
 use crate::runtime::{find_pixi, pixi_version, write_shims, HOST_ENV_DROP};
-use crate::util::{home, human_size, info, lock_file, now_iso, remove_tree, warn, warn_hint};
+use crate::util::{home, human_size, info, now_iso, remove_tree, warn, warn_hint};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,8 +16,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-/// PATH while capturing the pixi activation; stripped from the captured PATH.
-const BASE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// Activation variables that describe the capturing process, not the env.
 const ACTIVATION_SKIP: &[&str] = &[
     "PATH",
@@ -126,8 +124,6 @@ fn check_no_stage_leak(prefix: &Path, stage: &Path) -> Result<()> {
     Ok(())
 }
 
-const STAGE_DIR: &str = "root";
-
 struct StagedEnv {
     prefix: PathBuf,
     bins: Vec<String>,
@@ -140,8 +136,7 @@ fn capture_activation(
     env: &Env,
     pixi: &Path,
     home_dir: &Path,
-    cache: &Path,
-    work: &Path,
+    ws: &BuildWorkspace,
     cuda: Option<&str>,
     log: &mut fs::File,
 ) -> Result<(BTreeMap<String, String>, Vec<String>)> {
@@ -160,10 +155,10 @@ fn capture_activation(
     .env_clear()
     .env("HOME", home())
     .env("USER", crate::util::username())
-    .env("PATH", BASE_PATH)
+    .env("PATH", ACTIVATION_BASE_PATH)
     .env("PIXI_HOME", home_dir)
-    .env("PIXI_CACHE_DIR", cache)
-    .env("TMPDIR", work)
+    .env("PIXI_CACHE_DIR", &ws.cache)
+    .env("TMPDIR", &ws.work)
     .stdin(Stdio::null());
     if let Some(cu) = cuda {
         hook.env("CONDA_OVERRIDE_CUDA", cu);
@@ -182,7 +177,7 @@ fn capture_activation(
         .get("environment_variables")
         .and_then(|x| x.as_object())
         .ok_or_else(|| anyhow!("unexpected `pixi shell-hook --json` output"))?;
-    let (activation, path_prepend) = split_activation(vars, BASE_PATH);
+    let (activation, path_prepend) = split_activation(vars, ACTIVATION_BASE_PATH);
     writeln!(
         log,
         "# activation: {} variables, PATH += {}",
@@ -197,14 +192,13 @@ fn capture_activation(
 fn stage_pixi(
     env: &Env,
     pixi: &Path,
-    work: &Path,
-    cache: &Path,
+    ws: &BuildWorkspace,
     mnt: &Path,
     update: bool,
     log: &mut fs::File,
 ) -> Result<StagedEnv> {
-    let stage = work.join(STAGE_DIR);
-    let home_dir = pixi_home_for(&work.join("pixi-home"), mnt)?;
+    let stage = &ws.output;
+    let home_dir = pixi_home_for(&ws.work.join("pixi-home"), mnt)?;
     let cuda = std::env::var("CONDA_OVERRIDE_CUDA")
         .ok()
         .filter(|s| !s.is_empty())
@@ -215,11 +209,11 @@ fn stage_pixi(
         c.args(args)
             .current_dir(env.manifest_dir())
             .env("PIXI_HOME", &home_dir)
-            .env("PIXI_CACHE_DIR", cache)
-            .env("RATTLER_CACHE_DIR", cache)
-            .env("UV_CACHE_DIR", cache.join("uv"))
+            .env("PIXI_CACHE_DIR", &ws.cache)
+            .env("RATTLER_CACHE_DIR", &ws.cache)
+            .env("UV_CACHE_DIR", ws.cache.join("uv"))
             .env("PIXI_NO_PROGRESS", "true")
-            .env("TMPDIR", work);
+            .env("TMPDIR", &ws.work);
         for k in HOST_ENV_DROP {
             c.env_remove(k);
         }
@@ -261,10 +255,10 @@ fn stage_pixi(
         })
         .ok_or_else(|| anyhow!("pixi did not install the env under {}", mnt.display()))?;
     let prefix = mnt.join(proj).join("envs").join(&env.pixi_env);
-    check_no_stage_leak(&prefix, &stage)?;
+    check_no_stage_leak(&prefix, stage)?;
 
     let (activation, path_prepend) =
-        capture_activation(env, pixi, &home_dir, cache, work, cuda.as_deref(), log)?;
+        capture_activation(env, pixi, &home_dir, ws, cuda.as_deref(), log)?;
     let mut bins: Vec<String> = fs::read_dir(prefix.join("bin"))
         .map(|rd| {
             rd.filter_map(|e| e.ok())
@@ -337,13 +331,7 @@ fn create_image(
 }
 
 /// Stage and package the workspace before switching the active image.
-pub(crate) fn build(
-    env: &Env,
-    update: bool,
-    fresh_cache: bool,
-    keep_build_dir: bool,
-    incremental: bool,
-) -> Result<()> {
+pub(crate) fn build(env: &Env, opts: &RebuildOpts) -> Result<()> {
     let pixi = find_pixi()?;
     let mksquashfs = crate::wrap::find_mksquashfs()?;
     if let Err(e) = Backend::Squashfuse.require_tool() {
@@ -352,17 +340,9 @@ pub(crate) fn build(
             e
         ));
     }
-    if !env.manifest.is_file() {
-        bail!("manifest not found: {}", env.manifest.display());
-    }
-    crate::build::check_workspace_pixi_config(env)?;
-    env.ensure_art()?;
-    let _lock = lock_file(
-        &env.art().join(".build.lock"),
-        false,
-        &format!("env '{}' (another build is running?)", env.name),
-    )?;
-    if incremental {
+    let ws = BuildWorkspace::prepare(env, opts, "root")?;
+    let stage = &ws.output;
+    if opts.incremental {
         info("--incremental has no effect with the squashfuse backend (builds reuse the package cache)");
     }
     // the squashfuse backend runs on the host OS: no base image, nothing to run commands in
@@ -374,13 +354,6 @@ pub(crate) fn build(
             ));
         }
     }
-
-    let tmp_root = build_tmp_root()?;
-    let work = tmp_root.join(format!("build-{}-{}", env.name, std::process::id()));
-    remove_tree(&work);
-    let stage = work.join(STAGE_DIR);
-    fs::create_dir_all(&stage)?;
-    let (cache, _cache_lock) = crate::cache::prepare(&work, fresh_cache)?;
 
     let id = format!(
         "{}-{}",
@@ -399,7 +372,7 @@ pub(crate) fn build(
     }
     fs::create_dir_all(&id_dir).with_context(|| format!("creating {}", id_dir.display()))?;
     let _ = fs::remove_file(&mnt);
-    std::os::unix::fs::symlink(&stage, &mnt)
+    std::os::unix::fs::symlink(stage, &mnt)
         .with_context(|| format!("creating {}", mnt.display()))?;
     let image_name = format!("image-{}.sqfs", id);
     let image = env.art().join(&image_name);
@@ -411,7 +384,7 @@ pub(crate) fn build(
         env.name, env.pixi_env
     ));
     info(&format!("  manifest   : {}", env.manifest.display()));
-    info(&format!("  build dir  : {}", work.display()));
+    info(&format!("  build dir  : {}", ws.work.display()));
     info(&format!("  image      : {}", image.display()));
     let t0 = Instant::now();
 
@@ -432,12 +405,12 @@ pub(crate) fn build(
             activation,
             path_prepend,
             packages,
-        } = stage_pixi(env, &pixi, &work, &cache, &mnt, update, &mut log)?;
+        } = stage_pixi(env, &pixi, &ws, &mnt, opts.update, &mut log)?;
         info(&format!(
             "squashing {} (single file for the whole env)",
             prefix.display()
         ));
-        let compression = create_image(&mksquashfs, &stage, &partial, &mut log)?;
+        let compression = create_image(&mksquashfs, stage, &partial, &mut log)?;
         fs::rename(&partial, &image)?;
         // the build symlink becomes the (empty) mount point: private unless shared below
         // (create_dir would leave it 0775 under umask 0002)
@@ -499,8 +472,8 @@ pub(crate) fn build(
             let _ = fs::remove_file(&partial);
             let _ = fs::remove_file(&image); // new id: nothing refers to it yet
             drop_pixi_envs_link_under(env, &id_dir);
-            if !keep_build_dir {
-                remove_tree(&work);
+            if !opts.keep_build_dir {
+                remove_tree(&ws.work);
             }
             bail!(
                 "build failed: {:#}\nThe previous image (if any) is untouched. Log: {}",
@@ -528,8 +501,8 @@ pub(crate) fn build(
     remove_artifacts(env, Some(&meta));
     gc_mount_root(&mount_root());
     crate::share::reapply(env);
-    if !keep_build_dir {
-        remove_tree(&work);
+    if !opts.keep_build_dir {
+        remove_tree(&ws.work);
     }
     info(&format!(
         "built '{}' in {:.0}s: {} ({}, {} commands shimmed)",
@@ -683,7 +656,7 @@ mod tests {
                 "UNSET_ME": null}"#,
         )
         .unwrap();
-        let (set, pre) = split_activation(v.as_object().unwrap(), BASE_PATH);
+        let (set, pre) = split_activation(v.as_object().unwrap(), ACTIVATION_BASE_PATH);
         assert_eq!(pre, vec!["/e/bin", "/e/sbin"]);
         assert_eq!(set.get("CONDA_PREFIX").map(String::as_str), Some("/e"));
         assert_eq!(set.get("CONDA_SHLVL").map(String::as_str), Some("1"));
