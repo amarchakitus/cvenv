@@ -296,10 +296,15 @@ impl Env {
         }
     }
 
+    /// A missing descriptor can be created, but a damaged one may hold identity or sharing data.
+    pub(crate) fn read_descriptor(dir: &Path) -> Result<Option<EnvFile>> {
+        read_optional_json(&dir.join(ART_DIR).join(ENV_FILE))
+    }
+
     /// Refresh the descriptor while retaining identity and sharing metadata.
     pub(crate) fn write_env_file(&self) -> Result<()> {
         let path = self.art().join(ENV_FILE);
-        let ef = self.descriptor(read_optional_json(&path)?);
+        let ef = self.descriptor(Self::read_descriptor(&self.path)?);
         write_json(&path, &ef)
     }
 
@@ -379,7 +384,7 @@ impl Env {
     /// Record the sharing in env.json: `Some(spec)` shared, `None` private.
     pub(crate) fn set_share(&self, share: Option<ShareSpec>) -> Result<()> {
         let path = self.art().join(ENV_FILE);
-        let mut ef = read_optional_json(&path)?.unwrap_or_else(|| self.descriptor(None));
+        let mut ef = Self::read_descriptor(&self.path)?.unwrap_or_else(|| self.descriptor(None));
         ef.share = Some(share);
         ef.legacy_share = None;
         ef.legacy_share_probe = None;
@@ -394,7 +399,7 @@ impl Env {
 
     pub(crate) fn set_legacy_share(&self, ls: LegacyShare) -> Result<()> {
         let path = self.art().join(ENV_FILE);
-        if let Some(mut ef) = read_optional_json::<EnvFile>(&path)? {
+        if let Some(mut ef) = Self::read_descriptor(&self.path)? {
             ef.legacy_share = Some(ls);
             ef.legacy_share_probe = None;
             write_json(&path, &ef)?;
@@ -409,7 +414,7 @@ impl Env {
 
     pub(crate) fn set_legacy_share_probe(&self, dir: Option<PathBuf>) -> Result<()> {
         let path = self.art().join(ENV_FILE);
-        if let Some(mut ef) = read_optional_json::<EnvFile>(&path)? {
+        if let Some(mut ef) = Self::read_descriptor(&self.path)? {
             if ef.legacy_share_probe != dir {
                 ef.legacy_share_probe = dir;
                 write_json(&path, &ef)?;
@@ -428,7 +433,7 @@ impl Env {
     /// The env's permanent id, created (and saved in env.json) on first use.
     pub(crate) fn ensure_env_id(&self) -> Result<String> {
         let path = self.art().join(ENV_FILE);
-        let previous: Option<EnvFile> = read_optional_json(&path)?;
+        let previous: Option<EnvFile> = Self::read_descriptor(&self.path)?;
         if let Some(id) = previous
             .as_ref()
             .and_then(|f| f.id.as_ref())

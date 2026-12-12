@@ -95,6 +95,7 @@ pub(crate) fn new_env_dir(name: &str, path: Option<String>) -> Result<PathBuf> {
         .map(|p| crate::util::expand(&p))
         .unwrap_or_else(|| crate::config::store_dir().join(name));
     load_registry()?.check_destination(name, &dir, Registration::Create)?;
+    Env::read_descriptor(&dir)?;
     Ok(dir)
 }
 
@@ -117,6 +118,10 @@ pub(crate) fn update_registry<F: FnOnce(&mut Registry) -> Result<()>>(f: F) -> R
 impl Env {
     /// Read an environment descriptor and resolve any registered alias.
     pub(crate) fn from_dir(dir: &Path) -> Result<Env> {
+        Self::from_dir_with_registry(dir, &load_registry()?)
+    }
+
+    fn from_dir_with_registry(dir: &Path, reg: &Registry) -> Result<Env> {
         let dir = realpath(dir);
         let f = dir.join(ART_DIR).join(ENV_FILE);
         let ef: EnvFile = read_json(&f).ok_or_else(|| {
@@ -138,7 +143,6 @@ impl Env {
             pixi_env: ef.pixi_env,
             created: None,
         };
-        let reg = load_registry()?;
         // registered under its own name (the usual case: one realpath), else under an alias
         // (`cvenv register PATH --name ALIAS`)
         let own = reg
@@ -148,7 +152,7 @@ impl Env {
         let name = if own {
             Some(ef.name.clone())
         } else {
-            registered_at(&reg, &rec.path).map(|(n, _)| n.clone())
+            registered_at(reg, &rec.path).map(|(n, _)| n.clone())
         };
         // registered: the registry's record, as for a lookup by name (its paths as stored,
         // which may go through symlinks)
@@ -263,7 +267,7 @@ fn active_env(reg: &Registry) -> Option<Env> {
         .ok()
         .filter(|n| !n.is_empty())?;
     if let Ok(dir) = std::env::var("CVENV_ACTIVE_DIR") {
-        if let Ok(e) = Env::from_dir(Path::new(&dir)) {
+        if let Ok(e) = Env::from_dir_with_registry(Path::new(&dir), reg) {
             // its registered name (maybe an alias) or its own (env.json): a registry entry
             // of that name may be another env
             let own = read_json::<EnvFile>(&e.art().join(ENV_FILE)).is_some_and(|f| f.name == n);
@@ -306,11 +310,12 @@ fn env_for_dir(d: &Path, reg: &Registry) -> Option<Env> {
 pub(crate) fn env_for_shim_dir(shim_dir: &Path) -> Option<Env> {
     let real = realpath(shim_dir);
     let env_dir = real.parent()?.parent()?.to_path_buf();
-    let reg = load_registry().ok()?;
+    // A shared shim can run from its descriptor even if the personal registry is broken.
+    let reg = load_registry().unwrap_or_default();
     if let Some((n, rec)) = registered_at(&reg, &env_dir) {
         return Some(Env::new(n, rec));
     }
-    Env::from_dir(&env_dir).ok()
+    Env::from_dir_with_registry(&env_dir, &reg).ok()
 }
 
 /// The registered env that already uses directory `path` (for `init` and `wrap`): by the

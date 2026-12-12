@@ -67,6 +67,7 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
             }
         }
     }
+    Env::read_descriptor(&e.path)?;
     let mut dest = expand(dest_arg);
     if dest.is_dir() || dest_arg.ends_with('/') {
         dest = dest.join(e.path.file_name().unwrap_or_default());

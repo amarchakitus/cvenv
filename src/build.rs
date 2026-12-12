@@ -644,6 +644,7 @@ pub(crate) fn build_env(env: &Env, opts: &RebuildOpts) -> Result<()> {
 
 fn build_env_here(env: &Env, opts: &RebuildOpts) -> Result<()> {
     require_owner(env)?;
+    Env::read_descriptor(&env.path)?;
     if env.kind != Kind::Wrap {
         warn_if_low_scratch_space();
     }
