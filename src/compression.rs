@@ -54,8 +54,8 @@ impl Compression {
 /// The `compression` setting: None is `auto`. A value that doesn't parse (`config set` checks
 /// it, but not the environment variable, install.conf or a hand-edited config.json) is reported
 /// and treated as `auto`.
-fn setting() -> Option<Compression> {
-    let v = config::value("compression")?;
+fn setting(cfg: &config::Snapshot) -> Option<Compression> {
+    let v = cfg.value("compression")?;
     if v.trim().eq_ignore_ascii_case("auto") {
         return None;
     }
@@ -82,9 +82,12 @@ enum Reader {
 
 /// The compression of a new squashfuse-backend image (packed with `mksquashfs`).
 pub(crate) fn for_squashfuse(mksquashfs: &Path) -> Compression {
-    setting().unwrap_or_else(|| {
-        let reader = Backend::Squashfuse.locate_tool().map(Reader::Squashfuse);
-        auto(mksquashfs, reader.as_ref())
+    let cfg = &config::load_config();
+    setting(cfg).unwrap_or_else(|| {
+        let reader = Backend::Squashfuse
+            .locate_tool_in(cfg)
+            .map(Reader::Squashfuse);
+        auto(cfg, mksquashfs, reader.as_ref())
     })
 }
 
@@ -113,6 +116,10 @@ fn user_decides(user_args: &[String]) -> bool {
 /// Apptainer without `--mksquashfs-args`), and the user's own mksquashfs arguments (in
 /// `user_args`, or Apptainer's `*_MKSQUASHFS_ARGS` variables) take precedence.
 pub(crate) fn for_apptainer(app: &Path, user_args: &[String]) -> ApptainerChoice {
+    apptainer_choice(app, user_args, &config::load_config())
+}
+
+fn apptainer_choice(app: &Path, user_args: &[String], cfg: &config::Snapshot) -> ApptainerChoice {
     if user_decides(user_args) {
         return ApptainerChoice {
             pass: None,
@@ -123,7 +130,7 @@ pub(crate) fn for_apptainer(app: &Path, user_args: &[String]) -> ApptainerChoice
         pass: None,
         image: Some(Compression::Gzip),
     };
-    let fixed = setting();
+    let fixed = setting(cfg);
     let can_set = !crate::build::is_singularity(app) && build_has_mksquashfs_args(app);
     if !can_set {
         if fixed.is_some_and(|c| c != Compression::Gzip) {
@@ -136,8 +143,8 @@ pub(crate) fn for_apptainer(app: &Path, user_args: &[String]) -> ApptainerChoice
     }
     let c = match fixed {
         Some(c) => c,
-        None => match apptainer_mksquashfs(app) {
-            Some(mk) => auto(&mk, apptainer_reader(app).as_ref()),
+        None => match apptainer_mksquashfs(app, cfg) {
+            Some(mk) => auto(cfg, &mk, apptainer_reader(app, cfg).as_ref()),
             None => Compression::Gzip,
         },
     };
@@ -152,13 +159,13 @@ pub(crate) fn for_apptainer(app: &Path, user_args: &[String]) -> ApptainerChoice
 
 /// The mksquashfs `apptainer build` runs, found as Apptainer finds it: its own copy, then
 /// `mksquashfs path` in its configuration (SingularityCE, older Apptainer), then PATH.
-fn apptainer_mksquashfs(app: &Path) -> Option<PathBuf> {
+fn apptainer_mksquashfs(app: &Path, cfg: &config::Snapshot) -> Option<PathBuf> {
     let bundled = apptainer_libexecs(app)
         .into_iter()
         .map(|d| d.join("bin/mksquashfs"))
         .find(|p| crate::util::is_executable(p));
     let configured = || {
-        let text = fs::read_to_string(crate::runtime::apptainer_conf(app)?).ok()?;
+        let text = fs::read_to_string(crate::runtime::apptainer_conf_in(app, cfg)?).ok()?;
         let v = conf_value(&text, "mksquashfs path")?;
         let p = PathBuf::from(v);
         Some(if p.is_dir() { p.join("mksquashfs") } else { p })
@@ -166,7 +173,7 @@ fn apptainer_mksquashfs(app: &Path) -> Option<PathBuf> {
     bundled
         .or_else(configured)
         .or_else(|| which("mksquashfs"))
-        .or_else(|| crate::wrap::find_mksquashfs().ok())
+        .or_else(|| crate::wrap::find_mksquashfs_with(|| Some(app.to_path_buf())).ok())
 }
 
 /// `<prefix>/libexec/apptainer` of the Apptainer `app` (and the per-architecture layout of
@@ -197,15 +204,16 @@ fn conf_value<'a>(conf: &'a str, key: &str) -> Option<&'a str> {
 /// The compression of an image cvenv packs itself for Apptainer to mount (a wrap-install
 /// tree). SingularityCE can't read zstd: a `zstd` setting falls back to gzip there.
 pub(crate) fn for_apptainer_mount(app: &Path, mksquashfs: &Path) -> Compression {
+    let cfg = &config::load_config();
     let singularity = crate::build::is_singularity(app);
-    match setting() {
+    match setting(cfg) {
         Some(Compression::Zstd) if singularity => {
             warn("SingularityCE can't read zstd images; this one is gzip");
             Compression::Gzip
         }
         Some(c) => c,
         None if singularity => Compression::Gzip,
-        None => auto(mksquashfs, apptainer_reader(app).as_ref()),
+        None => auto(cfg, mksquashfs, apptainer_reader(app, cfg).as_ref()),
     }
 }
 
@@ -216,22 +224,27 @@ pub(crate) fn for_slurm_job(
     backend: crate::env::Backend,
     user_args: &[String],
 ) -> Option<(Compression, &'static str)> {
-    if config::value("compression").is_some_and(|v| !v.trim().eq_ignore_ascii_case("auto")) {
+    let cfg = &config::load_config();
+    if cfg
+        .value("compression")
+        .is_some_and(|v| !v.trim().eq_ignore_ascii_case("auto"))
+    {
         return None;
     }
     let gzip = |why| Some((Compression::Gzip, why));
     match backend {
         crate::env::Backend::Squashfuse => {
             // without the tools here, this node can't tell
-            let mk = crate::wrap::find_mksquashfs().ok()?;
-            let sq = Backend::Squashfuse.locate_tool()?;
-            match auto(&mk, Some(&Reader::Squashfuse(sq))) {
+            let mk = crate::wrap::find_mksquashfs_with(|| Backend::Apptainer.locate_tool_in(cfg))
+                .ok()?;
+            let sq = Backend::Squashfuse.locate_tool_in(cfg)?;
+            match auto(cfg, &mk, Some(&Reader::Squashfuse(sq))) {
                 Compression::Gzip => gzip("this node's squashfuse can't read zstd images"),
                 _ => None,
             }
         }
         crate::env::Backend::Apptainer => {
-            let app = Backend::Apptainer.locate_tool()?;
+            let app = Backend::Apptainer.locate_tool_in(cfg)?;
             if user_decides(user_args) {
                 return None;
             }
@@ -239,8 +252,8 @@ pub(crate) fn for_slurm_job(
             if crate::build::is_singularity(&app) {
                 return gzip("SingularityCE here can't read zstd images");
             }
-            let mk = apptainer_mksquashfs(&app)?;
-            match auto(&mk, apptainer_reader(&app).as_ref()) {
+            let mk = apptainer_mksquashfs(&app, cfg)?;
+            match auto(cfg, &mk, apptainer_reader(&app, cfg).as_ref()) {
                 Compression::Gzip => gzip("this node's Apptainer can't read zstd images"),
                 _ => None,
             }
@@ -250,18 +263,20 @@ pub(crate) fn for_slurm_job(
 
 /// What `auto` picks on this node, for the `cvenv config` listing: e.g. `auto (on this node:
 /// zstd for squashfuse, gzip for apptainer)`.
-pub(crate) fn auto_summary() -> String {
-    let mk = crate::wrap::find_mksquashfs().ok();
+pub(crate) fn auto_summary(cfg: &config::Snapshot) -> String {
+    let app = Backend::Apptainer.locate_tool_in(cfg);
+    let mk = crate::wrap::find_mksquashfs_with(|| app.clone()).ok();
     let mut parts = vec![];
-    if let (Some(mk), Some(sq)) = (&mk, Backend::Squashfuse.locate_tool()) {
-        let c = auto(mk, Some(&Reader::Squashfuse(sq)));
+    if let (Some(mk), Some(sq)) = (&mk, Backend::Squashfuse.locate_tool_in(cfg)) {
+        let c = auto(cfg, mk, Some(&Reader::Squashfuse(sq)));
         parts.push(format!("{} for squashfuse", c.name()));
     }
-    if let Some(app) = Backend::Apptainer.locate_tool() {
-        let args: Vec<String> = config::value("build-apptainer-args")
+    if let Some(app) = app {
+        let args: Vec<String> = cfg
+            .value("build-apptainer-args")
             .map(|a| crate::util::split_shell_words(&a))
             .unwrap_or_default();
-        let name = match for_apptainer(&app, &args).image {
+        let name = match apptainer_choice(&app, &args, cfg).image {
             Some(c) => c.name(),
             None => "your --mksquashfs-args",
         };
@@ -275,9 +290,9 @@ pub(crate) fn auto_summary() -> String {
 }
 
 /// `auto`: zstd if `reader` opens a zstd image packed by `mksquashfs`, else gzip.
-fn auto(mksquashfs: &Path, reader: Option<&Reader>) -> Compression {
+fn auto(cfg: &config::Snapshot, mksquashfs: &Path, reader: Option<&Reader>) -> Compression {
     match reader {
-        Some(r) if reads(mksquashfs, r, Compression::Zstd) => Compression::Zstd,
+        Some(r) if reads(cfg, mksquashfs, r, Compression::Zstd) => Compression::Zstd,
         _ => Compression::Gzip,
     }
 }
@@ -295,10 +310,10 @@ fn build_has_mksquashfs_args(app: &Path) -> bool {
 /// How the Apptainer `app` opens images: through the kernel when it is installed setuid (and
 /// its configuration allows that), else with squashfuse (its own copy first, as Apptainer
 /// does). None: no squashfuse found (Apptainer would unpack the image instead).
-fn apptainer_reader(app: &Path) -> Option<Reader> {
+fn apptainer_reader(app: &Path, cfg: &config::Snapshot) -> Option<Reader> {
     use std::os::unix::fs::MetadataExt;
     let libexecs = apptainer_libexecs(app);
-    let setuid_allowed = crate::runtime::apptainer_conf(app)
+    let setuid_allowed = crate::runtime::apptainer_conf_in(app, cfg)
         .and_then(|c| fs::read_to_string(c).ok())
         .is_none_or(|text| setuid_allowed(&text));
     for d in &libexecs {
@@ -344,14 +359,14 @@ fn probe_key(mksquashfs: &Path, sq: &Path, c: Compression) -> String {
 /// Whether `reader` opens an image of compression `c` packed by `mksquashfs`. Squashfuse probes
 /// are kept in `PROBES_FILE` in the scratch directory (node-local, like the result): one that
 /// worked for as long as the tools stay the same, one that failed until the node reboots.
-fn reads(mksquashfs: &Path, reader: &Reader, c: Compression) -> bool {
+fn reads(cfg: &config::Snapshot, mksquashfs: &Path, reader: &Reader, c: Compression) -> bool {
     let ok = match reader {
         Reader::Kernel => kernel_reads(c),
         Reader::Squashfuse(sq) | Reader::ApptainerFuse(sq) => {
             // where shared mounts fail, the probe may mount privately (cvenv's squashfuse: if
             // `mount-mode` lets it)
             let private = matches!(reader, Reader::ApptainerFuse(_))
-                || crate::squash::private_mounts_allowed();
+                || crate::squash::private_mounts_allowed(cfg);
             // (a probe that could mount privately is kept apart from one that couldn't)
             let key = format!(
                 "{} | {}",
@@ -365,7 +380,8 @@ fn reads(mksquashfs: &Path, reader: &Reader, c: Compression) -> bool {
             // a failed probe holds until the node reboots (a probe may start a holder: not
             // again for every listing); tools that change get a new key anyway
             let failed_key = format!("{} | failed since boot {}", key, crate::privns::boot_id());
-            let file = crate::build::build_tmp_path().join(PROBES_FILE);
+            let root = crate::build::build_tmp_path_in(cfg);
+            let file = root.join(PROBES_FILE);
             let mut seen: BTreeMap<String, bool> =
                 crate::util::read_json(&file).unwrap_or_default();
             if seen.get(&key) == Some(&true) {
@@ -374,7 +390,7 @@ fn reads(mksquashfs: &Path, reader: &Reader, c: Compression) -> bool {
             if seen.contains_key(&failed_key) {
                 return false;
             }
-            let ok = probe_mount(mksquashfs, sq, c, private);
+            let ok = probe_mount(root, mksquashfs, sq, c, private);
             seen.insert(if ok { key } else { failed_key }, ok);
             // best effort: without it the next listing just probes again
             let _ = crate::util::write_json(&file, &seen);
@@ -410,8 +426,8 @@ fn kernel_reads(c: Compression) -> bool {
 
 /// Pack a one-file image with `c` and mount it with `sq`: whether the file reads back. No
 /// FUSE on this node, or no scratch space: no.
-fn probe_mount(mksquashfs: &Path, sq: &Path, c: Compression, private: bool) -> bool {
-    let Ok(root) = crate::build::build_tmp_root() else {
+fn probe_mount(root: PathBuf, mksquashfs: &Path, sq: &Path, c: Compression, private: bool) -> bool {
+    let Ok(root) = crate::build::scratch_dir(root) else {
         return false;
     };
     let dir = root.join(format!("compression-probe-{}", std::process::id()));
@@ -528,6 +544,6 @@ mod tests {
             Compression::Zstd,
             true
         ));
-        assert_eq!(auto(none, None), Compression::Gzip);
+        assert_eq!(auto(&config::load_config(), none, None), Compression::Gzip);
     }
 }
