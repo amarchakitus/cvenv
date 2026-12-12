@@ -6,7 +6,8 @@
 //! symlinks to the binary, so they follow automatically.
 
 use crate::config;
-use crate::util::{info, is_writable, sha256_file, warn, which};
+use crate::diagnostics::{info, warn};
+use crate::util::{is_writable, sha256_file, which};
 use anyhow::{anyhow, bail, Context, Result};
 use std::cmp::Ordering;
 use std::fs;
@@ -357,7 +358,7 @@ pub fn install_release(
             )
         })?;
         let gh = which("gh").ok_or_else(|| {
-            crate::util::hinted(
+            crate::diagnostics::hinted(
                 "--verify-attestation needs the GitHub CLI (gh), which is not on PATH",
                 "install it and run `gh auth login`",
             )

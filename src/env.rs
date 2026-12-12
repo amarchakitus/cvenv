@@ -13,7 +13,8 @@ mod registry;
 mod staleness;
 
 pub(crate) use manifest::{
-    cuda_requirement, find_manifest, pyproject_has_pixi, tasks_for, toml_to_string, TaskDef,
+    cuda_requirement, find_manifest, host_platform, pyproject_has_pixi, tasks_for, toml_to_string,
+    TaskDef,
 };
 pub(crate) use registry::{
     env_for_shim_dir, load_registry, name_from_dir, new_env_dir, register, resolve_env,
@@ -488,6 +489,18 @@ impl Env {
             },
         }
     }
+    pub(crate) fn build_lock_path(&self) -> PathBuf {
+        self.art().join(".build.lock")
+    }
+
+    pub(crate) fn lock_build(&self) -> Result<crate::util::FileLock> {
+        crate::util::lock_file(
+            &self.build_lock_path(),
+            false,
+            &format!("env '{}'", self.name),
+        )
+    }
+
     pub fn meta_path(&self) -> PathBuf {
         self.art().join(META_NAME)
     }

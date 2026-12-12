@@ -5,9 +5,10 @@ use super::{
     retire_mount, state, unmount, MountState, PRIVATE_MOUNT_MODE,
 };
 use crate::build::{run_logged, BuildWorkspace, RebuildOpts, ACTIVATION_BASE_PATH};
+use crate::diagnostics::{info, warn, warn_hint};
 use crate::env::{compute_fingerprint, cuda_requirement, stat_sig, Backend, Env, Kind, Meta};
 use crate::runtime::{find_pixi, pixi_version, write_shims, HOST_ENV_DROP};
-use crate::util::{home, human_size, info, now_iso, remove_tree, warn, warn_hint};
+use crate::util::{home, human_size, now_iso, remove_tree};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
@@ -590,7 +591,7 @@ fn apply_build_sharing(env: &Env, previous: Option<&Meta>, mnt: &Path, image: &P
         let found = old
             .filter(|&(bits, gid)| {
                 bits & 0o002 != 0
-                    || (bits & 0o020 != 0 && !crate::util::is_private_primary_group(gid))
+                    || (bits & 0o020 != 0 && !crate::share::is_private_primary_group(gid))
             })
             .map(|(bits, gid)| crate::env::LegacyShare {
                 mode: 0o700 | bits,
@@ -775,6 +776,6 @@ mod tests {
         )
         .unwrap();
         let err = check_no_stage_leak(&prefix, stage).unwrap_err();
-        assert!(err.downcast_ref::<crate::util::Hinted>().is_some());
+        assert!(err.downcast_ref::<crate::diagnostics::Hinted>().is_some());
     }
 }

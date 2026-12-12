@@ -1,8 +1,8 @@
 //! Working with an env: `add`, `remove`, `task` (pixi pass-through), `list`, `run`, `shell`.
 
+use crate::diagnostics::info;
 use crate::env::{resolve_env, warn_if_stale, Backend, Env};
 use crate::runtime::{exec_in_container, find_pixi, IMG_PIXI};
-use crate::util::info;
 use crate::{build, companion, env, runtime, squash};
 use anyhow::{bail, Result};
 use std::fs;
@@ -69,7 +69,10 @@ pub(crate) fn split_env_opt(
 
 /// Help text, styled like the rest (`style::help`).
 fn print_help(text: &str) {
-    print!("{}", crate::style::help(crate::style::enabled(1), text));
+    print!(
+        "{}",
+        crate::style::help(crate::style::enabled(std::io::stdout()), text)
+    );
 }
 
 pub(crate) fn host_pixi(args: &[String]) -> Result<bool> {
@@ -204,7 +207,7 @@ pub(crate) fn cmd_list(argv: &[String]) -> Result<()> {
     }
     let p = e.art().join("packages.txt");
     let text = fs::read_to_string(&p).map_err(|_| {
-        crate::util::hinted(
+        crate::diagnostics::hinted(
             format!("env '{}' has not been built yet", e.name),
             format!("build it with `{}`", e.rebuild_hint()),
         )

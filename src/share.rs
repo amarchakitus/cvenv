@@ -2,9 +2,10 @@
 //! (the setting is recorded in env.json and re-applied after every build), and close it
 //! again (`--private`).
 
+use crate::diagnostics::{info, warn, warn_hint};
 use crate::env::{Backend, Env, Kind, ShareSpec};
 use crate::squash::{self, MountState};
-use crate::util::{info, q, same_path, unique_tmp, warn, warn_hint};
+use crate::util::{q, same_path, unique_tmp};
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -646,7 +647,7 @@ pub fn audience(e: &Env, spec: &ShareSpec) -> Result<Audience> {
     use std::os::unix::fs::MetadataExt;
     let gid = match &spec.group {
         Some(g) => group_gid(g).ok_or_else(|| {
-            crate::util::hinted(
+            crate::diagnostics::hinted(
                 format!("group '{}' not found", g),
                 "`id -Gn` lists your groups",
             )
@@ -807,6 +808,21 @@ fn look_up_in_group(uid: u32, gid: u32) -> bool {
     // (by uid: a name may stand for another account in another source)
     quiet(Command::new("id").args(["-G", &uid.to_string()]))
         .is_some_and(|ids| ids.split_whitespace().any(|g| g.parse::<u32>() == Ok(gid)))
+}
+
+/// Whether `gid` is this user's own private group (a user private group: named like the
+/// user, the primary group, no listed members). Group write there shares with nobody.
+pub fn is_private_primary_group(gid: u32) -> bool {
+    if gid != unsafe { libc::getegid() } {
+        return false;
+    }
+    let g = unsafe { libc::getgrgid(gid) };
+    if g.is_null() {
+        return false;
+    }
+    let (name, members) = unsafe { (std::ffi::CStr::from_ptr((*g).gr_name), (*g).gr_mem) };
+    let no_members = members.is_null() || unsafe { (*members).is_null() };
+    no_members && name.to_string_lossy() == crate::util::username()
 }
 
 /// Whether group `gid` is a user-private group of `uid`: named after them, with no members
@@ -1236,7 +1252,7 @@ pub fn check(e: &Env, aud: &Audience, update: bool, planned: Option<&Path>) -> V
     if e.is_pixi() && !e.manifest_inside() && e.companion_of.is_none() {
         let md = e.manifest_dir();
         let blocked = blocked_on_the_way(&md, aud, &[]);
-        let tasks = !crate::env::tasks_for(e, &e.pixi_env, crate::companion::platform()).is_empty();
+        let tasks = !crate::env::tasks_for(e, &e.pixi_env, crate::env::host_platform()).is_empty();
         out.push(Check {
             what: "the manifest",
             problem: blocked_problem(&blocked, aud).map(|(msg, fix)| {

@@ -1,6 +1,7 @@
 //! Building an env's image: definition file generation + `apptainer build`.
 
 use crate::config;
+use crate::diagnostics::{info, warn};
 use crate::env::{
     compute_fingerprint, cuda_requirement, stat_sig, Backend, Env, Kind, Meta, BUILD_CFG_KEYS,
 };
@@ -9,8 +10,8 @@ use crate::runtime::{
     IMG_PIXI, IMG_PIXI_HOME, IMG_ROOT,
 };
 use crate::util::{
-    expand, human_size, info, lock_file, now_iso, q, qp, remove_tree, sha256_bytes,
-    split_shell_words, username, warn,
+    expand, human_size, lock_file, now_iso, q, qp, remove_tree, sha256_bytes, split_shell_words,
+    username,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
@@ -238,7 +239,7 @@ pub fn build_tmp_path() -> PathBuf {
 fn scratch_dir(d: PathBuf) -> Result<PathBuf> {
     if !d.is_dir() {
         if let Err(e) = fs::create_dir_all(&d) {
-            return Err(crate::util::hinted(
+            return Err(crate::diagnostics::hinted(
                 format!("can't create the scratch directory {}: {}", d.display(), e),
                 "`cvenv config set build-tmpdir DIR` with a node-local directory you can write \
                  (not shared storage)",
@@ -589,7 +590,7 @@ fn warn_if_low_scratch_space() {
     CHECKED.call_once(|| {
         let Ok(tmp) = build_tmp_root() else { return };
         if let Some(free) = crate::util::free_space(&tmp).filter(|f| *f < LOW_SCRATCH_SPACE) {
-            crate::util::warn_hint(
+            crate::diagnostics::warn_hint(
                 &format!(
                     "only {} free in {}, where the build puts its files",
                     human_size(free),
@@ -617,7 +618,7 @@ pub fn build_env(env: &Env, opts: &RebuildOpts) -> Result<()> {
     let built = build_env_here(env, opts);
     mark();
     built.map_err(|e| {
-        if e.downcast_ref::<crate::util::Hinted>().is_some() {
+        if e.downcast_ref::<crate::diagnostics::Hinted>().is_some() {
             return e;
         }
         let log = written_since(&env.art().join("build.log"), started);
@@ -637,7 +638,7 @@ pub fn build_env(env: &Env, opts: &RebuildOpts) -> Result<()> {
                 tmp
             ),
         };
-        crate::util::hinted(format!("{:#}", e), hint)
+        crate::diagnostics::hinted(format!("{:#}", e), hint)
     })
 }
 
@@ -675,7 +676,7 @@ impl BuildWorkspace {
         check_workspace_pixi_config(env)?;
         env.ensure_art()?;
         let _build_lock = lock_file(
-            &env.art().join(".build.lock"),
+            &env.build_lock_path(),
             false,
             &format!("env '{}' (another build is running?)", env.name),
         )?;
@@ -886,7 +887,7 @@ fn run_apptainer_build(
         );
         let log_text = fs::read_to_string(&log_path).unwrap_or_default();
         if let Some(h) = build_failure_hint(&log_text, &args) {
-            return Err(crate::util::hinted(msg, h));
+            return Err(crate::diagnostics::hinted(msg, h));
         }
         bail!(msg);
     }
@@ -1000,7 +1001,7 @@ pub fn is_building(env: &Env) -> bool {
 
 /// True while a local build holds the env's build lock (no `squeue`).
 pub fn build_lock_held(env: &Env) -> bool {
-    let p = env.art().join(".build.lock");
+    let p = env.build_lock_path();
     if !p.exists() {
         return false;
     }
@@ -1243,7 +1244,7 @@ mod tests {
         let file = d.join("not-a-dir");
         fs::write(&file, "").unwrap();
         let e = scratch_dir(file.join("scratch")).unwrap_err();
-        let h = e.downcast_ref::<crate::util::Hinted>().unwrap();
+        let h = e.downcast_ref::<crate::diagnostics::Hinted>().unwrap();
         assert!(
             h.msg.starts_with("can't create the scratch directory"),
             "{}",
@@ -1374,7 +1375,7 @@ mod tests {
                 created: None,
             },
         );
-        let lock = env.art().join(".build.lock");
+        let lock = env.build_lock_path();
         let held = crate::util::lock_file(&lock, false, "test").unwrap();
         // as a reader of a read-only share sees it
         fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
@@ -1413,7 +1414,7 @@ mod tests {
             fs::write(&cfg, line).unwrap();
             let e = check_workspace_pixi_config(&env).unwrap_err();
             assert!(
-                e.downcast_ref::<crate::util::Hinted>().is_some(),
+                e.downcast_ref::<crate::diagnostics::Hinted>().is_some(),
                 "{}: {:#}",
                 line.trim(),
                 e

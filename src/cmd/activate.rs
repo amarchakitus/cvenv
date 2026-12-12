@@ -1,16 +1,24 @@
 //! `cvenv activate` and `cvenv deactivate`.
 
+use crate::diagnostics::{die_hint, info};
 use crate::env::{resolve_env, warn_if_stale};
 use crate::runtime;
-use crate::util::{die_hint, info, stdout_is_file, stdout_is_tty};
 use anyhow::Result;
+use std::io::IsTerminal;
+
+/// Shell code printed to a terminal or regular file cannot change the calling shell.
+fn stdout_is_terminal_or_file() -> bool {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    std::io::stdout().is_terminal()
+        || unsafe {
+            libc::fstat(libc::STDOUT_FILENO, &mut st) == 0
+                && st.st_mode & libc::S_IFMT == libc::S_IFREG
+        }
+}
 
 pub(crate) fn cmd_activate(name: Option<&str>) -> Result<()> {
     let e = resolve_env(name, crate::env::Fallback::DirectoryOnly)?;
-    // the shell code must reach a shell: `eval "$(cvenv activate)"` (the shell hook, the
-    // activate script) reads it from a pipe. A terminal or a file (`cvenv activate NAME` in a
-    // batch script, whose output is the job log) would activate nothing.
-    if stdout_is_tty() || stdout_is_file() {
+    if stdout_is_terminal_or_file() {
         die_hint(
             "`cvenv activate` must change your current shell",
             &format!(
@@ -37,7 +45,7 @@ pub(crate) fn cmd_activate(name: Option<&str>) -> Result<()> {
 }
 
 pub(crate) fn cmd_deactivate() -> Result<()> {
-    if stdout_is_tty() || stdout_is_file() {
+    if stdout_is_terminal_or_file() {
         die_hint(
             "`cvenv deactivate` must change your current shell",
             "add `eval \"$(cvenv shell-init)\"` to ~/.bashrc; in a script, \

@@ -7,6 +7,15 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The conda platform of this machine (new manifests default to it; an aarch64 cluster
+/// can't install a manifest that only lists linux-64).
+pub(crate) fn host_platform() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "linux-aarch64",
+        _ => "linux-64",
+    }
+}
+
 const MANIFEST_NAMES: &[&str] = &["pixi.toml", "pyproject.toml"];
 
 impl Env {

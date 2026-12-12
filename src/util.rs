@@ -1,4 +1,6 @@
-//! Small helpers: output, paths, hashing, atomic writes, file locks.
+//! Filesystem operations, locking, hashing and shell quoting.
+
+use crate::diagnostics::warn;
 
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
@@ -7,100 +9,6 @@ use std::io::{Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-
-pub fn stdout_is_tty() -> bool {
-    unsafe { libc::isatty(1) == 1 }
-}
-
-/// Whether stdout is a regular file (`cmd > file`, or a batch job's log).
-pub fn stdout_is_file() -> bool {
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    unsafe { libc::fstat(1, &mut st) == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFREG }
-}
-
-pub fn stdin_is_tty() -> bool {
-    unsafe { libc::isatty(0) == 1 }
-}
-
-/// A status line on stderr: the prefix in `code`, `code` spans in the message highlighted.
-fn message(code: &str, prefix: &str, msg: &str) {
-    let on = crate::style::enabled(2);
-    eprintln!(
-        "{} {}",
-        crate::style::paint(on, code, prefix),
-        crate::style::code_spans(on, msg)
-    );
-}
-
-pub fn info(msg: &str) {
-    message("1;34", "cvenv:", msg);
-}
-
-pub fn warn(msg: &str) {
-    message("1;33", "cvenv: warning:", msg);
-}
-
-pub fn error_line(msg: &str) {
-    message("1;31", "cvenv: error:", msg);
-}
-
-/// What to do about the preceding error or warning, on a line of its own.
-pub fn hint(msg: &str) {
-    message("1;36", "cvenv: hint:", msg);
-}
-
-/// A warning with a suggested fix.
-pub fn warn_hint(msg: &str, fix: &str) {
-    warn(msg);
-    hint(fix);
-}
-
-/// An error with a suggested fix: `main` prints the message as the error and the fix as a
-/// `hint:` line (keeps error messages to what went wrong).
-#[derive(Debug)]
-pub struct Hinted {
-    pub msg: String,
-    pub hint: String,
-}
-
-impl std::fmt::Display for Hinted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.msg)
-    }
-}
-
-impl std::error::Error for Hinted {}
-
-/// `Hinted` as an `anyhow::Error`.
-pub fn hinted(msg: impl Into<String>, hint: impl Into<String>) -> anyhow::Error {
-    anyhow::Error::new(Hinted {
-        msg: msg.into(),
-        hint: hint.into(),
-    })
-}
-
-/// `bail!` with a hint: `bail_hint!(HINT, "format", args...)`.
-#[macro_export]
-macro_rules! bail_hint {
-    ($hint:expr, $($arg:tt)+) => {
-        return Err($crate::util::hinted(format!($($arg)+), $hint))
-    };
-}
-
-/// Print an error (and its hint, if any) for `main`.
-pub fn report(e: &anyhow::Error) {
-    error_line(&format!("{:#}", e));
-    if let Some(h) = e.downcast_ref::<Hinted>() {
-        hint(&h.hint);
-    }
-}
-
-/// Print an error and its fix, and exit with `code` (for user-facing usage errors).
-pub fn die_hint(msg: &str, fix: &str, code: i32) -> ! {
-    error_line(msg);
-    hint(fix);
-    std::process::exit(code)
-}
 
 /// POSIX shell quoting.
 pub fn q(s: &str) -> String {
@@ -419,7 +327,6 @@ pub fn remove_stale_temps(dir: &Path) {
     }
 }
 
-/// Best effort `chgrp gid p` (only works for groups the user belongs to).
 /// `mode` for a file in the wrong group: the group gets what everyone else gets (0770 -> 0700,
 /// 0775 -> 0755), not its intended access, nor less than others (0707).
 pub fn group_as_other(mode: u32) -> u32 {
@@ -521,7 +428,7 @@ pub fn read_optional_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result
         );
     }
     serde_json::from_slice(&bytes).map(Some).map_err(|err| {
-        crate::util::hinted(
+        crate::diagnostics::hinted(
             format!("invalid JSON in {}: {}", path.display(), err),
             "repair or restore the file",
         )
@@ -821,21 +728,6 @@ pub fn now_iso() -> String {
         .to_string()
 }
 
-/// Whether `gid` is this user's own private group (a user private group: named like the
-/// user, the primary group, no listed members). Group write there shares with nobody.
-pub fn is_private_primary_group(gid: u32) -> bool {
-    if gid != unsafe { libc::getegid() } {
-        return false;
-    }
-    let g = unsafe { libc::getgrgid(gid) };
-    if g.is_null() {
-        return false;
-    }
-    let (name, members) = unsafe { (std::ffi::CStr::from_ptr((*g).gr_name), (*g).gr_mem) };
-    let no_members = members.is_null() || unsafe { (*members).is_null() };
-    no_members && name.to_string_lossy() == username()
-}
-
 /// A user's name for messages (`getent`: the static binary can't use NSS modules itself),
 /// else `uid N`.
 pub fn user_label(uid: u32) -> String {
@@ -973,18 +865,6 @@ mod tests {
             .unwrap();
         remove_stale_temps(&d);
         assert!(!old_tmp.exists() && new_tmp.exists() && f.exists());
-    }
-
-    #[test]
-    fn hints_survive_context() {
-        let e = hinted("no env selected", "pass --env NAME").context("cvenv run");
-        assert_eq!(format!("{:#}", e), "cvenv run: no env selected");
-        assert_eq!(
-            e.downcast_ref::<Hinted>().map(|h| h.hint.as_str()),
-            Some("pass --env NAME")
-        );
-        let plain = anyhow::anyhow!("boom");
-        assert!(plain.downcast_ref::<Hinted>().is_none());
     }
 
     #[test]

@@ -2,8 +2,9 @@
 
 use super::mount::ensure_mounted_for_command;
 use super::mount_point;
+use crate::diagnostics::info;
 use crate::env::{toml_to_string, Env, Kind};
-use crate::util::{info, is_executable, q};
+use crate::util::{is_executable, q};
 use anyhow::{anyhow, bail, Result};
 use std::collections::BTreeMap;
 use std::path::PathBuf;

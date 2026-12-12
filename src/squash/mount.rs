@@ -6,10 +6,9 @@
 
 use crate::build::build_tmp_root;
 use crate::config::{self, mount_mode, MountMode};
+use crate::diagnostics::{info, warn, warn_hint};
 use crate::env::{Backend, Env, Kind, Meta};
-use crate::util::{
-    info, is_executable, lock_file, q, realpath, sha256_bytes, warn, warn_hint, which,
-};
+use crate::util::{is_executable, lock_file, q, realpath, sha256_bytes, which};
 use anyhow::{anyhow, bail, Context, Result};
 use std::fs;
 use std::os::unix::process::CommandExt;
@@ -391,7 +390,7 @@ fn is_nonempty_refusal(e: &anyhow::Error) -> bool {
 fn explain_mount_error(e: anyhow::Error, sq: &Path, mnt: &Path) -> anyhow::Error {
     // squashfuse: "Squashfs image uses zstd compression, this version supports only zlib, ..."
     if format!("{:#}", e).contains("compression, this version supports only") {
-        return e.context(crate::util::Hinted {
+        return e.context(crate::diagnostics::Hinted {
             msg: format!(
                 "{} can't read this image's compression (it was built on a node that can)",
                 sq.display()
@@ -405,7 +404,7 @@ fn explain_mount_error(e: anyhow::Error, sq: &Path, mnt: &Path) -> anyhow::Error
     let fm = find_fusermount()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "fusermount".into());
-    e.context(crate::util::Hinted {
+    e.context(crate::diagnostics::Hinted {
         msg: format!(
             "FUSE on this node can't mount over {} (a wrap-install stub): {} is built for FUSE 3, \
              {} is FUSE 2's",
@@ -639,7 +638,7 @@ fn permission_hint(e: anyhow::Error, mnt: &Path, managed: bool) -> anyhow::Error
         .any(|d| crate::util::owned_by_me(d) == Some(false));
     let closed: Vec<_> = closed.iter().map(|d| q(&d.display().to_string())).collect();
     let cmd = format!("chmod go+x {}", closed.join(" "));
-    e.context(crate::util::Hinted {
+    e.context(crate::diagnostics::Hinted {
         msg: format!(
             "fusermount3 mounts as root, which a file system with root squashing (NFS) treats \
              as another user: it can't enter {}",
@@ -961,7 +960,7 @@ mod tests {
         }
         let denied = || anyhow!("fusermount3: mount failed: Permission denied");
         let hint = |e: &anyhow::Error| {
-            e.downcast_ref::<crate::util::Hinted>()
+            e.downcast_ref::<crate::diagnostics::Hinted>()
                 .map(|h| h.hint.clone())
         };
         // the hint names what `make_enterable` changes: never the mount root, and for a
@@ -1011,7 +1010,7 @@ mod tests {
         assert!(format!("{:#}", e).contains("can't read this image's compression"));
         let e = explain_mount_error(anyhow!("mountpoint is not empty"), sq, Path::new("/t/env"));
         let hint = e
-            .downcast_ref::<crate::util::Hinted>()
+            .downcast_ref::<crate::diagnostics::Hinted>()
             .map(|h| h.hint.clone());
         assert!(hint.is_some_and(|h| h.contains("fusermount3")));
         let other = format!(

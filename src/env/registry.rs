@@ -2,9 +2,8 @@
 
 use super::{default_pixi_env, is_pixi, Env, EnvFile, Kind, ART_DIR, ENV_FILE};
 use crate::config::{config_dir, registry_path};
-use crate::util::{
-    info, is_under, lock_file, read_json, read_optional_json, realpath, warn, write_json,
-};
+use crate::diagnostics::{info, warn};
+use crate::util::{is_under, lock_file, read_json, read_optional_json, realpath, write_json};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -77,7 +76,7 @@ impl Registry {
                     "files were left in {dir}. Remove the directory only if it contains nothing you need"
                 ),
             };
-            return Err(crate::util::hinted(err.to_string(), hint));
+            return Err(crate::diagnostics::hinted(err.to_string(), hint));
         }
         self.envs.insert(name.to_owned(), record);
         Ok(())
@@ -369,7 +368,10 @@ mod tests {
         let lost = reg
             .insert("ml", rec(&other), Registration::Create)
             .unwrap_err();
-        let hint = &lost.downcast_ref::<crate::util::Hinted>().unwrap().hint;
+        let hint = &lost
+            .downcast_ref::<crate::diagnostics::Hinted>()
+            .unwrap()
+            .hint;
         assert!(hint.contains(other.to_str().unwrap()));
         assert!(hint.contains("Remove the directory only if"));
         assert!(reg
@@ -378,7 +380,10 @@ mod tests {
         let shared = reg
             .insert("second", rec(&first), Registration::Create)
             .unwrap_err();
-        let hint = &shared.downcast_ref::<crate::util::Hinted>().unwrap().hint;
+        let hint = &shared
+            .downcast_ref::<crate::diagnostics::Hinted>()
+            .unwrap()
+            .hint;
         assert!(hint.contains("env 'ml' uses this directory"));
         assert_eq!(reg.envs["ml"].path, first);
         reg.insert("alias", rec(&first), Registration::Existing)
