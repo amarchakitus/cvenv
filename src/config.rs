@@ -358,17 +358,12 @@ fn value_with_source_from(
         .map(|v| (v.clone(), Source::InstallConf))
 }
 
-pub fn value_with_source(key: &str) -> Option<(String, Source)> {
-    value_with_source_from(
-        key,
-        |e| std::env::var(e).ok(),
-        &load_config(),
-        install_conf(),
-    )
+pub fn value_with_source(key: &str, cfg: &Map<String, Value>) -> Option<(String, Source)> {
+    value_with_source_from(key, |e| std::env::var(e).ok(), cfg, install_conf())
 }
 
 pub fn value(key: &str) -> Option<String> {
-    value_with_source(key).map(|(v, _)| v)
+    value_with_source(key, &load_config()).map(|(v, _)| v)
 }
 
 pub fn store_dir() -> PathBuf {
