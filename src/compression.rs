@@ -455,7 +455,7 @@ fn probe_mount_in(dir: &Path, mksquashfs: &Path, sq: &Path, c: Compression, priv
         return ok;
     }
     let mut mount = Command::new(sq);
-    crate::squash::squashfuse_env(&mut mount, sq);
+    crate::squash::mount::squashfuse_env(&mut mount, sq);
     mount.arg(&img).arg(&mnt);
     if !quiet(&mut mount) {
         // no shared mounts here (e.g. no setuid fusermount): the images may still be mounted
