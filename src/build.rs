@@ -5,8 +5,8 @@ use crate::env::{
     compute_fingerprint, cuda_requirement, stat_sig, Backend, Env, Kind, Meta, BUILD_CFG_KEYS,
 };
 use crate::runtime::{
-    find_apptainer, find_pixi, pixi_version, select_backend, write_layer, write_shims,
-    HOST_ENV_DROP, IMG_ENVS, IMG_PIXI, IMG_PIXI_HOME, IMG_ROOT,
+    find_pixi, pixi_version, select_backend, write_layer, write_shims, HOST_ENV_DROP, IMG_ENVS,
+    IMG_PIXI, IMG_PIXI_HOME, IMG_ROOT,
 };
 use crate::util::{
     expand, human_size, info, lock_file, now_iso, q, qp, remove_tree, sha256_bytes,
@@ -681,7 +681,7 @@ fn build_env_here(
     if select_backend(Some(env), backend, Kind::Pixi)? == Backend::Squashfuse {
         return crate::squash::build(env, update, fresh_cache, keep_build_dir, incremental);
     }
-    let app = find_apptainer()?;
+    let app = Backend::Apptainer.require_tool()?;
     let pixi_host = find_pixi()?;
     let previous = env.meta();
     if !env.manifest.is_file() {
@@ -1119,7 +1119,7 @@ pub fn submit_slurm(env: &Env, o: &RebuildOpts) -> Result<()> {
         .backend
         .or_else(|| env.built().then(|| env.backend()))
         .or_else(|| config::value("backend").and_then(|v| Backend::parse(&v)))
-        .unwrap_or(if crate::runtime::locate_apptainer().is_some() {
+        .unwrap_or(if Backend::Apptainer.locate_tool().is_some() {
             Backend::Apptainer
         } else {
             Backend::Squashfuse

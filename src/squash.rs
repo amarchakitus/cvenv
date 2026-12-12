@@ -81,35 +81,6 @@ const MAX_DEPTH: u32 = 16;
 // tools
 // ---------------------------------------------------------------------------
 
-/// The squashfuse cvenv runs: the configured one if it is executable, else the first of
-/// `squashfuse_ll` and `squashfuse` on PATH. Quiet; `find_squashfuse` warns and fails.
-pub(crate) fn locate_squashfuse() -> Option<PathBuf> {
-    config::value("squashfuse")
-        .map(|v| expand(&v))
-        .filter(|p| is_executable(p))
-        .or_else(|| ["squashfuse_ll", "squashfuse"].into_iter().find_map(which))
-}
-
-pub fn find_squashfuse() -> Result<PathBuf> {
-    if let Some(v) = config::value("squashfuse") {
-        let p = expand(&v);
-        if !is_executable(&p) {
-            warn(&format!(
-                "configured squashfuse {} is not executable; searching PATH",
-                p.display()
-            ));
-        }
-    }
-    if let Some(p) = locate_squashfuse() {
-        return Ok(p);
-    }
-    crate::bail_hint!(
-        "install it (`pixi global install squashfuse`; installation.sh fetches it on \
-         Debian/Ubuntu), or `cvenv config set squashfuse PATH`",
-        "squashfuse not found"
-    )
-}
-
 pub fn find_fusermount() -> Option<PathBuf> {
     for n in ["fusermount3", "fusermount"] {
         if let Some(p) = which(n) {
@@ -317,7 +288,7 @@ fn owner_in(table: &str, mnt: &Path) -> Option<u32> {
 /// of type `fuse.squashfuse*`, or named after the squashfuse cvenv uses (a `squashfuse`
 /// setting may point at one of another name).
 pub fn fuse_mounts_here() -> Vec<PathBuf> {
-    let ours = locate_squashfuse().and_then(|p| {
+    let ours = Backend::Squashfuse.locate_tool().and_then(|p| {
         p.file_name()
             .map(|n| format!("fuse.{}", n.to_string_lossy()))
     });
@@ -799,7 +770,7 @@ pub fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<()> {
         if !image.is_file() {
             bail!("image {} is missing", image.display());
         }
-        return crate::privns::mount_inside(&find_squashfuse()?, image, mnt);
+        return crate::privns::mount_inside(&Backend::Squashfuse.require_tool()?, image, mnt);
     }
     let key = &sha256_bytes(canon(mnt).as_os_str().as_encoded_bytes())[..16];
     let _l = lock_file(
@@ -857,7 +828,7 @@ pub fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<()> {
     if find_fusermount().is_none() {
         bail!("fusermount3 (or fusermount) not found: FUSE mounts need it (package fuse3)");
     }
-    let sq = find_squashfuse()?;
+    let sq = Backend::Squashfuse.require_tool()?;
     let errf = build_tmp_root()?
         .join("mounts")
         .join(format!("{}-{}.err", key, std::process::id()));
@@ -945,7 +916,7 @@ fn ensure_mounted_for_command(env: &Env, mnt: &Path) -> Result<()> {
             fs::create_dir_all(mnt)
                 .with_context(|| format!("recreating the mount point {}", mnt.display()))?;
         }
-        let sq = find_squashfuse()?;
+        let sq = Backend::Squashfuse.require_tool()?;
         if crate::privns::mount(&sq, &image, mnt, mode == MountMode::Private)? {
             return Ok(());
         }
@@ -1539,7 +1510,7 @@ pub fn build(
 ) -> Result<()> {
     let pixi = find_pixi()?;
     let mksquashfs = crate::wrap::find_mksquashfs()?;
-    if let Err(e) = find_squashfuse() {
+    if let Err(e) = Backend::Squashfuse.require_tool() {
         warn(&format!(
             "{:#}. The image will be built, but can't be used until squashfuse is available",
             e

@@ -196,32 +196,44 @@ pub fn is_shim(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// The apptainer cvenv runs: the configured one if it is executable, else the first of
-/// `apptainer` and `singularity` on PATH. Quiet; `find_apptainer` warns and fails.
-pub(crate) fn locate_apptainer() -> Option<PathBuf> {
-    config::value("apptainer")
-        .map(|v| expand(&v))
-        .filter(|p| is_executable(p))
-        .or_else(|| ["apptainer", "singularity"].into_iter().find_map(which))
-}
+impl Backend {
+    fn search_tool(self, invalid: impl FnOnce(&Path)) -> Option<PathBuf> {
+        if let Some(v) = config::value(self.label()) {
+            let path = expand(&v);
+            if is_executable(&path) {
+                return Some(path);
+            }
+            invalid(&path);
+        }
+        let names = match self {
+            Self::Apptainer => ["apptainer", "singularity"],
+            Self::Squashfuse => ["squashfuse_ll", "squashfuse"],
+        };
+        names.into_iter().find_map(which)
+    }
 
-pub fn find_apptainer() -> Result<PathBuf> {
-    if let Some(v) = config::value("apptainer") {
-        let p = expand(&v);
-        if !is_executable(&p) {
+    /// Probe without warnings for status and configuration reports.
+    pub fn locate_tool(self) -> Option<PathBuf> {
+        self.search_tool(|_| {})
+    }
+
+    /// Resolve the executable for a command, warning about unusable configured paths.
+    pub fn require_tool(self) -> Result<PathBuf> {
+        let tool = self.search_tool(|p| {
             warn(&format!(
-                "configured apptainer {} is not executable; searching PATH",
+                "configured {} {} is not executable; searching PATH",
+                self.label(),
                 p.display()
             ));
-        }
+        });
+        tool.ok_or_else(|| {
+            let fix = match self {
+                Self::Apptainer => "load it (e.g. `module load apptainer`) or `cvenv config set apptainer PATH`",
+                Self::Squashfuse => "install it (`pixi global install squashfuse`; installation.sh fetches it on Debian/Ubuntu), or `cvenv config set squashfuse PATH`",
+            };
+            crate::util::hinted(format!("{} not found", self.label()), fix)
+        })
     }
-    if let Some(p) = locate_apptainer() {
-        return Ok(p);
-    }
-    crate::bail_hint!(
-        "load it (e.g. `module load apptainer`) or `cvenv config set apptainer PATH`",
-        "apptainer not found"
-    )
 }
 
 /// The backend a build uses: `--backend` > `backend` setting > the env's current backend >
@@ -260,10 +272,10 @@ pub fn select_backend(
             return Ok(e.backend());
         }
     }
-    if find_apptainer().is_ok() {
+    if Backend::Apptainer.require_tool().is_ok() {
         return Ok(Backend::Apptainer);
     }
-    if crate::squash::find_squashfuse().is_ok() {
+    if Backend::Squashfuse.require_tool().is_ok() {
         return Ok(Backend::Squashfuse);
     }
     crate::bail_hint!(
@@ -511,7 +523,7 @@ pub struct ContainerCmd {
 }
 
 pub fn container_command(env: &Env, args: &[String], mode: &str) -> Result<ContainerCmd> {
-    let app = find_apptainer()?;
+    let app = Backend::Apptainer.require_tool()?;
     let cfg = env.cfg();
     let meta = env.meta().unwrap_or_default();
     // `apptainer shell` takes no arguments and skips conda's activate.d scripts: run bash

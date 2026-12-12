@@ -7,9 +7,7 @@ use crate::build::{build_tmp_root, parse_base_image};
 use crate::compression::{self, Compression};
 use crate::config;
 use crate::env::{load_registry, Backend, Env, Kind, Meta, Record, WRAP_CFG};
-use crate::runtime::{
-    find_apptainer, select_backend, write_layer, write_shims, HOST_ENV_DROP, INSTALL_SQFS,
-};
+use crate::runtime::{select_backend, write_layer, write_shims, HOST_ENV_DROP, INSTALL_SQFS};
 use crate::util::{
     expand, human_size, info, is_executable, is_under, lock_file, now_iso, q, realpath,
     remove_tree, warn, warn_hint, which, write_atomic, write_json,
@@ -131,7 +129,7 @@ fn fetch_image(source: &str, dest: &Path, link: bool) -> Result<()> {
         if link {
             bail!("--link only works with local image files");
         }
-        let app = find_apptainer()?;
+        let app = Backend::Apptainer.require_tool()?;
         info(&format!("pulling {}", source));
         let r = apptainer_cmd(&app)?
             .arg("pull")
@@ -168,7 +166,7 @@ fn scan_container(
     bin_dirs: &[String],
     commands: &[String],
 ) -> Result<BTreeMap<String, String>> {
-    let app = find_apptainer()?;
+    let app = Backend::Apptainer.require_tool()?;
     // $PATH is split at ':' (IFS splitting only applies to expansions); explicit dirs are
     // separate quoted words, so several --bin-dir flags and spaces in them work
     let dirs_loop = if bin_dirs.is_empty() {
@@ -322,7 +320,7 @@ fn wrap_image(env: &Env, source: &str, opts: &WrapOpts) -> Result<()> {
         build_seconds: (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
         base_image: source.to_string(),
         source: Some(source.to_string()),
-        apptainer: find_apptainer()?.display().to_string(),
+        apptainer: Backend::Apptainer.require_tool()?.display().to_string(),
         cvenv_version: env!("CARGO_PKG_VERSION").into(),
         image_size: fs::metadata(env.image())?.len(),
         bins: bins.clone(),
@@ -407,7 +405,7 @@ pub fn find_mksquashfs() -> Result<PathBuf> {
         }
     }
     // apptainer installations usually ship one
-    if let Ok(app) = find_apptainer() {
+    if let Ok(app) = Backend::Apptainer.require_tool() {
         let base = realpath(&app);
         if let Some(root) = base.parent().and_then(Path::parent) {
             for c in [
@@ -430,7 +428,9 @@ pub fn find_mksquashfs() -> Result<PathBuf> {
 fn squash(dir: &Path, out: &Path, backend: Backend) -> Result<Compression> {
     let mk = find_mksquashfs()?;
     let compression = match backend {
-        Backend::Apptainer => compression::for_apptainer_mount(&find_apptainer()?, &mk),
+        Backend::Apptainer => {
+            compression::for_apptainer_mount(&Backend::Apptainer.require_tool()?, &mk)
+        }
         Backend::Squashfuse => compression::for_squashfuse(&mk),
     };
     let partial = PathBuf::from(format!("{}.partial", out.display()));
@@ -839,7 +839,7 @@ fn install_image(
         (
             fs::metadata(&sif)?.len() + sqfs_size,
             2,
-            find_apptainer()?.display().to_string(),
+            Backend::Apptainer.require_tool()?.display().to_string(),
             base.to_string(),
         )
     } else {
@@ -933,7 +933,7 @@ fn replace_with_stub(env: &Env, tree: &Path, bin_dirs: &[String]) -> Result<()> 
     if env.backend() == Backend::Squashfuse {
         let fuse_here = Path::new("/dev/fuse").exists()
             && crate::squash::find_fusermount().is_some()
-            && crate::squash::find_squashfuse().is_ok();
+            && Backend::Squashfuse.require_tool().is_ok();
         if fuse_here {
             let check = (|| -> Result<()> {
                 crate::squash::ensure_mounted(&env.image(), tree, false)?;
