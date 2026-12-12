@@ -1366,20 +1366,7 @@ pub fn build(
     remove_tree(&work);
     let stage = work.join("root");
     fs::create_dir_all(&stage)?;
-    let cache = if fresh_cache {
-        work.join("pixi-cache")
-    } else {
-        config::value("pixi-cache")
-            .map(|v| expand(&v))
-            .unwrap_or_else(|| tmp_root.join("pixi-cache"))
-    };
-    fs::create_dir_all(&cache)?;
-    // nothing is pruned from the cache while this build uses it
-    let _cache_lock = if fresh_cache {
-        None
-    } else {
-        Some(crate::cache::hold(&cache)?)
-    };
+    let (cache, _cache_lock) = crate::cache::prepare(&work, fresh_cache)?;
 
     let id = format!(
         "{}-{}",
