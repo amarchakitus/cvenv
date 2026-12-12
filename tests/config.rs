@@ -149,3 +149,33 @@ fn config_changing_store_reports_mount_root_follow_only_when_unset() {
         r.stderr
     );
 }
+
+#[test]
+fn config_writes_preserve_invalid_files() {
+    let ctx = TestCtx::new("invalid-config");
+    let path = ctx.config.join("config.json");
+    for bad in [r#"{"store":"/keep","#, "[]"] {
+        std::fs::write(&path, bad).unwrap();
+        for args in [
+            vec!["config", "set", "backend", "auto"],
+            vec!["config", "unset", "backend"],
+        ] {
+            let result = ctx.run(&args);
+            result.assert_fail();
+            assert!(
+                result.stderr.contains(path.to_str().unwrap()),
+                "{}",
+                result.stderr
+            );
+            assert!(result
+                .stderr
+                .lines()
+                .any(|line| line == "cvenv: hint: repair or restore the file"));
+            assert!(!result
+                .stderr
+                .lines()
+                .any(|line| line.starts_with("cvenv: error:") && line.contains("repair")));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), bad);
+        }
+    }
+}

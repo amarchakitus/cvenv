@@ -502,8 +502,22 @@ pub fn split_shell_words(s: &str) -> Vec<String> {
 }
 
 pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
-    let s = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&s).ok()
+    read_optional_json(path).ok().flatten()
+}
+
+/// Only an absent file may be initialized as new state.
+pub fn read_optional_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    serde_json::from_slice(&bytes).map(Some).map_err(|err| {
+        crate::util::hinted(
+            format!("invalid JSON in {}: {}", path.display(), err),
+            "repair or restore the file",
+        )
+    })
 }
 
 pub fn write_json<T: serde::Serialize>(path: &Path, v: &T) -> Result<()> {

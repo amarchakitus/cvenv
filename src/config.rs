@@ -379,7 +379,8 @@ pub fn store_dir() -> PathBuf {
 
 pub fn set_value(key: &str, val: Option<&str>) -> Result<()> {
     let _l = lock_file(&config_dir().join("config.json.lock"), true, "the config")?;
-    let mut cfg = load_config();
+    let mut cfg: Map<String, Value> =
+        crate::util::read_optional_json(&config_path())?.unwrap_or_default();
     match val {
         Some(v) => {
             cfg.insert(key.to_string(), Value::String(v.to_string()));

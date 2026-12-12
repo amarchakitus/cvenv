@@ -140,10 +140,10 @@ pub struct Registry {
     pub envs: BTreeMap<String, Record>,
 }
 
-pub fn load_registry() -> Registry {
-    let mut r: Registry = read_json(&registry_path()).unwrap_or_default();
+pub fn load_registry() -> Result<Registry> {
+    let mut r: Registry = crate::util::read_optional_json(&registry_path())?.unwrap_or_default();
     r.version = 1;
-    r
+    Ok(r)
 }
 
 /// Locked read-modify-write of the registry.
@@ -153,7 +153,7 @@ pub fn update_registry<F: FnOnce(&mut Registry) -> Result<()>>(f: F) -> Result<(
         true,
         "the registry",
     )?;
-    let mut reg = load_registry();
+    let mut reg = load_registry()?;
     f(&mut reg)?;
     write_json(&registry_path(), &reg)
 }
@@ -384,7 +384,7 @@ impl Env {
             pixi_env: ef.pixi_env,
             created: None,
         };
-        let reg = load_registry();
+        let reg = load_registry()?;
         // registered under its own name (the usual case: one realpath), else under an alias
         // (`cvenv register PATH --name ALIAS`)
         let own = reg
@@ -857,7 +857,7 @@ pub fn valid_name(n: &str) -> bool {
 
 /// Pick the env to operate on: explicit name > active env > env containing the cwd.
 pub fn resolve_env(name: Option<&str>, allow_active: bool, allow_cwd: bool) -> Result<Env> {
-    let reg = load_registry();
+    let reg = load_registry()?;
     if let Some(n) = name {
         // a path selects an env by its directory (works for envs shared by other users)
         if n.contains('/') || n == "." || n == ".." {
@@ -964,7 +964,7 @@ pub fn env_for_dir(d: &Path, reg: &Registry) -> Option<Env> {
 pub fn env_for_shim_dir(shim_dir: &Path) -> Option<Env> {
     let real = realpath(shim_dir);
     let env_dir = real.parent()?.parent()?.to_path_buf();
-    let reg = load_registry();
+    let reg = load_registry().ok()?;
     if let Some((n, rec)) = registered_at(&reg, &env_dir) {
         return Some(Env::new(n, rec));
     }

@@ -21,7 +21,7 @@ pub(crate) fn platform() -> &'static str {
 
 /// The env that runs pixi environment `pixi_env` of `primary`'s manifest.
 pub fn companion(primary: &Env, pixi_env: &str) -> Env {
-    companion_in(primary, pixi_env, &load_registry())
+    companion_in(primary, pixi_env, &load_registry().unwrap_or_default())
 }
 
 fn companion_in(primary: &Env, pixi_env: &str, reg: &crate::env::Registry) -> Env {

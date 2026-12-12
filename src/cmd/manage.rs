@@ -434,7 +434,7 @@ pub(crate) fn cmd_register(path: &str, name: Option<&str>) -> Result<()> {
         }
         e.name = n.to_string();
     }
-    let reg = load_registry();
+    let reg = load_registry()?;
     if let Some(r) = reg.envs.get(&e.name) {
         bail!(
             "you already have an env named '{}' ({}); pick another with --name",
