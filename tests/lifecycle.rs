@@ -370,3 +370,71 @@ fn malformed_registry_allows_descriptor_based_shims_only() {
     ctx.run(&["register", dir.to_str().unwrap()]).assert_fail();
     assert_eq!(fs::read(&registry).unwrap(), b"{");
 }
+
+#[test]
+fn sharing_rejects_damaged_descriptors_before_changing_any_permissions() {
+    for option in ["--world", "--private"] {
+        for damage_companion in [false, true] {
+            let ctx = TestCtx::new("sharing-preflight");
+            let primary = ctx.seed_env(SeedEnv::pixi("team"));
+            let companions = primary.join(".cvenv/companions");
+            let first = companions.join("first");
+            let last = companions.join("last");
+            for path in [&first, &last] {
+                let mut spec = SeedEnv::pixi("companion");
+                spec.path = Some(path);
+                spec.register = false;
+                ctx.seed_env(spec);
+            }
+            let damaged = if damage_companion { &last } else { &primary };
+            fs::write(damaged.join(".cvenv/env.json"), "{").unwrap();
+            let mode = if option == "--private" { 0o755 } else { 0o700 };
+            let dirs = [&primary, &first, &last];
+            for dir in dirs {
+                fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+            }
+            let snapshot =
+                || dirs.map(|dir| (mode_of(dir), fs::read(dir.join(".cvenv/env.json")).unwrap()));
+            let before = snapshot();
+            let result = ctx.run(&["share", "team", option]);
+            result.assert_fail();
+            assert!(result.stderr.contains("env.json"), "{}", result.stderr);
+            assert_eq!(
+                snapshot(),
+                before,
+                "{option}, damaged {}",
+                damaged.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn companion_lookup_does_not_treat_a_damaged_registry_as_empty() {
+    let ctx = TestCtx::new("invalid-companion-registry");
+    let mut spec = SeedEnv::pixi("shared");
+    spec.register = false;
+    spec.built = true;
+    spec.manifest_body = Some(
+        r#"[workspace]
+name = "shared"
+[tasks]
+build = { depends-on = [{ task = "lint", environment = "ci" }] }
+[feature.ci.tasks]
+lint = "echo lint"
+[environments]
+ci = ["ci"]
+"#,
+    );
+    let dir = ctx.seed_env(spec);
+    let registry = ctx.config.join("registry.json");
+    fs::write(&registry, "{").unwrap();
+    let output = ctx.cmd_bin(dir.join(".cvenv/bin/python")).output().unwrap();
+    let result = CmdResult::new("shim with companion", output);
+    result.assert_fail();
+    assert!(result.stderr.contains("registry.json"), "{}", result.stderr);
+    assert!(result
+        .stderr
+        .contains("cvenv: hint: repair or restore the file"));
+    assert_eq!(fs::read(&registry).unwrap(), b"{");
+}

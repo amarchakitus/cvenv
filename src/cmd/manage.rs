@@ -83,11 +83,7 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
     }
     {
         // fail early if a build is running
-        let _l = util::lock_file(
-            &e.build_lock_path(),
-            false,
-            &format!("env '{}' (a build is running)", e.name),
-        )?;
+        let _l = e.lock_build_with_hint(" (a build is running)")?;
     }
     info(&format!(
         "moving '{}': {} -> {}",
@@ -497,9 +493,12 @@ pub(crate) fn cmd_share(o: ShareOpts) -> Result<()> {
              doesn't map all your groups"
         );
     }
+    let mut companions = share::validated_companions(&e)?;
     if o.private {
-        share::make_private(&e)?;
-        return crate::companion::share(&e, None);
+        for env in std::iter::once(&e).chain(&companions) {
+            share::make_private(env)?;
+        }
+        return Ok(());
     }
     let spec = env::ShareSpec {
         group: o.group,
@@ -517,7 +516,7 @@ pub(crate) fn cmd_share(o: ShareOpts) -> Result<()> {
             planned = Some(dir);
         }
     }
-    let mut checks = share::check(&e, &aud, false, planned.as_deref());
+    let mut checks = share::check(&e, &companions, &aud, false, planned.as_deref());
     let blocking = |c: &[share::Check]| {
         c.iter()
             .filter(|c| c.problem.is_some() && !c.minor)
@@ -629,7 +628,9 @@ pub(crate) fn cmd_share(o: ShareOpts) -> Result<()> {
                 ..Default::default()
             },
         )?;
-        checks = share::check(&e, &aud, true, None);
+        // Rebuilding may create or retire companions.
+        companions = share::validated_companions(&e)?;
+        checks = share::check(&e, &companions, &aud, true, None);
         report(&checks);
         if !blocking(&checks).is_empty() && !o.force {
             bail!(
@@ -639,13 +640,13 @@ pub(crate) fn cmd_share(o: ShareOpts) -> Result<()> {
             );
         }
     }
-    share::apply(&e, &spec, true)?;
-    // re-applied after every rebuild (new image, mount point, shims) until --private
-    e.set_share(Some(spec.clone()))?;
-    // once recorded as shared: to the `shared-install` copy, if there is one
-    runtime::write_shim_link(&e)?;
-    runtime::write_activate_script(&e)?;
-    crate::companion::share(&e, Some(&spec))?;
+    for env in std::iter::once(&e).chain(&companions) {
+        share::apply(env, &spec, true)?;
+        env.set_share(Some(spec.clone()))?;
+        // Once recorded as shared, point the shims at the shared installation.
+        runtime::write_shim_link(env)?;
+        runtime::write_activate_script(env)?;
+    }
     if e.backend() == Backend::Squashfuse && crate::privns::known_unsupported() {
         warn("private mounts don't work on this node: two users can't use this env on it at once");
     }

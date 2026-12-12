@@ -364,16 +364,16 @@ pub(crate) struct Staleness {
 
 /// Whether the env's image (and the images of the companion envs its tasks need) match the
 /// manifest.
-pub(crate) fn staleness(env: &Env) -> Staleness {
+pub(crate) fn staleness(env: &Env, registry: Option<&super::Registry>) -> Result<Staleness> {
     let mut s = image_staleness(env);
     if !s.not_built {
-        let more = crate::companion::issues(env);
+        let more = crate::companion::issues(env, registry)?;
         if !more.is_empty() {
             s.changed = true;
             s.reasons.extend(more);
         }
     }
-    s
+    Ok(s)
 }
 
 /// Whether the env's own image matches the manifest.
@@ -629,11 +629,11 @@ pub(crate) fn lock_conda_packages(lock: &Path, pixi_env: &str, platform: &str) -
         .collect()
 }
 
-pub(crate) fn warn_if_stale(env: &Env) {
+pub(crate) fn warn_if_stale(env: &Env) -> Result<()> {
     if std::env::var_os("CVENV_NO_STALE_WARNING").is_some() {
-        return;
+        return Ok(());
     }
-    let s = staleness(env);
+    let s = staleness(env, None)?;
     for r in &s.reasons {
         warn(&format!("[{}] {}", env.name, r));
     }
@@ -644,6 +644,7 @@ pub(crate) fn warn_if_stale(env: &Env) {
             env.rebuild_hint()
         ));
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -686,7 +687,7 @@ mod tests {
         )
         .unwrap();
         let env = Env::new("t", &rec(&d));
-        assert!(staleness(&env).reasons.is_empty());
+        assert!(staleness(&env, None).unwrap().reasons.is_empty());
         assert_eq!(fs::read(env.meta_path()).unwrap(), image_json);
         let cache: StatCache = read_json(&env.art().join(STAT_CACHE)).unwrap();
         assert_eq!(cache.stat, stat_sig(&env));
@@ -706,7 +707,7 @@ mod tests {
                 move_ok: None,
             };
             write_json(&env.art().join(STAT_CACHE), &stale).unwrap();
-            assert!(staleness(&env).reasons.is_empty());
+            assert!(staleness(&env, None).unwrap().reasons.is_empty());
             let c: StatCache = read_json(&env.art().join(STAT_CACHE)).unwrap();
             assert!(c.built_at == meta.built_at && c.fingerprint == meta.fingerprint);
         }

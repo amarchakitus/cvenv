@@ -193,11 +193,14 @@ pub(crate) fn valid_name(n: &str) -> bool {
 
 /// Look up an explicit selector without falling back to the current project.
 pub(crate) fn resolve_explicit(n: &str) -> Result<Env> {
+    resolve_explicit_in(n, &load_registry()?)
+}
+
+fn resolve_explicit_in(n: &str, reg: &Registry) -> Result<Env> {
     // a path selects an env by its directory (works for envs shared by other users)
     if n.contains('/') || n == "." || n == ".." {
-        return Env::from_dir(&crate::util::expand(n));
+        return Env::from_dir_with_registry(&crate::util::expand(n), reg);
     }
-    let reg = load_registry()?;
     match reg.envs.get(n) {
         Some(rec) => Ok(Env::new(n, rec)),
         None => {
@@ -228,17 +231,24 @@ pub(crate) enum Fallback {
 
 /// Prefer an explicit selector, then the current directory, then an active shell.
 pub(crate) fn resolve_env(name: Option<&str>, fallback: Fallback) -> Result<Env> {
+    resolve_env_in(name, fallback, &load_registry()?)
+}
+
+pub(crate) fn resolve_env_in(
+    name: Option<&str>,
+    fallback: Fallback,
+    reg: &Registry,
+) -> Result<Env> {
     if let Some(n) = name {
-        return resolve_explicit(n);
+        return resolve_explicit_in(n, reg);
     }
-    let reg = load_registry()?;
     let active = match fallback {
         Fallback::DirectoryOnly => None,
-        Fallback::DirectoryOrActive => active_env(&reg),
+        Fallback::DirectoryOrActive => active_env(reg),
     };
     let here = std::env::current_dir()
         .ok()
-        .and_then(|cwd| env_for_dir(&cwd, &reg));
+        .and_then(|cwd| env_for_dir(&cwd, reg));
     match (active, here) {
         // the directory's env wins, as with pixi or uv: `cvenv add` in a project edits it
         (Some(a), Some(h)) => {
