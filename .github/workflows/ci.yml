@@ -144,7 +144,7 @@ jobs:
             run_binaries="$deps_changed"
             run_tests="$deps_changed"
             e2e_missing=true
-            base="$(sed -n 's/^pub const DEFAULT_BASE_IMAGE: &str = "\(.*\)";/\1/p' src/build.rs)"
+            base="$(sed -n 's/^pub\(([a-z]*)\)\{0,1\} const DEFAULT_BASE_IMAGE: &str = "\(.*\)";/\2/p' src/build.rs)"
             if keys="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&per_page=100" --jq '.actions_caches[].key' 2>/dev/null)"; then
               has_prefix() { grep -q "^$1" <<<"$keys"; }
               if ! has_prefix "v0-rust-lint-Linux-x64-" || ! has_prefix "pixi-linux-64-"; then
@@ -380,7 +380,7 @@ jobs:
           BACKEND: ${{ matrix.backend }}
           RUNTIME: ${{ matrix.runtime || 'apptainer' }}
         run: |
-          base="$(sed -n 's/^pub const DEFAULT_BASE_IMAGE: &str = "\(.*\)";/\1/p' src/build.rs)"
+          base="$(sed -n 's/^pub\(([a-z]*)\)\{0,1\} const DEFAULT_BASE_IMAGE: &str = "\(.*\)";/\2/p' src/build.rs)"
           [ -n "$base" ] || { echo "::error::no DEFAULT_BASE_IMAGE in src/build.rs"; exit 1; }
           {
             echo "month=$(date -u +%Y-%m)"
