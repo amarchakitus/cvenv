@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const DEFAULT_REPO: &str = "amarchakitus/cvenv";
+pub(crate) const DEFAULT_REPO: &str = "amarchakitus/cvenv";
 
 /// Base URL of the releases: `$CVENV_RELEASES_URL`, or `https://github.com/<repo>/releases`.
 fn releases_url() -> String {
@@ -40,9 +40,9 @@ fn triple() -> Option<&'static str> {
 /// Ordered like semver: a pre-release sorts below its release, pre-release identifiers are
 /// compared one by one (numeric ones numerically, and below alphanumeric ones).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Version {
-    pub nums: Vec<u64>,
-    pub pre: Option<String>,
+struct Version {
+    nums: Vec<u64>,
+    pre: Option<String>,
 }
 
 impl Ord for Version {
@@ -89,7 +89,7 @@ fn cmp_pre(a: &str, b: &str) -> Ordering {
 
 /// "v0.3.0", "0.3.0", "cvenv 0.3.0", "0.6.0-rc.1" or "0.6.0+build.5" -> a `Version`
 /// (build metadata after `+` is ignored). `None` if it isn't a version.
-pub fn parse_version(s: &str) -> Option<Version> {
+fn parse_version(s: &str) -> Option<Version> {
     let word = s.split_whitespace().last()?;
     let v = word.strip_prefix('v').unwrap_or(word);
     let v = match v.split_once('+') {
@@ -124,7 +124,7 @@ pub fn parse_version(s: &str) -> Option<Version> {
     })
 }
 
-pub fn is_newer(candidate: &str, current: &str) -> bool {
+fn is_newer(candidate: &str, current: &str) -> bool {
     match (parse_version(candidate), parse_version(current)) {
         (Some(a), Some(b)) => a > b,
         _ => false,
@@ -340,7 +340,7 @@ fn is_plain_release_tag(tag: &str) -> bool {
 /// Download release `tag` from `base`, verify it (sha256; with `verify_attestation` also its
 /// GitHub attestation, before the binary is ever run) and atomically replace `target` with
 /// it. Returns the new binary's version string. On any error `target` is left untouched.
-pub fn install_release(
+fn install_release(
     base: &str,
     tag: &str,
     triple: &str,
@@ -450,7 +450,7 @@ pub(crate) struct UpdateOpts {
     verify_attestation: bool,
 }
 
-pub fn self_update(opts: UpdateOpts) -> Result<()> {
+pub(crate) fn self_update(opts: UpdateOpts) -> Result<()> {
     let UpdateOpts {
         check,
         version,

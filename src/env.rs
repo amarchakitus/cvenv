@@ -26,15 +26,15 @@ pub(crate) use staleness::{
 };
 use staleness::{Fingerprint, StatSig, STAT_CACHE};
 
-pub const ART_DIR: &str = ".cvenv";
-pub const IMAGE_NAME: &str = "image.sif";
-pub const META_NAME: &str = "image.json";
-pub const SHIM_LINK: &str = ".cvenv-shim";
+pub(crate) const ART_DIR: &str = ".cvenv";
+pub(crate) const IMAGE_NAME: &str = "image.sif";
+const META_NAME: &str = "image.json";
+pub(crate) const SHIM_LINK: &str = ".cvenv-shim";
 /// Per-env descriptor next to the image, so an env can be used from its directory
 /// alone (shared envs, other users, no registry entry).
-pub const ENV_FILE: &str = "env.json";
+pub(crate) const ENV_FILE: &str = "env.json";
 /// Settings file of wrapped envs (they have no pixi manifest).
-pub const WRAP_CFG: &str = "cvenv.toml";
+pub(crate) const WRAP_CFG: &str = "cvenv.toml";
 
 fn default_pixi_env() -> String {
     "default".into()
@@ -47,7 +47,7 @@ fn is_pixi(k: &Kind) -> bool {
 /// What an env is built from.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
-pub enum Kind {
+pub(crate) enum Kind {
     /// a pixi workspace installed into an image by `cvenv rebuild`
     #[default]
     Pixi,
@@ -58,7 +58,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Kind::Pixi => "pixi",
             Kind::Wrap => "wrap",
@@ -70,7 +70,7 @@ impl Kind {
 /// How an env's image is stored and run.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
-pub enum Backend {
+pub(crate) enum Backend {
     /// a .sif image; commands run inside an Apptainer container
     #[default]
     Apptainer,
@@ -80,14 +80,14 @@ pub enum Backend {
 }
 
 impl Backend {
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Backend::Apptainer => "apptainer",
             Backend::Squashfuse => "squashfuse",
         }
     }
 
-    pub fn parse(s: &str) -> Option<Backend> {
+    pub(crate) fn parse(s: &str) -> Option<Backend> {
         match s.trim().to_lowercase().as_str() {
             "apptainer" | "singularity" | "sif" => Some(Backend::Apptainer),
             "squashfuse" | "squashfs" | "sqfs" => Some(Backend::Squashfuse),
@@ -98,7 +98,7 @@ impl Backend {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
-pub struct Meta {
+pub(crate) struct Meta {
     pub kind: Kind,
     /// absent in metadata written before backends existed (= apptainer)
     pub backend: Backend,
@@ -160,7 +160,7 @@ pub struct Meta {
 
 /// How `cvenv share` opened an env to others (re-applied after every build).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub struct ShareSpec {
+pub(crate) struct ShareSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     #[serde(default)]
@@ -173,7 +173,7 @@ pub struct ShareSpec {
 
 /// `<env>/.cvenv/env.json`
 #[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct EnvFile {
+pub(crate) struct EnvFile {
     pub name: String,
     #[serde(default)]
     pub kind: Kind,
@@ -215,7 +215,7 @@ pub struct EnvFile {
 
 /// Mount point permissions of an env shared by cvenv <= 0.5.x (see `EnvFile::legacy_share`).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LegacyShare {
+pub(crate) struct LegacyShare {
     pub mode: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gid: Option<u32>,
@@ -241,7 +241,7 @@ where
     Option::<T>::deserialize(d).map(Some)
 }
 
-pub struct Env {
+pub(crate) struct Env {
     pub name: String,
     pub path: PathBuf,
     pub manifest: PathBuf,
@@ -256,14 +256,14 @@ pub struct Env {
 
 /// The env a companion env belongs to.
 #[derive(Clone, Debug)]
-pub struct CompanionOf {
+pub(crate) struct CompanionOf {
     pub name: String,
     /// rebuilding that env rebuilds its companions
     pub rebuild_hint: String,
 }
 
 impl Env {
-    pub fn new(name: &str, rec: &Record) -> Env {
+    pub(crate) fn new(name: &str, rec: &Record) -> Env {
         Env {
             name: name.to_string(),
             path: rec.path.clone(),
@@ -280,13 +280,13 @@ impl Env {
     /// neither exists yet). Only the owner rebuilds, moves, deletes or shares it: a build
     /// points the shims at the builder's own cvenv binary and, on squashfuse, mounts under
     /// the builder's mount root.
-    pub fn is_owner(&self) -> bool {
+    pub(crate) fn is_owner(&self) -> bool {
         crate::util::owned_by_me(&self.art())
             .or_else(|| crate::util::owned_by_me(&self.path))
             .unwrap_or(true)
     }
 
-    pub fn record(&self) -> Record {
+    pub(crate) fn record(&self) -> Record {
         Record {
             path: self.path.clone(),
             manifest: self.manifest.clone(),
@@ -297,7 +297,7 @@ impl Env {
     }
 
     /// Refresh the descriptor while retaining identity and sharing metadata.
-    pub fn write_env_file(&self) -> Result<()> {
+    pub(crate) fn write_env_file(&self) -> Result<()> {
         let path = self.art().join(ENV_FILE);
         let ef = self.descriptor(read_optional_json(&path)?);
         write_json(&path, &ef)
@@ -344,7 +344,7 @@ impl Env {
     /// Bring the settings kept in env.json of a shared env up to date with its manifest (they
     /// change without a rebuild). Best effort, and only by the owner (a member of a group it is
     /// shared with `--writable` with would make env.json theirs).
-    pub fn refresh_saved_settings(&self) {
+    pub(crate) fn refresh_saved_settings(&self) {
         // (not inside a private mount namespace: the file's group can't be kept there)
         if self.share().is_none()
             || !crate::share::shareable_here()
@@ -367,17 +367,17 @@ impl Env {
 
     /// The sharing recorded in env.json: None if not recorded (see `EnvFile::share`),
     /// Some(None) if made private, Some(Some(spec)) if shared.
-    pub fn share_record(&self) -> Option<Option<ShareSpec>> {
+    pub(crate) fn share_record(&self) -> Option<Option<ShareSpec>> {
         read_json::<EnvFile>(&self.art().join(ENV_FILE)).and_then(|f| f.share)
     }
 
     /// The sharing to (re-)apply, if the env is recorded as shared.
-    pub fn share(&self) -> Option<ShareSpec> {
+    pub(crate) fn share(&self) -> Option<ShareSpec> {
         self.share_record().flatten()
     }
 
     /// Record the sharing in env.json: `Some(spec)` shared, `None` private.
-    pub fn set_share(&self, share: Option<ShareSpec>) -> Result<()> {
+    pub(crate) fn set_share(&self, share: Option<ShareSpec>) -> Result<()> {
         let path = self.art().join(ENV_FILE);
         let mut ef = read_optional_json(&path)?.unwrap_or_else(|| self.descriptor(None));
         ef.share = Some(share);
@@ -388,11 +388,11 @@ impl Env {
     }
 
     /// See `EnvFile::legacy_share`.
-    pub fn legacy_share(&self) -> Option<LegacyShare> {
+    pub(crate) fn legacy_share(&self) -> Option<LegacyShare> {
         read_json::<EnvFile>(&self.art().join(ENV_FILE)).and_then(|f| f.legacy_share)
     }
 
-    pub fn set_legacy_share(&self, ls: LegacyShare) -> Result<()> {
+    pub(crate) fn set_legacy_share(&self, ls: LegacyShare) -> Result<()> {
         let path = self.art().join(ENV_FILE);
         if let Some(mut ef) = read_optional_json::<EnvFile>(&path)? {
             ef.legacy_share = Some(ls);
@@ -403,11 +403,11 @@ impl Env {
     }
 
     /// See `EnvFile::legacy_share_probe`.
-    pub fn legacy_share_probe(&self) -> Option<PathBuf> {
+    pub(crate) fn legacy_share_probe(&self) -> Option<PathBuf> {
         read_json::<EnvFile>(&self.art().join(ENV_FILE)).and_then(|f| f.legacy_share_probe)
     }
 
-    pub fn set_legacy_share_probe(&self, dir: Option<PathBuf>) -> Result<()> {
+    pub(crate) fn set_legacy_share_probe(&self, dir: Option<PathBuf>) -> Result<()> {
         let path = self.art().join(ENV_FILE);
         if let Some(mut ef) = read_optional_json::<EnvFile>(&path)? {
             if ef.legacy_share_probe != dir {
@@ -419,14 +419,14 @@ impl Env {
     }
 
     /// The env's permanent id, if it has one (see `ensure_env_id`).
-    pub fn env_id(&self) -> Option<String> {
+    pub(crate) fn env_id(&self) -> Option<String> {
         read_json::<EnvFile>(&self.art().join(ENV_FILE))
             .and_then(|f| f.id)
             .filter(|i| valid_name(i))
     }
 
     /// The env's permanent id, created (and saved in env.json) on first use.
-    pub fn ensure_env_id(&self) -> Result<String> {
+    pub(crate) fn ensure_env_id(&self) -> Result<String> {
         let path = self.art().join(ENV_FILE);
         let previous: Option<EnvFile> = read_optional_json(&path)?;
         if let Some(id) = previous
@@ -450,12 +450,12 @@ impl Env {
         Ok(id)
     }
 
-    pub fn is_pixi(&self) -> bool {
+    pub(crate) fn is_pixi(&self) -> bool {
         self.kind == Kind::Pixi
     }
 
     /// The `--env` value that selects this env for the current user.
-    pub fn selector(&self) -> String {
+    pub(crate) fn selector(&self) -> String {
         if self.unregistered {
             self.path.display().to_string()
         } else {
@@ -463,20 +463,20 @@ impl Env {
         }
     }
 
-    pub fn art(&self) -> PathBuf {
+    pub(crate) fn art(&self) -> PathBuf {
         self.path.join(ART_DIR)
     }
     /// Create `.cvenv/` (see `ensure_art_dir`).
-    pub fn ensure_art(&self) -> Result<PathBuf> {
+    pub(crate) fn ensure_art(&self) -> Result<PathBuf> {
         ensure_art_dir(&self.path)
     }
     /// The backend of the current image (apptainer when there is none yet).
-    pub fn backend(&self) -> Backend {
+    pub(crate) fn backend(&self) -> Backend {
         self.meta().map(|m| m.backend).unwrap_or_default()
     }
     /// The file whose presence means "built": the .sif (apptainer), the SquashFS image
     /// (squashfuse) or the squashed tree (squashfuse wrap-install).
-    pub fn image(&self) -> PathBuf {
+    pub(crate) fn image(&self) -> PathBuf {
         let meta = self.meta();
         match meta.as_ref().map(|m| m.backend).unwrap_or_default() {
             Backend::Apptainer => self.art().join(IMAGE_NAME),
@@ -501,28 +501,28 @@ impl Env {
         )
     }
 
-    pub fn meta_path(&self) -> PathBuf {
+    pub(crate) fn meta_path(&self) -> PathBuf {
         self.art().join(META_NAME)
     }
-    pub fn shim_dir(&self) -> PathBuf {
+    pub(crate) fn shim_dir(&self) -> PathBuf {
         self.art().join("bin")
     }
     /// The manifest's directory with symlinks resolved, as pixi records it (`PIXI_PROJECT_ROOT`,
     /// the hash in detached env names). Builds bind and use this path: SingularityCE refuses
     /// bind destinations that lead through a symlink.
-    pub fn real_manifest_dir(&self) -> PathBuf {
+    fn real_manifest_dir(&self) -> PathBuf {
         crate::util::canonical(&self.manifest_dir())
     }
 
     /// The manifest in `real_manifest_dir()`.
-    pub fn real_manifest(&self) -> PathBuf {
+    pub(crate) fn real_manifest(&self) -> PathBuf {
         self.real_manifest_dir()
             .join(self.manifest.file_name().unwrap_or_default())
     }
 
     /// The manifest path inside the container: what the image's build used (pixi finds its
     /// env by it), or its real path now if the env has moved since.
-    pub fn container_manifest(&self) -> PathBuf {
+    pub(crate) fn container_manifest(&self) -> PathBuf {
         // only pixi's env lookup depends on the path a build used
         if !self.is_pixi() {
             return self.real_manifest();
@@ -543,41 +543,41 @@ impl Env {
         }
     }
 
-    pub fn manifest_dir(&self) -> PathBuf {
+    pub(crate) fn manifest_dir(&self) -> PathBuf {
         self.manifest
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("/"))
     }
-    pub fn lock_path(&self) -> PathBuf {
+    pub(crate) fn lock_path(&self) -> PathBuf {
         self.manifest_dir().join("pixi.lock")
     }
-    pub fn is_pyproject(&self) -> bool {
+    pub(crate) fn is_pyproject(&self) -> bool {
         self.manifest
             .file_name()
             .map(|n| n == "pyproject.toml")
             .unwrap_or(false)
     }
-    pub fn manifest_inside(&self) -> bool {
+    pub(crate) fn manifest_inside(&self) -> bool {
         is_under(&self.manifest, &self.path)
     }
-    pub fn built(&self) -> bool {
+    pub(crate) fn built(&self) -> bool {
         self.image().is_file()
     }
-    pub fn meta(&self) -> Option<Meta> {
+    pub(crate) fn meta(&self) -> Option<Meta> {
         read_json(&self.meta_path())
     }
 
     /// Write the build metadata of a new image. Only builds call this (so `image.json` is never
     /// rewritten from a stale read); the stat cache of the previous image goes, and old temp
     /// files are swept.
-    pub fn save_meta(&self, meta: &Meta) -> Result<()> {
+    pub(crate) fn save_meta(&self, meta: &Meta) -> Result<()> {
         write_json(&self.meta_path(), meta)?;
         let _ = fs::remove_file(self.art().join(STAT_CACHE));
         crate::util::remove_stale_temps(&self.art());
         Ok(())
     }
-    pub fn is_active(&self) -> bool {
+    pub(crate) fn is_active(&self) -> bool {
         // the directory identifies the env (another user's shared env may share a name)
         if let Some(dir) = std::env::var_os("CVENV_ACTIVE_DIR").filter(|d| !d.is_empty()) {
             return realpath(Path::new(&dir)) == realpath(&self.path);
@@ -587,7 +587,7 @@ impl Env {
             .unwrap_or(false)
     }
     /// `cvenv rebuild` or `cvenv rebuild --env NAME`, depending on what is active.
-    pub fn rebuild_hint(&self) -> String {
+    pub(crate) fn rebuild_hint(&self) -> String {
         if let Some(c) = &self.companion_of {
             return c.rebuild_hint.clone();
         }
@@ -601,7 +601,7 @@ impl Env {
 
 /// Create `<dir>/.cvenv/` with a `.gitignore` of `*`, so images, shims and logs stay out
 /// of git without touching the project's own .gitignore (like uv's `.venv`).
-pub fn ensure_art_dir(dir: &Path) -> Result<PathBuf> {
+pub(crate) fn ensure_art_dir(dir: &Path) -> Result<PathBuf> {
     let art = dir.join(ART_DIR);
     fs::create_dir_all(&art).with_context(|| format!("creating {}", art.display()))?;
     let gi = art.join(".gitignore");

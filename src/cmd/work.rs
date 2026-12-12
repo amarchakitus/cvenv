@@ -29,7 +29,7 @@ fn wants_help(argv: &[String]) -> bool {
 
 /// Extract `--env NAME` / `-n NAME` / `--env=NAME`. With `stop_at_positional`, only
 /// options before the first positional argument are examined (for `run CMD ...`).
-pub(crate) fn split_env_opt(
+fn split_env_opt(
     argv: &[String],
     stop_at_positional: bool,
 ) -> Result<(Option<String>, Vec<String>)> {
@@ -75,7 +75,7 @@ fn print_help(text: &str) {
     );
 }
 
-pub(crate) fn host_pixi(args: &[String]) -> Result<bool> {
+fn host_pixi(args: &[String]) -> Result<bool> {
     let mut cmd = Command::new(find_pixi()?);
     cmd.args(args);
     for k in runtime::HOST_ENV_DROP {
@@ -437,7 +437,7 @@ fn is_shell_string(rest: &[String]) -> bool {
 
 /// The `pixi run` command (up to the task) that runs tasks of `e` from its image, and the
 /// variables it needs. `skip_deps`: run the task alone, its dependencies already ran.
-pub(crate) fn pixi_run_argv(e: &Env, skip_deps: bool) -> Result<Vec<String>> {
+fn pixi_run_argv(e: &Env, skip_deps: bool) -> Result<Vec<String>> {
     let mut argv = if e.backend() == Backend::Squashfuse {
         // host pixi, pointed at the mounted env; --as-is: never install into the read-only image
         std::env::set_var("PIXI_HOME", squash::task_pixi_home(e)?);
@@ -512,7 +512,7 @@ pub(crate) fn cmd_shell(argv: &[String]) -> Result<()> {
     exec_in_container(&e, &rest, "shell")
 }
 
-pub(crate) fn require_pixi(e: &Env, verb: &str) -> Result<()> {
+fn require_pixi(e: &Env, verb: &str) -> Result<()> {
     if !e.is_pixi() {
         crate::bail_hint!(
             format!("its settings are in {}", e.manifest.display()),

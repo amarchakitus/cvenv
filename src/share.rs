@@ -12,14 +12,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Marker in a directory replaced by `wrap-install --replace` (see wrap.rs).
-pub const STUB_MARKER: &str = ".cvenv-wrapped";
+pub(crate) const STUB_MARKER: &str = ".cvenv-wrapped";
 
 /// `CMD ARGS -R`-like over a tree, without entering mounts (squashfuse images mounted
 /// under `.cvenv/mnt/` or anywhere else are read-only and not part of the tree).
 /// `select` narrows what CMD runs on (e.g. `["-type", "d"]`). Symlinks are skipped: chgrp and
 /// chmod would act on their targets (`inner-bin/*` point into the image and don't resolve on
 /// the host; the shims lead to the cvenv binary), and their own permissions don't matter.
-pub fn tree_cmd(root: &Path, select: &[&str], cmd: &[&str]) -> Result<bool> {
+fn tree_cmd(root: &Path, select: &[&str], cmd: &[&str]) -> Result<bool> {
     let mut c = Command::new("find");
     // the real directory: a root that is a link (an env registered through one) would be
     // skipped by `! -type l`, and its tree not entered
@@ -46,12 +46,12 @@ fn run(cmd: &str, args: &[&str], p: &Path) -> bool {
 
 /// Whether the wrap-install tree at `ip` was replaced by a stub. While squashfuse has the
 /// image mounted there the marker is hidden, so the recorded flag counts too.
-pub fn is_stub(replaced: bool, ip: &Path) -> bool {
+pub(crate) fn is_stub(replaced: bool, ip: &Path) -> bool {
     replaced || ip.join(STUB_MARKER).exists()
 }
 
 /// What sharing touches: (trees made readable, squashfuse mount points made mountable).
-pub fn targets(e: &Env) -> (Vec<PathBuf>, Vec<PathBuf>) {
+pub(crate) fn targets(e: &Env) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let meta = e.meta();
     let mut targets = vec![e.path.clone()];
     // (a companion env's manifest is its env's, shared with that)
@@ -81,7 +81,7 @@ pub fn targets(e: &Env) -> (Vec<PathBuf>, Vec<PathBuf>) {
 
 /// Apply `spec` to the env's files and mount points. `verbose`: an explicit `cvenv share`
 /// (report progress, fail on errors); otherwise a best-effort re-apply after a build.
-pub fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
+pub(crate) fn apply(e: &Env, spec: &ShareSpec, verbose: bool) -> Result<()> {
     if !shareable_here() {
         if verbose {
             crate::bail_hint!(
@@ -209,7 +209,7 @@ fn tree_mode(world: bool, read_only: bool) -> &'static str {
 }
 
 /// Let `spec`'s users mount the image at the (unmounted) mount point `mp`. Whether it worked.
-pub fn open_mount_point(mp: &Path, spec: &ShareSpec, wrap_install: bool) -> bool {
+pub(crate) fn open_mount_point(mp: &Path, spec: &ShareSpec, wrap_install: bool) -> bool {
     let group = spec.group.as_deref();
     if !wrap_install {
         // `<mount-root>/<env-id>` and `<mount-root>` must be enterable (best effort:
@@ -251,7 +251,7 @@ pub fn open_mount_point(mp: &Path, spec: &ShareSpec, wrap_install: bool) -> bool
 }
 
 /// Let `spec`'s users read the file `f` (a new image, before commands switch to it).
-pub fn open_file(f: &Path, spec: &ShareSpec) -> bool {
+pub(crate) fn open_file(f: &Path, spec: &ShareSpec) -> bool {
     if spec.group.as_deref().is_some_and(|g| !set_group(f, g)) {
         return false;
     }
@@ -270,7 +270,7 @@ fn set_group(p: &Path, g: &str) -> bool {
 /// (a cvenv command's maps only the primary one; it is refused there whatever the groups): the
 /// others show as the same overflow gid there (a file's group can't be told), and a chgrp to
 /// one of them fails.
-pub fn shareable_here() -> bool {
+pub(crate) fn shareable_here() -> bool {
     !crate::privns::in_user_namespace()
         || (!crate::privns::in_holder_namespace() && all_groups_mapped())
 }
@@ -295,7 +295,7 @@ fn all_groups_mapped() -> bool {
 }
 
 /// The warning for a build or move inside a user namespace whose sharing wasn't re-applied.
-pub fn warn_not_reapplied(e: &Env) {
+fn warn_not_reapplied(e: &Env) {
     warn_hint(
         &format!(
             "the sharing of '{}' was not re-applied in this user namespace (a cvenv command's, \
@@ -313,7 +313,7 @@ pub fn warn_not_reapplied(e: &Env) {
 /// own cvenv (e.g. in a private home): a copy of cvenv that shared envs' shims run, a copy of
 /// the squashfuse installation.sh unpacked, and an install.conf pointing at it.
 #[derive(Clone)]
-pub struct SharedInstall {
+pub(crate) struct SharedInstall {
     pub exe: PathBuf,
     /// The squashfuse others get (None: they find their own)
     pub squashfuse: Option<PathBuf>,
@@ -323,14 +323,14 @@ pub struct SharedInstall {
 
 /// `<shared-install>/<user>`: every owner gets their own copy, so several can point
 /// `shared-install` at the same lab directory.
-pub fn shared_install_dir() -> Option<PathBuf> {
+fn shared_install_dir() -> Option<PathBuf> {
     let base = crate::util::expand(&crate::config::value("shared-install")?);
     Some(base.join(crate::util::username()))
 }
 
 /// The `shared-install` copy, brought up to date with the running cvenv (once per process).
 /// None if the setting is unset, or the update failed and there is no copy yet.
-pub fn shared_install() -> Option<SharedInstall> {
+pub(crate) fn shared_install() -> Option<SharedInstall> {
     static DONE: std::sync::OnceLock<Option<SharedInstall>> = std::sync::OnceLock::new();
     DONE.get_or_init(|| {
         let squashfuse = crate::config::value("squashfuse").map(|v| crate::util::expand(&v));
@@ -347,7 +347,7 @@ pub fn shared_install() -> Option<SharedInstall> {
 /// `repo`, whose squashfuse setting is `squashfuse`). `self-update` passes them in: once the
 /// running binary is replaced it can't be resolved. On failure an existing copy is kept (the
 /// shims keep pointing at it: falling back to a private cvenv would lock others out).
-pub fn update_shared_install(
+pub(crate) fn update_shared_install(
     exe: &Path,
     repo: Option<&Path>,
     squashfuse: Option<PathBuf>,
@@ -543,7 +543,7 @@ fn sync_shared_install(
 }
 
 /// After a build: re-apply the recorded sharing (new image, mount point, shims, ...).
-pub fn reapply(e: &Env) {
+pub(crate) fn reapply(e: &Env) {
     if e.share().is_some() && !shareable_here() {
         warn_not_reapplied(e);
         return;
@@ -560,7 +560,7 @@ pub fn reapply(e: &Env) {
 
 /// `cvenv share --private`: close the env to others again and forget the setting. Only the
 /// top directories change (enough to keep others out; deeper permissions set on purpose stay).
-pub fn make_private(e: &Env) -> Result<()> {
+pub(crate) fn make_private(e: &Env) -> Result<()> {
     let meta = e.meta();
     // (directory, whether it is a squashfuse mount point: those keep the search bits
     // fusermount3 needs on NFS, see `squash::PRIVATE_MOUNT_MODE`; an Apptainer env's stub is
@@ -626,13 +626,9 @@ pub fn make_private(e: &Env) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// checks: can those an env is shared with use it?
-// ---------------------------------------------------------------------------
-
 /// Who an env is shared with: the members of a group (by gid), or everyone.
 #[derive(Clone, Debug)]
-pub struct Audience {
+pub(crate) struct Audience {
     pub gid: u32,
     pub world: bool,
     /// sharing gives the directories it opens this group (`--group`)
@@ -643,7 +639,7 @@ pub struct Audience {
 
 /// The audience of `spec` for `e`: the group of `--group` (looked up with `getent`), else the
 /// env directory's own group (the one its files are opened to).
-pub fn audience(e: &Env, spec: &ShareSpec) -> Result<Audience> {
+pub(crate) fn audience(e: &Env, spec: &ShareSpec) -> Result<Audience> {
     use std::os::unix::fs::MetadataExt;
     let gid = match &spec.group {
         Some(g) => group_gid(g).ok_or_else(|| {
@@ -812,7 +808,7 @@ fn look_up_in_group(uid: u32, gid: u32) -> bool {
 
 /// Whether `gid` is this user's own private group (a user private group: named like the
 /// user, the primary group, no listed members). Group write there shares with nobody.
-pub fn is_private_primary_group(gid: u32) -> bool {
+pub(crate) fn is_private_primary_group(gid: u32) -> bool {
     if gid != unsafe { libc::getegid() } {
         return false;
     }
@@ -1006,7 +1002,7 @@ fn blocked_on_the_way(p: &Path, aud: &Audience, fixed: &[PathBuf]) -> Vec<PathBu
 
 /// One thing those an env is shared with need, as checked.
 #[derive(Debug)]
-pub struct Check {
+pub(crate) struct Check {
     /// what it is ("the env", "the cvenv binary the shims run", ...)
     pub what: &'static str,
     pub path: PathBuf,
@@ -1193,7 +1189,7 @@ fn can_run_or_make(f: &Path, aud: &Audience) -> bool {
 }
 
 /// Whether `aud` can run the file `f` (read and execute it, and reach it).
-pub fn can_run(f: &Path, aud: &Audience) -> bool {
+pub(crate) fn can_run(f: &Path, aud: &Audience) -> bool {
     fs::metadata(f).is_ok_and(|m| path_allows(f, &m, aud, 0o5))
         && blocked_on_the_way(f, aud, &[]).is_empty()
 }
@@ -1203,7 +1199,7 @@ pub fn can_run(f: &Path, aud: &Audience) -> bool {
 /// directories on the way to the image's mount point (the mount point and its two parents
 /// are opened by sharing, where they are yours) and to the manifest.
 /// `planned`: the `shared-install` directory `cvenv share` would set (for `--check`).
-pub fn check(e: &Env, aud: &Audience, update: bool, planned: Option<&Path>) -> Vec<Check> {
+pub(crate) fn check(e: &Env, aud: &Audience, update: bool, planned: Option<&Path>) -> Vec<Check> {
     let (exe, shared_sq) = shared_tools(update, planned);
     let mut out = vec![];
     out.push(Check {
@@ -1364,8 +1360,8 @@ fn members_kept_out(checks: &[Check], aud: &Audience) -> Option<Check> {
 
 /// `what` of the check of the env's own mount point, and of a companion's (`--rebuild` fixes
 /// both).
-pub const MOUNT_POINT: &str = "the image's mount point";
-pub const COMPANION_MOUNT_POINT: &str = "a companion image's mount point";
+pub(crate) const MOUNT_POINT: &str = "the image's mount point";
+pub(crate) const COMPANION_MOUNT_POINT: &str = "a companion image's mount point";
 
 /// Whether `aud` can reach the mount point of `env`'s image (`env` itself, or a companion of
 /// `primary`'s). None: it has none (not a built squashfuse env).
@@ -1423,7 +1419,7 @@ fn mount_point_check(
 
 /// Whether `aud` could reach a mount root `root` once shared: the directories on the way, and
 /// it, unless sharing opens it to them.
-pub fn mount_root_reachable(root: &Path, aud: &Audience) -> bool {
+pub(crate) fn mount_root_reachable(root: &Path, aud: &Audience) -> bool {
     blocked_on_the_way(root, aud, &[]).is_empty()
         && (opened_by_sharing(root, aud) || can_reach_dir(root, aud))
 }
@@ -1465,7 +1461,7 @@ fn acl_after_sharing(mut acl: Acl, aud: &Audience) -> Acl {
 }
 
 /// Whether `aud` can reach the directory `d` (enter every directory on the way, and it).
-pub fn can_reach_dir(d: &Path, aud: &Audience) -> bool {
+pub(crate) fn can_reach_dir(d: &Path, aud: &Audience) -> bool {
     blocked_on_the_way(d, aud, &[]).is_empty()
         && fs::metadata(d).map_or(true, |m| path_allows(d, &m, aud, 0o1))
 }

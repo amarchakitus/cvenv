@@ -5,7 +5,7 @@ use crate::runtime::exec_in_container;
 use anyhow::{bail, Result};
 use std::path::Path;
 
-pub(crate) fn is_pip(prog: &str) -> bool {
+fn is_pip(prog: &str) -> bool {
     prog == "pip"
         || prog == "pip3"
         || prog

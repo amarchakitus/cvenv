@@ -10,7 +10,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 /// Refuse to touch the files of an env that isn't this user's, or that is being built.
-pub(crate) fn require_own_idle(e: &Env, verb: &str) -> Result<()> {
+fn require_own_idle(e: &Env, verb: &str) -> Result<()> {
     if e.unregistered {
         crate::bail_hint!(
             format!("register it first, or ask its owner to {} it", verb),
@@ -186,7 +186,7 @@ fn drop_link(p: &Path) {
 
 /// rename(2), falling back to copy + delete across filesystems. The copy keeps no ACLs:
 /// `cp -a` fails on filesystems without them.
-pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<()> {
+fn move_dir(src: &Path, dst: &Path) -> Result<()> {
     match fs::rename(src, dst) {
         Ok(()) => return Ok(()),
         Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {}

@@ -33,7 +33,7 @@ const LOCK: &str = ".lock";
 const LOCK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The package cache builds use (`--no-cache` aside). Not created here.
-pub fn dir() -> PathBuf {
+pub(crate) fn dir() -> PathBuf {
     match config::value("pixi-cache") {
         Some(v) => crate::util::expand(&v),
         None => crate::build::build_tmp_path().join("pixi-cache"),
@@ -63,7 +63,7 @@ fn retention_of(v: Option<&str>) -> Retention {
 }
 
 /// Keep the returned guard alive until the build stops using the shared cache.
-pub fn prepare(work: &Path, fresh: bool) -> Result<(PathBuf, Option<FileLock>)> {
+pub(crate) fn prepare(work: &Path, fresh: bool) -> Result<(PathBuf, Option<FileLock>)> {
     let cache = if fresh {
         work.join("pixi-cache")
     } else {
@@ -81,7 +81,7 @@ fn hold(cache: &Path) -> Result<FileLock> {
 
 /// Mark the conda packages of `env`'s pixi environment as used now (before and after its
 /// build: a build that fails keeps its packages from being pruned before it is retried).
-pub fn mark_used(cache: &Path, env: &Env) {
+pub(crate) fn mark_used(cache: &Path, env: &Env) {
     let platform = crate::env::host_platform();
     let pkgs = cache.join("pkgs");
     let now = fs::FileTimes::new().set_modified(SystemTime::now());
@@ -96,9 +96,9 @@ pub fn mark_used(cache: &Path, env: &Env) {
 
 /// What a prune or clean removed: entries (a package, a repodata file group) and their size.
 #[derive(Default, Debug, PartialEq)]
-pub struct Removed {
-    pub entries: usize,
-    pub bytes: u64,
+struct Removed {
+    entries: usize,
+    bytes: u64,
 }
 
 impl Removed {
@@ -117,7 +117,7 @@ impl Removed {
 }
 
 /// The bytes under `p` (not following links).
-pub fn size_of(p: &Path) -> u64 {
+pub(crate) fn size_of(p: &Path) -> u64 {
     let Ok(m) = fs::symlink_metadata(p) else {
         return 0;
     };
@@ -210,7 +210,7 @@ fn clean_in(cache: &Path) -> Removed {
 }
 
 /// After `cvenv rebuild`: prune the default cache, if no other build is using it.
-pub fn prune_after_build() {
+pub(crate) fn prune_after_build() {
     if config::value("pixi-cache").is_some() {
         return;
     }
@@ -288,7 +288,7 @@ fn exclusive(cache: &Path, force: bool) -> Result<Option<FileLock>> {
 }
 
 /// `cvenv cache prune [--days N]`.
-pub fn cmd_prune(days: Option<u64>, force: bool) -> Result<()> {
+pub(crate) fn cmd_prune(days: Option<u64>, force: bool) -> Result<()> {
     let days = match (days, retention()) {
         (Some(d), _) => d,
         (None, Retention::Days(d)) => d,
@@ -320,7 +320,7 @@ pub fn cmd_prune(days: Option<u64>, force: bool) -> Result<()> {
 }
 
 /// `cvenv cache clean`.
-pub fn cmd_clean(force: bool) -> Result<()> {
+pub(crate) fn cmd_clean(force: bool) -> Result<()> {
     let cache = dir();
     if !cache.is_dir() {
         info(&format!("no package cache at {}", tilde(&cache)));

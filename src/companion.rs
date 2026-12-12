@@ -15,10 +15,10 @@ use crate::util::remove_tree;
 use anyhow::{bail, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const COMPANIONS_DIR: &str = "companions";
+const COMPANIONS_DIR: &str = "companions";
 
 /// The env that runs pixi environment `pixi_env` of `primary`'s manifest.
-pub fn companion(primary: &Env, pixi_env: &str) -> Env {
+pub(crate) fn companion(primary: &Env, pixi_env: &str) -> Env {
     companion_in(primary, pixi_env, &load_registry().unwrap_or_default())
 }
 
@@ -52,7 +52,7 @@ fn own_companion(primary: &Env, pixi_env: &str) -> Env {
 }
 
 /// The companion envs of `primary` that exist on disk (whether still needed or not).
-pub fn existing(primary: &Env) -> Vec<Env> {
+pub(crate) fn existing(primary: &Env) -> Vec<Env> {
     let Ok(rd) = std::fs::read_dir(primary.art().join(COMPANIONS_DIR)) else {
         return vec![];
     };
@@ -80,7 +80,7 @@ fn defined_envs(e: &Env) -> BTreeSet<String> {
 
 /// One task run: `pixi run -e ENV TASK ARGS...`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Node {
+pub(crate) struct Node {
     pub env: String,
     pub task: String,
     pub args: Vec<String>,
@@ -92,7 +92,7 @@ pub struct Node {
 
 /// What `cvenv run TASK ARGS` runs: TASK of pixi environment `env` and its dependencies,
 /// dependencies first and each (task, environment, args) once, as pixi orders them.
-pub fn plan(e: &Env, env: &str, task: &str, args: &[String]) -> Result<Vec<Node>> {
+pub(crate) fn plan(e: &Env, env: &str, task: &str, args: &[String]) -> Result<Vec<Node>> {
     struct Walk<'a> {
         e: &'a Env,
         tasks: BTreeMap<String, BTreeMap<String, TaskDef>>,
@@ -154,7 +154,7 @@ pub fn plan(e: &Env, env: &str, task: &str, args: &[String]) -> Result<Vec<Node>
 
 /// The pixi environment `cvenv run NAME` runs task NAME in: the env's own, else the
 /// `default-environment` the task names. None: NAME is not a task here.
-pub fn task_env(e: &Env, name: &str) -> Option<String> {
+pub(crate) fn task_env(e: &Env, name: &str) -> Option<String> {
     if tasks_for(e, &e.pixi_env, host_platform()).contains_key(name) {
         return Some(e.pixi_env.clone());
     }
@@ -169,7 +169,7 @@ pub fn task_env(e: &Env, name: &str) -> Option<String> {
 }
 
 /// The other pixi environments the tasks of `e` run in (and so need companion envs).
-pub fn required_envs(e: &Env) -> BTreeSet<String> {
+pub(crate) fn required_envs(e: &Env) -> BTreeSet<String> {
     let mut starts: Vec<(String, String)> = tasks_for(e, &e.pixi_env, host_platform())
         .into_keys()
         .map(|t| (e.pixi_env.clone(), t))
@@ -199,7 +199,7 @@ pub fn required_envs(e: &Env) -> BTreeSet<String> {
 }
 
 /// Problems with the companion envs `e` needs, for `staleness`.
-pub fn issues(e: &Env) -> Vec<String> {
+pub(crate) fn issues(e: &Env) -> Vec<String> {
     if e.companion_of.is_some() || !e.is_pixi() {
         return vec![];
     }
@@ -232,7 +232,7 @@ pub fn issues(e: &Env) -> Vec<String> {
 /// its own). With `--companions` (or `--no-cache`, which builds from
 /// scratch) its own companions are built even if they are up to date; a separately registered
 /// env that serves as one is left to its own rebuild (it has its own backend, maybe its owner).
-pub fn build_required(primary: &Env, o: &RebuildOpts) -> Result<()> {
+pub(crate) fn build_required(primary: &Env, o: &RebuildOpts) -> Result<()> {
     let force = o.companions || o.no_cache;
     let note = |why: &str| {
         if o.companions {
@@ -304,7 +304,7 @@ fn needs_build(s: &crate::env::Staleness, force: bool) -> bool {
 }
 
 /// `cvenv share` of `primary`: its companion envs too.
-pub fn share(primary: &Env, spec: Option<&ShareSpec>) -> Result<()> {
+pub(crate) fn share(primary: &Env, spec: Option<&ShareSpec>) -> Result<()> {
     for c in existing(primary) {
         match spec {
             Some(spec) => {
@@ -321,7 +321,7 @@ pub fn share(primary: &Env, spec: Option<&ShareSpec>) -> Result<()> {
 }
 
 /// Before `primary`'s files are deleted: retire its companions' squashfuse mount points.
-pub fn retire(primary: &Env) {
+pub(crate) fn retire(primary: &Env) {
     for c in existing(primary) {
         crate::squash::retire_image(c.meta().as_ref());
     }
@@ -329,7 +329,7 @@ pub fn retire(primary: &Env) {
 
 /// Remove the companions of `primary` no task uses any more (a squashfuse mount point is
 /// retired first, as for any replaced image: jobs may still use it).
-pub fn remove_unused(primary: &Env) {
+pub(crate) fn remove_unused(primary: &Env) {
     let needed = required_envs(primary);
     for c in existing(primary) {
         if needed.contains(&c.pixi_env) {
