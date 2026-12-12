@@ -1,7 +1,7 @@
 //! `cvenv envs` and `cvenv info`: collected into serializable structs, printed as a table /
 //! key-value text, or as JSON with `--json` (stable field names, sizes in bytes).
 
-use crate::env::{load_registry, resolve_env, staleness, Backend, Env, Kind, SHIM_LINK};
+use crate::env::{load_registry, resolve_env_in, staleness, Backend, Env, Kind, SHIM_LINK};
 use crate::runtime::gpu_flags;
 use crate::util::human_size;
 use crate::{build, config, runtime, squash, wrap};
@@ -39,7 +39,7 @@ fn image_size(e: &Env) -> Option<u64> {
     }
 }
 
-fn env_row(name: &str, e: &Env) -> EnvRow {
+fn env_row(name: &str, e: &Env, reg: &crate::env::Registry) -> Result<EnvRow> {
     let (status, job) = if let Some((job, state)) = build::slurm_build_state(e) {
         (
             if state == "PENDING" {
@@ -57,7 +57,7 @@ fn env_row(name: &str, e: &Env) -> EnvRow {
     } else if !e.built() {
         ("not-built", None)
     } else {
-        let s = staleness(e);
+        let s = staleness(e, Some(reg))?;
         (
             if s.changed {
                 "stale"
@@ -69,7 +69,7 @@ fn env_row(name: &str, e: &Env) -> EnvRow {
             None,
         )
     };
-    EnvRow {
+    Ok(EnvRow {
         name: name.to_string(),
         active: e.is_active(),
         kind: e.kind.label(),
@@ -79,7 +79,7 @@ fn env_row(name: &str, e: &Env) -> EnvRow {
         size: image_size(e),
         path: e.path.clone(),
         manifest: e.manifest.clone(),
-    }
+    })
 }
 
 pub(crate) fn cmd_envs(json: bool) -> Result<()> {
@@ -87,8 +87,8 @@ pub(crate) fn cmd_envs(json: bool) -> Result<()> {
     let rows: Vec<EnvRow> = reg
         .envs
         .iter()
-        .map(|(n, rec)| env_row(n, &Env::new(n, rec)))
-        .collect();
+        .map(|(n, rec)| env_row(n, &Env::new(n, rec), &reg))
+        .collect::<Result<_>>()?;
     if json {
         println!("{}", serde_json::to_string_pretty(&rows)?);
         return Ok(());
@@ -257,7 +257,7 @@ fn mount_state_key(s: squash::MountState) -> &'static str {
     }
 }
 
-fn collect_info(e: &Env) -> Info {
+fn collect_info(e: &Env, reg: &crate::env::Registry) -> Result<Info> {
     let meta = e.meta();
     let built = e.built();
     let squashfuse = built && e.backend() == Backend::Squashfuse;
@@ -316,8 +316,8 @@ fn collect_info(e: &Env) -> Info {
             })
             .unwrap_or(0)
     });
-    let s = staleness(e);
-    Info {
+    let s = staleness(e, Some(reg))?;
+    Ok(Info {
         name: e.name.clone(),
         kind: e.kind.label(),
         path: e.path.clone(),
@@ -325,7 +325,7 @@ fn collect_info(e: &Env) -> Info {
         registered: !e.unregistered,
         manifest: e.manifest.clone(),
         pixi_env: e.is_pixi().then(|| e.pixi_env.clone()),
-        companions: companions(e),
+        companions: companions(e, reg),
         companion_of: e.companion_of.as_ref().map(|c| c.name.clone()),
         source: meta.as_ref().and_then(|m| m.source.clone()),
         linked: meta.as_ref().is_some_and(|m| m.link),
@@ -364,10 +364,10 @@ fn collect_info(e: &Env) -> Info {
         job_state,
         timeout_problem,
         planned_squashfuse,
-    }
+    })
 }
 
-fn companions(e: &Env) -> Vec<CompanionInfo> {
+fn companions(e: &Env, reg: &crate::env::Registry) -> Vec<CompanionInfo> {
     if !e.is_pixi() || e.companion_of.is_some() {
         return vec![];
     }
@@ -379,7 +379,7 @@ fn companions(e: &Env) -> Vec<CompanionInfo> {
     );
     envs.iter()
         .map(|pe| {
-            let c = crate::companion::companion(e, pe);
+            let c = crate::companion::companion_in(e, pe, reg);
             let s = crate::env::image_staleness(&c);
             CompanionInfo {
                 pixi_env: pe.clone(),
@@ -393,9 +393,10 @@ fn companions(e: &Env) -> Vec<CompanionInfo> {
 }
 
 pub(crate) fn cmd_info(name: Option<&str>, json: bool) -> Result<()> {
-    let e = resolve_env(name, crate::env::Fallback::DirectoryOrActive)?;
+    let reg = load_registry()?;
+    let e = resolve_env_in(name, crate::env::Fallback::DirectoryOrActive, &reg)?;
     wrap::note_replaced(&e);
-    let i = collect_info(&e);
+    let i = collect_info(&e, &reg)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&i)?);
         return Ok(());

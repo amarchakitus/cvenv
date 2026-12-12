@@ -218,7 +218,7 @@ pub(crate) fn cmd_list(argv: &[String]) -> Result<()> {
             println!("{}", line);
         }
     }
-    warn_if_stale(&e);
+    warn_if_stale(&e)?;
     Ok(())
 }
 
@@ -272,7 +272,7 @@ pub(crate) fn cmd_run(verb: &str, argv: &[String]) -> Result<()> {
             e.name
         );
     }
-    warn_if_stale(&e);
+    warn_if_stale(&e)?;
     if !exec_mode && e.is_pixi() {
         let task_env = companion::task_env(&e, &rest[0]);
         if let Some(tenv) = &task_env {
@@ -389,9 +389,10 @@ fn run_across_envs(e: &Env, nodes: &[companion::Node]) -> Result<()> {
         .map(|k| (*k, std::env::var_os(k)))
         .collect();
     let runs: Vec<&companion::Node> = nodes.iter().filter(|n| n.has_cmd).collect();
+    let registry = env::load_registry()?;
     let targets: Vec<Option<Env>> = runs
         .iter()
-        .map(|n| (n.env != e.pixi_env).then(|| companion::companion(e, &n.env)))
+        .map(|n| (n.env != e.pixi_env).then(|| companion::companion_in(e, &n.env, &registry)))
         .collect();
     // all of them can run, before the first one does
     for (n, other) in runs.iter().zip(&targets) {
@@ -508,7 +509,7 @@ pub(crate) fn cmd_shell(argv: &[String]) -> Result<()> {
             e.name
         );
     }
-    warn_if_stale(&e);
+    warn_if_stale(&e)?;
     exec_in_container(&e, &rest, "shell")
 }
 

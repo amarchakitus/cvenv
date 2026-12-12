@@ -40,7 +40,7 @@ pub(crate) fn cmd_activate(name: Option<&str>) -> Result<()> {
     if e.built() {
         info(&format!("activated '{}'", e.name));
     }
-    warn_if_stale(&e);
+    warn_if_stale(&e)?;
     Ok(())
 }
 

@@ -90,7 +90,7 @@ pub(crate) fn shim_main(shim_dir: &Path, prog: &str, args: &[String]) -> Result<
             prog
         );
     }
-    warn_if_stale(&env);
+    warn_if_stale(&env)?;
     let mut argv = vec![prog.to_string()];
     argv.extend(args.iter().cloned());
     exec_in_container(&env, &argv, "exec")

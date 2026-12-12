@@ -10,8 +10,7 @@ use crate::runtime::{
     IMG_PIXI, IMG_PIXI_HOME, IMG_ROOT,
 };
 use crate::util::{
-    expand, human_size, lock_file, now_iso, q, qp, remove_tree, sha256_bytes, split_shell_words,
-    username,
+    expand, human_size, now_iso, q, qp, remove_tree, sha256_bytes, split_shell_words, username,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
@@ -676,11 +675,7 @@ impl BuildWorkspace {
         }
         check_workspace_pixi_config(env)?;
         env.ensure_art()?;
-        let _build_lock = lock_file(
-            &env.build_lock_path(),
-            false,
-            &format!("env '{}' (another build is running?)", env.name),
-        )?;
+        let _build_lock = env.lock_build_with_hint(" (another build is running?)")?;
 
         let root = build_tmp_root()?;
         let work = root.join(format!("build-{}-{}", env.name, std::process::id()));

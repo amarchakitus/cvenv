@@ -558,6 +558,16 @@ pub(crate) fn reapply(e: &Env) {
     }
 }
 
+/// Validate every descriptor before opening or closing permissions on any directory.
+pub(crate) fn validated_companions(primary: &Env) -> Result<Vec<Env>> {
+    Env::read_descriptor(&primary.path)?;
+    let companions = crate::companion::existing(primary);
+    for companion in &companions {
+        Env::read_descriptor(&companion.path)?;
+    }
+    Ok(companions)
+}
+
 /// `cvenv share --private`: close the env to others again and forget the setting. Only the
 /// top directories change (enough to keep others out; deeper permissions set on purpose stay).
 pub(crate) fn make_private(e: &Env) -> Result<()> {
@@ -1199,7 +1209,13 @@ pub(crate) fn can_run(f: &Path, aud: &Audience) -> bool {
 /// directories on the way to the image's mount point (the mount point and its two parents
 /// are opened by sharing, where they are yours) and to the manifest.
 /// `planned`: the `shared-install` directory `cvenv share` would set (for `--check`).
-pub(crate) fn check(e: &Env, aud: &Audience, update: bool, planned: Option<&Path>) -> Vec<Check> {
+pub(crate) fn check(
+    e: &Env,
+    companions: &[Env],
+    aud: &Audience,
+    update: bool,
+    planned: Option<&Path>,
+) -> Vec<Check> {
     let (exe, shared_sq) = shared_tools(update, planned);
     let mut out = vec![];
     out.push(Check {
@@ -1242,8 +1258,8 @@ pub(crate) fn check(e: &Env, aud: &Audience, update: bool, planned: Option<&Path
     out.extend(mount_point_check(e, e, aud, MOUNT_POINT));
     // a companion's image may still be mounted where they can't reach (built under an older
     // mount root); `--rebuild` moves those too
-    for c in crate::companion::existing(e) {
-        out.extend(mount_point_check(&c, e, aud, COMPANION_MOUNT_POINT));
+    for c in companions {
+        out.extend(mount_point_check(c, e, aud, COMPANION_MOUNT_POINT));
     }
     if e.is_pixi() && !e.manifest_inside() && e.companion_of.is_none() {
         let md = e.manifest_dir();

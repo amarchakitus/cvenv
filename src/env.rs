@@ -18,7 +18,8 @@ pub(crate) use manifest::{
 };
 pub(crate) use registry::{
     env_for_shim_dir, load_registry, name_from_dir, new_env_dir, register, resolve_env,
-    resolve_explicit, update_registry, valid_name, Fallback, Record, Registration, Registry,
+    resolve_env_in, resolve_explicit, update_registry, valid_name, Fallback, Record, Registration,
+    Registry,
 };
 pub(crate) use staleness::{
     compute_fingerprint, image_staleness, lock_conda_packages, move_breaks, moved_from, staleness,
@@ -499,10 +500,14 @@ impl Env {
     }
 
     pub(crate) fn lock_build(&self) -> Result<crate::util::FileLock> {
+        self.lock_build_with_hint("")
+    }
+
+    pub(crate) fn lock_build_with_hint(&self, hint: &str) -> Result<crate::util::FileLock> {
         crate::util::lock_file(
             &self.build_lock_path(),
             false,
-            &format!("env '{}'", self.name),
+            &format!("env '{}'{}", self.name, hint),
         )
     }
 

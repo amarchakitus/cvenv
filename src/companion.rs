@@ -9,7 +9,7 @@ use crate::build::{build_env, RebuildOpts};
 use crate::diagnostics::{info, warn};
 use crate::env::{
     host_platform, image_staleness, load_registry, tasks_for, CompanionOf, Env, Kind, Record,
-    ShareSpec, TaskDef,
+    TaskDef,
 };
 use crate::util::remove_tree;
 use anyhow::{bail, Result};
@@ -18,11 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const COMPANIONS_DIR: &str = "companions";
 
 /// The env that runs pixi environment `pixi_env` of `primary`'s manifest.
-pub(crate) fn companion(primary: &Env, pixi_env: &str) -> Env {
-    companion_in(primary, pixi_env, &load_registry().unwrap_or_default())
-}
-
-fn companion_in(primary: &Env, pixi_env: &str, reg: &crate::env::Registry) -> Env {
+pub(crate) fn companion_in(primary: &Env, pixi_env: &str, reg: &crate::env::Registry) -> Env {
     if let Some((n, r)) = reg.envs.iter().find(|(n, r)| {
         r.kind == Kind::Pixi
             && r.pixi_env == pixi_env
@@ -199,14 +195,26 @@ pub(crate) fn required_envs(e: &Env) -> BTreeSet<String> {
 }
 
 /// Problems with the companion envs `e` needs, for `staleness`.
-pub(crate) fn issues(e: &Env) -> Vec<String> {
+pub(crate) fn issues(e: &Env, registry: Option<&crate::env::Registry>) -> Result<Vec<String>> {
     if e.companion_of.is_some() || !e.is_pixi() {
-        return vec![];
+        return Ok(vec![]);
     }
-    required_envs(e)
+    let required = required_envs(e);
+    if required.is_empty() {
+        return Ok(vec![]);
+    }
+    let loaded;
+    let registry = match registry {
+        Some(registry) => registry,
+        None => {
+            loaded = load_registry()?;
+            &loaded
+        }
+    };
+    Ok(required
         .iter()
         .filter_map(|env| {
-            let c = companion(e, env);
+            let c = companion_in(e, env, registry);
             let s = image_staleness(&c);
             let what = if s.not_built {
                 "has no image yet"
@@ -224,7 +232,7 @@ pub(crate) fn issues(e: &Env) -> Vec<String> {
                 e.rebuild_hint()
             ))
         })
-        .collect()
+        .collect())
 }
 
 /// After `primary` was built: build the companion envs its tasks need that are missing or
@@ -253,9 +261,11 @@ pub(crate) fn build_required(primary: &Env, o: &RebuildOpts) -> Result<()> {
     let required = required_envs(primary);
     if required.is_empty() {
         note("uses no other pixi environments");
+        return Ok(());
     }
+    let registry = load_registry()?;
     for env in required {
-        let c = companion(primary, &env);
+        let c = companion_in(primary, &env, &registry);
         let s = image_staleness(&c);
         let own = c.companion_of.is_some();
         if force && !own && !needs_build(&s, false) {
@@ -301,23 +311,6 @@ pub(crate) fn build_required(primary: &Env, o: &RebuildOpts) -> Result<()> {
 /// Whether `cvenv rebuild` builds a companion with this staleness.
 fn needs_build(s: &crate::env::Staleness, force: bool) -> bool {
     force || s.not_built || s.changed || s.moved
-}
-
-/// `cvenv share` of `primary`: its companion envs too.
-pub(crate) fn share(primary: &Env, spec: Option<&ShareSpec>) -> Result<()> {
-    for c in existing(primary) {
-        match spec {
-            Some(spec) => {
-                crate::share::apply(&c, spec, true)?;
-                c.set_share(Some(spec.clone()))?;
-                // (to a `shared-install` copy, once recorded as shared)
-                crate::runtime::write_shim_link(&c)?;
-                crate::runtime::write_activate_script(&c)?;
-            }
-            None => crate::share::make_private(&c)?,
-        }
-    }
-    Ok(())
 }
 
 /// Before `primary`'s files are deleted: retire its companions' squashfuse mount points.
