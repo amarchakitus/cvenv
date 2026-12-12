@@ -36,15 +36,14 @@ use std::time::Duration;
 
 mod build;
 mod command;
-mod mount;
+pub(crate) mod mount;
 
 pub(crate) use build::build;
 pub(crate) use command::command;
 pub(crate) use mount::{
-    canon, ensure_mounted, find_fusermount, fuse_major, fuse_mounts_here, inherited_fds,
-    make_enterable, mount_point, mounted_by, private_mounts_allowed, private_mounts_forced,
-    squashfuse_env, state, systemd_user_runtime, timeout_problem, unescape_mount_field, unmount,
-    user_bus_env, MountState, PRIVATE_MOUNT_MODE,
+    canon, ensure_mounted, find_fusermount, fuse_mounts_here, make_enterable, mount_point,
+    mounted_by, private_mounts_allowed, private_mounts_forced, state, timeout_problem, unmount,
+    MountState, PRIVATE_MOUNT_MODE,
 };
 
 /// A dangling build symlink younger than this may belong to a build on another node.

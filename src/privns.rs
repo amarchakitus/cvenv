@@ -119,7 +119,7 @@ fn slurm_job() -> Option<String> {
 /// (`job_container/tmpfs`) or PAM a session (`pam_namespace`). The holder would see another
 /// /tmp than the command, and a command joining it would lose the job's.
 fn usable_systemd() -> Option<PathBuf> {
-    let rt = crate::squash::systemd_user_runtime()?;
+    let rt = crate::squash::mount::systemd_user_runtime()?;
     match user_manager_pid() {
         Some(pid) if ns_inode(&pid, "mnt") != ns_inode("self", "mnt") => None,
         _ => Some(rt), // not found: assume it shares ours
@@ -252,7 +252,7 @@ pub(crate) fn mount(sq: &Path, image: &Path, mnt: &Path, forced: bool) -> Result
     if !forced && !inside && known_unsupported() {
         return Ok(false);
     }
-    if crate::squash::fuse_major(sq) == Some(2) {
+    if crate::squash::mount::fuse_major(sq) == Some(2) {
         return unavailable(format!(
             "{} is built for FUSE 2, which can't take a mounted /dev/fuse",
             sq.display()
@@ -314,7 +314,7 @@ pub(crate) fn probe_from_outside(
     let forced = crate::squash::private_mounts_forced();
     if (!forced && known_unsupported())
         || in_holder_namespace()
-        || crate::squash::fuse_major(sq) == Some(2)
+        || crate::squash::mount::fuse_major(sq) == Some(2)
         || !Path::new("/dev/fuse").exists()
     {
         return false;
@@ -601,7 +601,7 @@ fn start(dir: &Path, runtime: Option<&Path>) -> Result<()> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        crate::squash::user_bus_env(&mut c, rt);
+        crate::squash::mount::user_bus_env(&mut c, rt);
         let out = c.output().context("running systemd-run")?;
         if !out.status.success() {
             bail!(
@@ -614,7 +614,7 @@ fn start(dir: &Path, runtime: Option<&Path>) -> Result<()> {
     let errf = fs::File::create(&log).with_context(|| format!("creating {}", log.display()))?;
     // it outlives the command: it must not hold the caller's pipes (`$(cvenv run ...)`, a test
     // runner's or make's descriptors would never close) or its working directory
-    let inherited = crate::squash::inherited_fds();
+    let inherited = crate::squash::mount::inherited_fds();
     let mut c = Command::new(&exe);
     c.arg(HOLDER_CMD)
         .arg(dir)
@@ -789,7 +789,7 @@ fn fuse_mounts(mountinfo: &str) -> Vec<PathBuf> {
                 .and(f.get(sep + 2))
                 .filter(|&&source| source == "cvenv")
                 .and(f.get(4))
-                .map(|m| PathBuf::from(crate::squash::unescape_mount_field(m)))
+                .map(|m| PathBuf::from(crate::squash::mount::unescape_mount_field(m)))
         })
         .collect()
 }
@@ -1221,7 +1221,7 @@ impl HolderState {
             bail!("mounting failed: {}", std::io::Error::last_os_error());
         }
         let mut cmd = Command::new(sq);
-        crate::squash::squashfuse_env(&mut cmd, sq);
+        crate::squash::mount::squashfuse_env(&mut cmd, sq);
         // (no `-o timeout=`: squashfuse exits at once with it on a mount it didn't make;
         // `unmount_idle` does that)
         cmd.arg("-f")
