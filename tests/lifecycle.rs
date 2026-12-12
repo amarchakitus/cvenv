@@ -290,3 +290,83 @@ fn broken_registry_blocks_creation_before_workspace_changes() {
         assert!(!ctx.store.join("newenv").exists());
     }
 }
+
+#[test]
+fn malformed_descriptor_blocks_creation_before_writing_files() {
+    let ctx = TestCtx::new("invalid-init");
+    ctx.install_fake_pixi();
+    let dir = ctx.store.join("bad");
+    fs::create_dir_all(dir.join(".cvenv")).unwrap();
+    fs::write(dir.join(".cvenv/env.json"), "{").unwrap();
+    let result = ctx.run(&["init", "bad"]);
+    result.assert_fail();
+    assert!(result.stderr.contains("env.json"), "{}", result.stderr);
+    assert!(!ctx.config.join("registry.json").exists());
+    assert!(!dir.join("pixi.toml").exists());
+}
+
+#[test]
+fn malformed_descriptor_blocks_move() {
+    let ctx = TestCtx::new("invalid-existing");
+    let mut spec = SeedEnv::pixi("bad");
+    spec.built = true;
+    let dir = ctx.seed_env(spec);
+    let registry = ctx.config.join("registry.json");
+    let before = fs::read(&registry).unwrap();
+    fs::write(dir.join(".cvenv/env.json"), "{").unwrap();
+    let dest = ctx.work.join("moved");
+    let result = ctx.run(&["move", "bad", dest.to_str().unwrap()]);
+    result.assert_fail();
+    assert!(result.stderr.contains("env.json"), "{}", result.stderr);
+    assert!(dir.is_dir());
+    assert!(!dest.exists());
+    assert_eq!(fs::read(&registry).unwrap(), before);
+}
+
+#[test]
+fn malformed_descriptor_blocks_image_refresh() {
+    let ctx = TestCtx::new("invalid-refresh");
+    for kind in ["pixi", "wrap", "wrap-install"] {
+        let mut spec = SeedEnv::pixi(kind);
+        spec.kind = kind;
+        spec.built = true;
+        let art = ctx.seed_env(spec).join(".cvenv");
+        let metadata = fs::read(art.join("image.json")).unwrap();
+        fs::write(art.join("env.json"), "{").unwrap();
+        let result = ctx.run(&["rebuild", "-n", kind, "--local"]);
+        result.assert_fail();
+        assert!(
+            result.stderr.contains("env.json"),
+            "{kind}: {}",
+            result.stderr
+        );
+        assert_eq!(fs::read(art.join("image.json")).unwrap(), metadata);
+        assert_eq!(fs::read(art.join("image.sif")).unwrap(), b"fake-sif-data");
+    }
+}
+
+#[test]
+fn malformed_registry_allows_descriptor_based_shims_only() {
+    let ctx = TestCtx::new("invalid-shim-registry");
+    let mut spec = SeedEnv::pixi("shared");
+    spec.register = false;
+    spec.built = true;
+    spec.bins = &["pip"];
+    let dir = ctx.seed_env(spec);
+    let registry = ctx.config.join("registry.json");
+    fs::write(&registry, "{").unwrap();
+    let output = ctx
+        .cmd_bin(dir.join(".cvenv/bin/pip"))
+        .args(["install", "numpy"])
+        .output()
+        .unwrap();
+    let result = CmdResult::new("shared pip shim", output);
+    result.assert_fail();
+    assert!(
+        result.stderr.contains("cvenv add --pypi numpy"),
+        "{}",
+        result.stderr
+    );
+    ctx.run(&["register", dir.to_str().unwrap()]).assert_fail();
+    assert_eq!(fs::read(&registry).unwrap(), b"{");
+}
