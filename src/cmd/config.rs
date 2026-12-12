@@ -184,10 +184,11 @@ fn listing(on: bool, config_file: &str, registry: &str, rows: &[(&str, String, S
 pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
     let key = match &action {
         None | Some(ConfigAction::List) => {
+            let cfg = config::load_config();
             let rows: Vec<_> = config::KEYS
                 .iter()
                 .map(|(k, _, _)| {
-                    let (val, src) = match config::value_with_source(k) {
+                    let (val, src) = match config::value_with_source(k, &cfg) {
                         Some((v, src)) => {
                             let src = match src {
                                 config::Source::Env(e) => format!("env {}", e),
