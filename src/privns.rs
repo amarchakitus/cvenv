@@ -573,7 +573,7 @@ fn parse_pong(s: &str) -> Option<(i32, u64)> {
 /// as a process of its own session.
 fn start(dir: &Path, runtime: Option<&Path>) -> Result<()> {
     let exe = config::exe_path();
-    let timeout = crate::squash::mount_timeout().to_string();
+    let timeout = crate::config::mount_timeout().to_string();
     let log = dir.join("holder.log");
     if let Some(rt) = runtime {
         let unit = format!(

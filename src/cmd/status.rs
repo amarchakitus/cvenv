@@ -238,7 +238,7 @@ fn planned_backend(e: &Env) -> Backend {
     if e.kind == Kind::Wrap {
         return Backend::Apptainer;
     }
-    if let Some(b) = config::value("backend").and_then(|v| Backend::parse(&v)) {
+    if let Some(b) = config::backend().ok().flatten() {
         return b;
     }
     if Backend::Apptainer.locate_tool().is_some() {

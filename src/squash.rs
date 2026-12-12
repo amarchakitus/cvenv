@@ -25,7 +25,7 @@
 //! squashfuse is started through `systemd-run --user` (`mount-mode`).
 
 use crate::build::{build_tmp_root, run_logged};
-use crate::config;
+use crate::config::{self, mount_mode, MountMode};
 use crate::env::{
     compute_fingerprint, cuda_requirement, stat_sig, toml_to_string, Backend, Env, Kind, Meta,
 };
@@ -43,9 +43,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub const DEFAULT_MOUNT_TIMEOUT: u64 = 600;
-/// Days a replaced build's mount point is kept (jobs on other nodes may still use it).
-pub const DEFAULT_MOUNT_RETENTION_DAYS: u64 = 14;
 /// A dangling build symlink younger than this may belong to a build on another node.
 const BUILD_LINK_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
 /// Suffix of the marker that retires a mount point: `<id-dir>/<build>.retired`.
@@ -181,12 +178,6 @@ fn squashfuse_help(bin: &Path) -> String {
 /// Whether this squashfuse build knows `-o timeout=N` (idle auto-unmount).
 fn supports_timeout(bin: &Path) -> bool {
     squashfuse_help(bin).contains("timeout=")
-}
-
-pub(crate) fn mount_timeout() -> u64 {
-    config::value("mount-timeout")
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(DEFAULT_MOUNT_TIMEOUT)
 }
 
 // ---------------------------------------------------------------------------
@@ -349,17 +340,6 @@ pub fn unmount(mnt: &Path, lazy: bool) -> bool {
 // mounting
 // ---------------------------------------------------------------------------
 
-/// `mount-mode`. Auto: a private namespace (privns.rs) where that works, else a shared
-/// mount through systemd if the user's instance runs, else directly. Private: only private
-/// namespaces. Systemd, Direct: only shared mounts, started that way.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum MountMode {
-    Auto,
-    Private,
-    Systemd,
-    Direct,
-}
-
 /// Whether `mount-mode` is `private` (private mounts only, no fallback).
 pub(crate) fn private_mounts_forced() -> bool {
     matches!(mount_mode(), Ok(MountMode::Private))
@@ -368,22 +348,6 @@ pub(crate) fn private_mounts_forced() -> bool {
 /// Whether `mount-mode` lets commands mount privately (`auto` or `private`).
 pub(crate) fn private_mounts_allowed() -> bool {
     matches!(mount_mode(), Ok(MountMode::Auto | MountMode::Private))
-}
-
-fn mount_mode() -> Result<MountMode> {
-    match config::value("mount-mode")
-        .map(|v| v.trim().to_lowercase())
-        .as_deref()
-    {
-        None | Some("") | Some("auto") => Ok(MountMode::Auto),
-        Some("systemd") => Ok(MountMode::Systemd),
-        Some("direct") => Ok(MountMode::Direct),
-        Some("private") => Ok(MountMode::Private),
-        Some(o) => bail!(
-            "invalid `mount-mode` setting '{}' (auto, private, systemd or direct)",
-            o
-        ),
-    }
 }
 
 /// The runtime directory of this user's systemd instance, if one is running here.
@@ -421,7 +385,7 @@ fn squashfuse_args(sq: &Path, mnt: &Path, force_nonempty: bool) -> Vec<String> {
         mnt,
         force_nonempty,
         &squashfuse_help(sq),
-        mount_timeout(),
+        config::mount_timeout(),
     )
 }
 
@@ -526,7 +490,7 @@ fn explain_mount_error(e: anyhow::Error, sq: &Path, mnt: &Path) -> anyhow::Error
 
 /// None, or why mounts from this squashfuse never go away by themselves (for `cvenv info`).
 pub fn timeout_problem(sq: &Path) -> Option<String> {
-    (mount_timeout() > 0 && !supports_timeout(sq)).then(|| {
+    (config::mount_timeout() > 0 && !supports_timeout(sq)).then(|| {
         format!(
             "{} has no `-o timeout=`: mounts stay until unmounted",
             sq.display()
@@ -1713,13 +1677,6 @@ pub fn mount_root() -> PathBuf {
         .unwrap_or_else(|| config::store_dir().join(".cvenv-mnt"))
 }
 
-fn retention() -> Duration {
-    let days = config::value("mount-retention")
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_MOUNT_RETENTION_DAYS);
-    Duration::from_secs(days.saturating_mul(86400))
-}
-
 /// Whether the mount point `m` is a replaced build of the env whose builds are in
 /// `<mount-root>/<id>`, under any mount root (an env moved by `share --rebuild` leaves its
 /// older builds under the old one): its parent is named `id`, and a retire marker is next to it.
@@ -1747,7 +1704,7 @@ pub fn retire_mount(mnt: &Path) {
 /// directories (rmdir) that are not mounted on this node, plus leftover build symlinks whose
 /// scratch directory is gone. Safe to run at any time.
 pub fn gc_mount_root(root: &Path) {
-    gc_mount_root_with(root, retention());
+    gc_mount_root_with(root, config::mount_retention());
 }
 
 fn gc_mount_root_with(root: &Path, keep: Duration) {
@@ -2077,7 +2034,7 @@ mod tests {
             .unwrap();
         std::os::unix::fs::symlink(root.path(), id.join("running-build")).unwrap(); // target exists: kept
 
-        let keep = Duration::from_secs(DEFAULT_MOUNT_RETENTION_DAYS * 86400);
+        let keep = Duration::from_secs(config::DEFAULT_MOUNT_RETENTION_DAYS * 86400);
         gc_mount_root_with(&root, keep);
         assert!(!id.join("old-retired").exists() && !id.join("old-retired.retired").exists());
         assert!(id.join("new-retired").is_dir() && id.join("new-retired.retired").exists());
