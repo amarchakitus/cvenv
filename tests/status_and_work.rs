@@ -261,3 +261,60 @@ fn rebuild_slurm_submits_job_escapes_percent_and_records_job_id() {
     assert_eq!(info["building"], true);
     assert_eq!(info["job"], "987654");
 }
+
+#[test]
+fn unbuilt_info_uses_quiet_backend_discovery() {
+    let ctx = TestCtx::new("planned-backend");
+    ctx.seed_env(SeedEnv::pixi("ml"));
+    let mut wrapped = SeedEnv::pixi("wrapped");
+    wrapped.kind = "wrap";
+    ctx.seed_env(wrapped);
+    let shows_sif = |name: &str, backend: &str| {
+        let out = ctx
+            .cvenv()
+            .args(["info", "-n", name])
+            .env("PATH", &ctx.fake_bin)
+            .env("CVENV_BACKEND", backend)
+            .env("CVENV_APPTAINER", "/missing")
+            .output()
+            .unwrap();
+        let r = CmdResult::new("info", out);
+        r.assert_ok();
+        assert!(!r.stderr.contains("searching PATH"));
+        r.stdout.contains("image.sif")
+    };
+    assert!(!shows_sif("ml", "auto"));
+    assert!(shows_sif("wrapped", "auto"));
+    assert!(shows_sif("ml", "apptainer"));
+    ctx.fake_tool("singularity", "#!/bin/sh\nexit 0\n");
+    assert!(shows_sif("ml", "auto"));
+    assert!(!shows_sif("ml", "squashfuse"));
+}
+
+#[test]
+fn directory_beats_active_but_activation_requires_a_project_or_selector() {
+    let ctx = TestCtx::new("selection");
+    ctx.seed_env(SeedEnv::pixi("active"));
+    let here = ctx.seed_env(SeedEnv::pixi("here"));
+    let run = |dir: &std::path::Path, args: &[&str]| {
+        CmdResult::new(
+            "selection",
+            ctx.cvenv()
+                .current_dir(dir)
+                .env("CVENV_ACTIVE", "active")
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    assert_eq!(run(&here, &["info", "--json"]).json()["name"], "here");
+    assert_eq!(run(&ctx.work, &["info", "--json"]).json()["name"], "active");
+    assert_eq!(
+        run(&ctx.work, &["info", "--json", "-n", here.to_str().unwrap()]).json()["name"],
+        "here"
+    );
+    assert!(run(&ctx.work, &["activate"])
+        .assert_fail()
+        .stderr
+        .contains("no env selected"));
+}

@@ -241,13 +241,7 @@ fn planned_backend(e: &Env) -> Backend {
     if let Some(b) = config::value("backend").and_then(|v| Backend::parse(&v)) {
         return b;
     }
-    let configured = config::value("apptainer")
-        .map(|v| crate::util::is_executable(&crate::util::expand(&v)))
-        .unwrap_or(false);
-    if configured
-        || crate::util::which("apptainer").is_some()
-        || crate::util::which("singularity").is_some()
-    {
+    if runtime::locate_apptainer().is_some() {
         Backend::Apptainer
     } else {
         Backend::Squashfuse
@@ -397,7 +391,7 @@ fn companions(e: &Env) -> Vec<CompanionInfo> {
 }
 
 pub(crate) fn cmd_info(name: Option<&str>, json: bool) -> Result<()> {
-    let e = resolve_env(name, true, true)?;
+    let e = resolve_env(name, crate::env::Fallback::DirectoryOrActive)?;
     wrap::note_replaced(&e);
     let i = collect_info(&e);
     if json {

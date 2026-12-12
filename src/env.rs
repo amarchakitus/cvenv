@@ -915,44 +915,54 @@ pub fn valid_name(n: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-/// Pick the env to operate on: explicit name > active env > env containing the cwd.
-pub fn resolve_env(name: Option<&str>, allow_active: bool, allow_cwd: bool) -> Result<Env> {
-    let reg = load_registry()?;
-    if let Some(n) = name {
-        // a path selects an env by its directory (works for envs shared by other users)
-        if n.contains('/') || n == "." || n == ".." {
-            return Env::from_dir(&crate::util::expand(n));
-        }
-        return match reg.envs.get(n) {
-            Some(rec) => Ok(Env::new(n, rec)),
-            None => {
-                let known: Vec<&str> = reg.envs.keys().map(String::as_str).collect();
-                if known.is_empty() {
-                    crate::bail_hint!(
-                        format!("create one with `cvenv init {}`", n),
-                        "unknown env '{}': no envs are registered yet",
-                        n
-                    );
-                }
-                crate::bail_hint!(
-                    format!(
-                        "registered envs: {} (`cvenv envs` lists them)",
-                        known.join(", ")
-                    ),
-                    "unknown env '{}'",
-                    n
-                )
-            }
-        };
+/// Look up an explicit selector without falling back to the current project.
+pub fn resolve_explicit(n: &str) -> Result<Env> {
+    // a path selects an env by its directory (works for envs shared by other users)
+    if n.contains('/') || n == "." || n == ".." {
+        return Env::from_dir(&crate::util::expand(n));
     }
-    let active = if allow_active { active_env(&reg) } else { None };
-    let here = if allow_cwd {
-        std::env::current_dir()
-            .ok()
-            .and_then(|cwd| env_for_dir(&cwd, &reg))
-    } else {
-        None
+    let reg = load_registry()?;
+    match reg.envs.get(n) {
+        Some(rec) => Ok(Env::new(n, rec)),
+        None => {
+            let known: Vec<&str> = reg.envs.keys().map(String::as_str).collect();
+            if known.is_empty() {
+                crate::bail_hint!(
+                    format!("create one with `cvenv init {}`", n),
+                    "unknown env '{}': no envs are registered yet",
+                    n
+                );
+            }
+            crate::bail_hint!(
+                format!(
+                    "registered envs: {} (`cvenv envs` lists them)",
+                    known.join(", ")
+                ),
+                "unknown env '{}'",
+                n
+            )
+        }
+    }
+}
+
+pub enum Fallback {
+    DirectoryOnly,
+    DirectoryOrActive,
+}
+
+/// Prefer an explicit selector, then the current directory, then an active shell.
+pub fn resolve_env(name: Option<&str>, fallback: Fallback) -> Result<Env> {
+    if let Some(n) = name {
+        return resolve_explicit(n);
+    }
+    let reg = load_registry()?;
+    let active = match fallback {
+        Fallback::DirectoryOnly => None,
+        Fallback::DirectoryOrActive => active_env(&reg),
     };
+    let here = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| env_for_dir(&cwd, &reg));
     match (active, here) {
         // the directory's env wins, as with pixi or uv: `cvenv add` in a project edits it
         (Some(a), Some(h)) => {
