@@ -6,6 +6,7 @@
 //! be told how to compress (and can't read zstd), so its images stay gzip.
 
 use crate::config;
+use crate::env::Backend;
 use crate::util::{info, realpath, warn, which};
 use std::collections::BTreeMap;
 use std::fs;
@@ -81,7 +82,7 @@ enum Reader {
 /// The compression of a new squashfuse-backend image (packed with `mksquashfs`).
 pub fn for_squashfuse(mksquashfs: &Path) -> Compression {
     setting().unwrap_or_else(|| {
-        let reader = crate::squash::locate_squashfuse().map(Reader::Squashfuse);
+        let reader = Backend::Squashfuse.locate_tool().map(Reader::Squashfuse);
         auto(mksquashfs, reader.as_ref())
     })
 }
@@ -222,14 +223,14 @@ pub fn for_slurm_job(
         crate::env::Backend::Squashfuse => {
             // without the tools here, this node can't tell
             let mk = crate::wrap::find_mksquashfs().ok()?;
-            let sq = crate::squash::locate_squashfuse()?;
+            let sq = Backend::Squashfuse.locate_tool()?;
             match auto(&mk, Some(&Reader::Squashfuse(sq))) {
                 Compression::Gzip => gzip("this node's squashfuse can't read zstd images"),
                 _ => None,
             }
         }
         crate::env::Backend::Apptainer => {
-            let app = crate::runtime::locate_apptainer()?;
+            let app = Backend::Apptainer.locate_tool()?;
             if user_decides(user_args) {
                 return None;
             }
@@ -251,11 +252,11 @@ pub fn for_slurm_job(
 pub fn auto_summary() -> String {
     let mk = crate::wrap::find_mksquashfs().ok();
     let mut parts = vec![];
-    if let (Some(mk), Some(sq)) = (&mk, crate::squash::locate_squashfuse()) {
+    if let (Some(mk), Some(sq)) = (&mk, Backend::Squashfuse.locate_tool()) {
         let c = auto(mk, Some(&Reader::Squashfuse(sq)));
         parts.push(format!("{} for squashfuse", c.name()));
     }
-    if let Some(app) = crate::runtime::locate_apptainer() {
+    if let Some(app) = Backend::Apptainer.locate_tool() {
         let args: Vec<String> = config::value("build-apptainer-args")
             .map(|a| crate::util::split_shell_words(&a))
             .unwrap_or_default();

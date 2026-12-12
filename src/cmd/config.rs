@@ -1,8 +1,8 @@
 //! `cvenv config`.
 
 use crate::config;
-use crate::runtime::{apptainer_conf, locate_apptainer};
-use crate::squash::locate_squashfuse;
+use crate::env::Backend;
+use crate::runtime::apptainer_conf;
 use crate::util::{expand, info, is_executable, stdout_is_tty, tilde};
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
@@ -33,16 +33,25 @@ fn default_of(key: &str) -> (String, bool) {
     };
     let fixed = |s: String| (s, false);
     match key {
-        "apptainer" => found(locate_apptainer()),
-        "squashfuse" => found(locate_squashfuse()),
+        "apptainer" => found(Backend::Apptainer.locate_tool()),
+        "squashfuse" => found(Backend::Squashfuse.locate_tool()),
         "pixi" => found(crate::runtime::find_pixi().ok()),
-        "apptainer-conf" => found(locate_apptainer().and_then(|a| apptainer_conf(&a))),
+        "apptainer-conf" => found(
+            Backend::Apptainer
+                .locate_tool()
+                .and_then(|a| apptainer_conf(&a)),
+        ),
         // a built env keeps its backend
-        "backend" => fixed(match (locate_apptainer(), locate_squashfuse()) {
-            (Some(_), _) => "auto (new envs: apptainer on this node)".into(),
-            (None, Some(_)) => "auto (new envs: squashfuse on this node)".into(),
-            (None, None) => "auto (neither apptainer nor squashfuse found)".into(),
-        }),
+        "backend" => fixed(
+            match (
+                Backend::Apptainer.locate_tool(),
+                Backend::Squashfuse.locate_tool(),
+            ) {
+                (Some(_), _) => "auto (new envs: apptainer on this node)".into(),
+                (None, Some(_)) => "auto (new envs: squashfuse on this node)".into(),
+                (None, None) => "auto (neither apptainer nor squashfuse found)".into(),
+            },
+        ),
         "compression" => fixed(crate::compression::auto_summary()),
         "mount-mode" => fixed({
             let shared = if crate::squash::systemd_user_runtime().is_some() {

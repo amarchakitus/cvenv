@@ -241,7 +241,7 @@ fn planned_backend(e: &Env) -> Backend {
     if let Some(b) = config::value("backend").and_then(|v| Backend::parse(&v)) {
         return b;
     }
-    if runtime::locate_apptainer().is_some() {
+    if Backend::Apptainer.locate_tool().is_some() {
         Backend::Apptainer
     } else {
         Backend::Squashfuse
@@ -268,7 +268,9 @@ fn collect_info(e: &Env) -> Info {
         None => (None, None),
     };
     let building = job.is_some() || build::build_lock_held(e);
-    let sq = squashfuse.then(|| squash::find_squashfuse().ok()).flatten();
+    let sq = squashfuse
+        .then(|| Backend::Squashfuse.require_tool().ok())
+        .flatten();
     let timeout_problem = sq.as_deref().and_then(squash::timeout_problem);
     let mount = squashfuse.then(|| match squash::mount_point(e) {
         Ok(Some(mp)) => {

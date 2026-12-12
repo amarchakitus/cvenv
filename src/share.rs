@@ -1126,7 +1126,7 @@ fn blocked_problem(dirs: &[PathBuf], aud: &Audience) -> Option<(String, String)>
 /// `update`: bring the `shared-install` copy up to date first (`cvenv share`); else look at it
 /// as it is (`--check` changes nothing; a copy that doesn't exist yet would be made readable).
 fn shared_tools(update: bool, planned: Option<&Path>) -> (PathBuf, Option<PathBuf>) {
-    let own_sq = || squash::find_squashfuse().ok();
+    let own_sq = || Backend::Squashfuse.require_tool().ok();
     // the copy `sync_shared_install` makes in the copy dir `d` of a squashfuse installation.sh
     // unpacked
     let copied_sq = |d: &Path| {
