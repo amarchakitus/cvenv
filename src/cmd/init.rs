@@ -9,23 +9,62 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn cmd_init(
-    name_arg: &str,
+#[derive(clap::Args)]
+pub(crate) struct InitOpts {
+    /// Env name, or a project directory (`.`, `~/proj`, `path/to/dir`): the manifest
+    /// goes there, the images to <store>/NAME
+    name: String,
+    /// Env name for a project directory (default: the directory's name)
+    #[arg(long = "name", value_name = "NAME")]
     env_name: Option<String>,
+    /// Env directory holding the images (default: <store>/NAME)
+    #[arg(long)]
     path: Option<String>,
+    /// Create a git repository: default for new manifests outside the store
+    #[arg(long, value_parser = ["git", "none"])]
     vcs: Option<String>,
+    /// Register an existing pixi.toml/pyproject.toml (or its directory)
+    #[arg(long)]
     manifest: Option<String>,
+    /// pixi environment to build (default: "default")
+    #[arg(long)]
     pixi_env: Option<String>,
-    channels: Vec<String>,
-    platforms: Vec<String>,
+    /// Channel for a new manifest (repeatable; default conda-forge)
+    #[arg(short, long)]
+    channel: Vec<String>,
+    /// Platform for a new manifest (repeatable; default: this machine's, e.g. linux-64)
+    #[arg(short, long)]
+    platform: Vec<String>,
+    /// Add `[system-requirements] cuda = VER` (needed to resolve GPU builds)
+    #[arg(long)]
     cuda: Option<String>,
+    /// Create the manifest from a conda environment.yml or a pip requirements.txt
+    #[arg(long = "import", value_name = "FILE")]
     import: Option<String>,
+    /// Python version for --import requirements.txt (default 3.12)
+    #[arg(long)]
     python: Option<String>,
+    /// Packages to add to a new manifest
     packages: Vec<String>,
-) -> Result<()> {
+}
+
+pub(crate) fn cmd_init(opts: InitOpts) -> Result<()> {
+    let InitOpts {
+        name: name_arg,
+        env_name,
+        path,
+        vcs,
+        manifest,
+        pixi_env,
+        channel: channels,
+        platform: platforms,
+        cuda,
+        import,
+        python,
+        packages,
+    } = opts;
     // `cvenv init .`: a project directory instead of a name (like `uv init .`)
-    let project = looks_like_path(name_arg).then(|| expand(name_arg));
+    let project = looks_like_path(&name_arg).then(|| expand(&name_arg));
     let name = match (&project, env_name) {
         (Some(_), _) if manifest.is_some() => {
             bail!("--manifest can't be combined with a project directory (it is the manifest)")
@@ -40,7 +79,7 @@ pub(crate) fn cmd_init(
         (None, Some(_)) => {
             bail!("--name is only for `cvenv init DIR`; the env name is the first argument")
         }
-        (None, None) => name_arg.to_string(),
+        (None, None) => name_arg,
     };
     let name = name.as_str();
     if vcs.as_deref() == Some("git") && util::which("git").is_none() {

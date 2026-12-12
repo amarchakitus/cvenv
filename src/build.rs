@@ -1002,19 +1002,39 @@ pub fn build_lock_held(env: &Env) -> bool {
     }
 }
 
-/// How `cvenv rebuild` was asked to build.
-#[derive(Default)]
-pub struct RebuildOpts {
+#[derive(clap::Args, Default)]
+pub(crate) struct RebuildOpts {
+    /// Re-solve dependencies (`pixi update`) before installing
+    #[arg(long)]
     pub update: bool,
+    /// Use a fresh, temporary package cache (implies --companions)
+    #[arg(long)]
     pub no_cache: bool,
-    /// rebuild the companion envs even if they are up to date (implied by `no_cache`)
+    /// Also rebuild the images of the other pixi environments the env's tasks use, even if
+    /// they are up to date
+    #[arg(long)]
     pub companions: bool,
+    /// Build in a Slurm batch job (default when `rebuild-mode = slurm`)
+    #[arg(long, conflicts_with = "local")]
     pub slurm: bool,
+    /// Build right here, even if `rebuild-mode = slurm`
+    #[arg(long)]
     pub local: bool,
+    /// Extra sbatch arguments (added after the `slurm-args` config)
+    #[arg(long, value_name = "ARGS", allow_hyphen_values = true)]
     pub slurm_args: Option<String>,
+    /// With --slurm: wait for the job to finish (sbatch --wait)
+    #[arg(long)]
     pub wait: bool,
+    /// Start from the current image and only install what changed (falls back to a
+    /// full build when that's not possible)
+    #[arg(long)]
     pub incremental: bool,
+    /// apptainer or squashfuse (default: the `backend` setting, else the env's current
+    /// backend, else auto-detection)
+    #[arg(long, value_parser = crate::parse_backend)]
     pub backend: Option<Backend>,
+    #[arg(long, hide = true)]
     pub keep_build_dir: bool,
 }
 

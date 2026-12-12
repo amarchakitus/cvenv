@@ -448,22 +448,37 @@ pub(crate) fn cmd_register(path: &str, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// What `cvenv share` was asked to do besides sharing.
+#[derive(clap::Args)]
 pub(crate) struct ShareOpts {
-    pub check_only: bool,
-    pub rebuild: bool,
-    pub force: bool,
+    env: String,
+    /// Also make it readable by everyone (o+rX)
+    #[arg(long)]
+    world: bool,
+    /// Change the group of the env's files first (chgrp -R)
+    #[arg(long)]
+    group: Option<String>,
+    /// Leave write permissions as they are (by default the group, and with --world
+    /// everyone else, can read and run the env but not change it)
+    #[arg(long)]
+    writable: bool,
+    /// Undo sharing: make the env private again and stop re-applying it after rebuilds
+    #[arg(long, conflicts_with_all = ["world", "group", "writable", "check", "rebuild", "force"])]
+    private: bool,
+    /// Only check whether they could use the env (changes nothing)
+    #[arg(long)]
+    check: bool,
+    /// Rebuild the env first if they can't reach its mount point (it moves under the
+    /// current mount-root)
+    #[arg(long, conflicts_with = "check")]
+    rebuild: bool,
+    /// Share even if the checks say they couldn't use the env (they only know the group,
+    /// not the other groups its members are in)
+    #[arg(long, conflicts_with = "check")]
+    force: bool,
 }
 
-pub(crate) fn cmd_share(
-    sel: &str,
-    world: bool,
-    group: Option<&str>,
-    writable: bool,
-    private: bool,
-    o: ShareOpts,
-) -> Result<()> {
-    let e = env::resolve_explicit(sel)?;
+pub(crate) fn cmd_share(o: ShareOpts) -> Result<()> {
+    let e = env::resolve_explicit(&o.env)?;
     if e.unregistered || !e.is_owner() {
         bail!(
             "env '{}' belongs to another user (or isn't registered); only its owner can share it",
@@ -477,14 +492,14 @@ pub(crate) fn cmd_share(
              doesn't map all your groups"
         );
     }
-    if private {
+    if o.private {
         share::make_private(&e)?;
         return crate::companion::share(&e, None);
     }
     let spec = env::ShareSpec {
-        group: group.map(String::from),
-        world,
-        read_only: !writable,
+        group: o.group,
+        world: o.world,
+        read_only: !o.writable,
     };
     let aud = share::audience(&e, &spec)?;
     // Everything is checked before anything changes (config, the `shared-install` copy, a
@@ -512,8 +527,7 @@ pub(crate) fn cmd_share(
             && b.iter()
                 .all(|w| [share::MOUNT_POINT, share::COMPANION_MOUNT_POINT].contains(w))
     };
-    let rebuild_now =
-        o.rebuild && !o.check_only && e.kind != Kind::WrapInstall && only_mounts(&checks);
+    let rebuild_now = o.rebuild && !o.check && e.kind != Kind::WrapInstall && only_mounts(&checks);
     if o.rebuild && e.kind == Kind::WrapInstall {
         warn("--rebuild can't move a wrap-install env's mount point (its original tree)");
     }
@@ -530,7 +544,7 @@ pub(crate) fn cmd_share(
         }
     }
     let report = |checks: &[share::Check]| {
-        if o.check_only {
+        if o.check {
             for c in checks {
                 println!(
                     "{:<8} {}: {}",
@@ -556,7 +570,7 @@ pub(crate) fn cmd_share(
         report(&checks);
         let problems = blocking(&checks).len();
         if problems > 0 && !o.force {
-            let what = if o.check_only {
+            let what = if o.check {
                 "they couldn't use it"
             } else {
                 "nothing was changed"
@@ -575,7 +589,7 @@ pub(crate) fn cmd_share(
                 what
             );
         }
-        if o.check_only {
+        if o.check {
             if let Some(dir) = &planned {
                 info(&format!(
                     "{} can't run this cvenv: `cvenv share` would keep a copy for them in {} \
