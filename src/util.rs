@@ -704,6 +704,56 @@ pub(crate) fn which(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Run `cmd` (stdin closed) and collect its output, killing it after `timeout`: None if it
+/// didn't finish in time or couldn't start. The output counts towards the timeout too: a
+/// process the command left behind may keep its pipes open.
+pub(crate) fn output_within(
+    cmd: &mut Command,
+    timeout: std::time::Duration,
+) -> Option<std::process::Output> {
+    fn read_to_end_on_thread(
+        r: Option<impl Read + Send + 'static>,
+    ) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Some(mut r) = r {
+            std::thread::spawn(move || {
+                let mut buf = vec![];
+                let _ = r.read_to_end(&mut buf);
+                let _ = tx.send(buf);
+            });
+        }
+        rx
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let stdout = read_to_end_on_thread(child.stdout.take());
+    let stderr = read_to_end_on_thread(child.stderr.take());
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let left = || deadline.saturating_duration_since(std::time::Instant::now());
+    Some(std::process::Output {
+        status,
+        stdout: stdout.recv_timeout(left()).ok()?,
+        stderr: stderr.recv_timeout(left()).ok()?,
+    })
+}
+
 pub(crate) fn is_writable(p: &Path) -> bool {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -821,6 +871,28 @@ mod tests {
         fs::write(&real, "").unwrap();
         assert!(same_path(&via_link, &real));
         assert!(!same_path(&real, &d.join("real/other/pixi.toml")));
+    }
+
+    #[test]
+    fn output_within_keeps_to_its_timeout() {
+        let run = |script: &str| {
+            let t0 = std::time::Instant::now();
+            let out = output_within(
+                Command::new("sh").args(["-c", script]),
+                std::time::Duration::from_millis(500),
+            );
+            assert!(t0.elapsed() < std::time::Duration::from_secs(3), "{script}");
+            out
+        };
+        let out = run("echo out; echo err >&2; exit 3").unwrap();
+        assert_eq!(out.status.code(), Some(3));
+        assert_eq!(
+            (&out.stdout[..], &out.stderr[..]),
+            (&b"out\n"[..], &b"err\n"[..])
+        );
+        assert!(run("sleep 5").is_none());
+        // exits at once, but what it left behind holds the pipes
+        assert!(run("sleep 5 & echo started").is_none());
     }
 
     #[test]
