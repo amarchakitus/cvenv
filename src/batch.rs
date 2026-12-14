@@ -30,6 +30,8 @@ struct Spec {
     submit: &'static str,
     /// reports a job's state
     status: &'static str,
+    /// cancels a job
+    cancel: &'static str,
     /// the setting with the user's submit arguments
     args_key: &'static str,
     /// the job's id, inside the job
@@ -45,6 +47,7 @@ const SLURM: Spec = Spec {
     key: "slurm",
     submit: "sbatch",
     status: "squeue",
+    cancel: "scancel",
     args_key: "slurm-args",
     job_var: "SLURM_JOB_ID",
     name_directive: "#SBATCH --job-name",
@@ -56,6 +59,7 @@ const PBS: Spec = Spec {
     key: "pbs",
     submit: "qsub",
     status: "qstat",
+    cancel: "qdel",
     args_key: "pbs-args",
     job_var: "PBS_JOBID",
     name_directive: "#PBS -N",
@@ -139,12 +143,58 @@ fn log_name(job: &str) -> String {
     format!("build-{}.log", job)
 }
 
+/// How many batch build logs an env keeps: every batch build adds one.
+const JOB_LOGS_KEPT: usize = 5;
+
+/// The log of the env's build job `job` (there once the job has started).
+pub(crate) fn job_log(env: &Env, job: &str) -> PathBuf {
+    env.art().join(log_name(job))
+}
+
+/// Wait until the env's build job `job` has started its log (true), or has left the scheduler
+/// without one (false). The log is looked for every second, the scheduler asked every
+/// `JOB_POLL`.
+pub(crate) fn wait_for_job_log(env: &Env, job: &str) -> bool {
+    let log = job_log(env, job);
+    let mut asked = std::time::Instant::now();
+    loop {
+        if log.exists() {
+            return true;
+        }
+        if asked.elapsed() >= JOB_POLL {
+            if build_job(env).is_none_or(|j| j.id != job) {
+                return log.exists();
+            }
+            asked = std::time::Instant::now();
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+/// The env's batch build logs, newest first.
+pub(crate) fn job_logs(env: &Env) -> Vec<PathBuf> {
+    let Ok(dir) = fs::read_dir(env.art()) else {
+        return vec![];
+    };
+    let mut logs: Vec<(std::time::SystemTime, PathBuf)> = dir
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            n.starts_with("build-") && n.ends_with(".log")
+        })
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    logs.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+    logs.into_iter().map(|(_, p)| p).collect()
+}
+
 /// How a PBS job script ends its log: with this and cvenv's exit status. Waiting reads it
 /// there, as PBS servers need not keep finished jobs (`qstat -x`).
 const EXIT_MARKER: &str = "cvenv: build job exit status";
 
-/// How often `--wait` asks qstat about a PBS job.
-const PBS_POLL: std::time::Duration = std::time::Duration::from_secs(15);
+/// How often cvenv asks the scheduler about a job it waits for (`--wait` on PBS, `cvenv log -f`).
+const JOB_POLL: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[derive(Debug, PartialEq, Eq)]
 enum JobState {
@@ -240,6 +290,7 @@ pub(crate) struct BuildJob {
     /// as the scheduler names it ("PENDING", "RUNNING", ...)
     pub(crate) state: String,
     pub(crate) queued: bool,
+    sched: Scheduler,
 }
 
 /// The env's build job, if one is still queued or running. Forgets a job (removes its job
@@ -259,7 +310,12 @@ pub(crate) fn build_job(env: &Env) -> Option<BuildJob> {
                 return None;
             }
         };
-        Some(BuildJob { id, state, queued })
+        Some(BuildJob {
+            id,
+            state,
+            queued,
+            sched: s,
+        })
     })
 }
 
@@ -535,16 +591,44 @@ fn submit_args(
 /// Record the submitted build job `job` (marking the env as building) and say where it logs.
 fn record_job(sched: Scheduler, env: &Env, job: &str, wait: bool) {
     let _ = fs::write(sched.job_file(env), format!("{}\n", job));
-    let log = env.art().join(log_name(job));
+    let log = job_log(env, job);
+    // the older logs are all of finished jobs (one build of an env at a time)
+    for old in job_logs(env)
+        .into_iter()
+        .filter(|p| *p != log)
+        .skip(JOB_LOGS_KEPT - 1)
+    {
+        let _ = fs::remove_file(old);
+    }
     info(&format!("job {} submitted; log: {}", job, log.display()));
     if wait {
         info("waiting for the job to finish (Ctrl-C stops waiting; the job keeps running)");
     } else {
         info(&format!(
-            "follow it with: tail -f {}   (`cvenv envs` shows 'building' meanwhile)",
-            log.display()
+            "follow it with `cvenv log --env {} -f` (`cvenv envs` shows 'building' meanwhile)",
+            q(&env.name)
         ));
     }
+}
+
+/// `cvenv rebuild --cancel`: cancel the env's queued or running build job.
+pub(crate) fn cancel(env: &Env) -> Result<()> {
+    crate::build::require_owner(env)?;
+    let Some(job) = build_job(env) else {
+        bail!("env '{}' has no queued or running build job", env.name);
+    };
+    let tool = job.sched.spec().cancel;
+    let status = Command::new(job.sched.tool(tool))
+        .arg(&job.id)
+        .stdin(Stdio::null())
+        .status()
+        .with_context(|| format!("running {}", tool))?;
+    if !status.success() {
+        bail!("{} failed for job {} ({})", tool, job.id, status);
+    }
+    let _ = fs::remove_file(job.sched.job_file(env));
+    info(&format!("cancelled build job {}", job.id));
+    Ok(())
 }
 
 /// Submit with sbatch and record the job; with `wait`, return once it has finished.
@@ -607,7 +691,7 @@ fn run_qsub(env: &Env, qsub: &Path, args: &[String], wait: bool) -> Result<()> {
             stdout.trim()
         );
     };
-    release_pbs_job(job, &env.art().join(log_name(job)))?;
+    release_pbs_job(job, &job_log(env, job))?;
     record_job(Scheduler::Pbs, env, job, wait);
     if wait {
         wait_for_pbs_job(env, job)?;
@@ -630,12 +714,12 @@ fn wait_for_pbs_job(env: &Env, job: &str) -> Result<()> {
     loop {
         match Scheduler::Pbs.query(job) {
             Some(JobState::Done) => break,
-            Some(_) => std::thread::sleep(PBS_POLL),
+            Some(_) => std::thread::sleep(JOB_POLL),
             None => bail!("can't run qstat to wait for job {}", job),
         }
     }
     let _ = fs::remove_file(Scheduler::Pbs.job_file(env));
-    let log = env.art().join(log_name(job));
+    let log = job_log(env, job);
     let status = fs::read_to_string(&log).ok().and_then(|text| {
         text.lines()
             .rev()

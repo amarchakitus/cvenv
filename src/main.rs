@@ -119,6 +119,7 @@ Use `cvenv help <command>` for more information on a command.
         rows(&[
             "envs",
             "info",
+            "log",
             "wrap",
             "wrap-install",
             "move",
@@ -182,6 +183,14 @@ enum Cmd {
         /// Print JSON (sizes in bytes) instead of a table
         #[arg(long)]
         json: bool,
+    },
+    /// Show the env's latest build log (`-f` follows it)
+    Log {
+        #[arg(long, short = 'n')]
+        env: Option<String>,
+        /// Keep showing what is added to it (Ctrl-C stops)
+        #[arg(long, short = 'f')]
+        follow: bool,
     },
     /// Show details about an env
     Info {
@@ -338,6 +347,7 @@ fn dispatch(argv: &[String]) -> Result<()> {
         Cmd::Share(opts) => cmd_share(opts),
         Cmd::Envs { json } => cmd_envs(json),
         Cmd::Info { env, json } => cmd_info(env.as_deref(), json),
+        Cmd::Log { env, follow } => cmd::status::cmd_log(env.as_deref(), follow),
         Cmd::Rebuild { env, opts } => {
             let e = resolve_env(env.as_deref(), crate::env::Fallback::DirectoryOrActive)?;
             build::rebuild(&e, &opts)

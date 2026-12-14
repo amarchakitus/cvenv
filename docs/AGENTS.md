@@ -46,7 +46,7 @@ Print this guide any time: `cvenv agent-guide`.
 | Env status `stale` | `cvenv rebuild --env NAME` (manifest/lock changed since build) |
 | Env status `not built` | `cvenv rebuild --env NAME` |
 | Env status `moved` | moved since the build and it has pixi tasks or editable/path deps: rebuild (`cvenv move` rebuilds envs with tasks itself); other moved envs show `ok` |
-| Status `queued (job N)` / `building (job N)` | a batch build is in progress; wait, check `<env>/.cvenv/build-N.log` |
+| Status `queued (job N)` / `building (job N)` | a batch build is in progress; wait, follow it with `cvenv log --env NAME -f`, or cancel it with `cvenv rebuild --env NAME --cancel` |
 | Need a GPU | run inside a GPU Slurm or PBS allocation; `--nv` is added automatically when `/dev/nvidia*` exists |
 | Project already has a `pixi.toml`/`pyproject.toml` | `cvenv init /path/to/project` (env named after the directory) or `cvenv init NAME --manifest /path/to/project`; image goes to `<store>/NAME/.cvenv/` |
 | New env for the current project | `cvenv init . python=3.12 pkg1` (pixi.toml here, image in `<store>/<dir name>`); creates a git repo unless already inside one; `--vcs none` to skip |
@@ -75,6 +75,8 @@ cvenv init NAME --path /some/dir python=3.12 # custom location
 cvenv init . python=3.12                     # project dir: pixi.toml (+ git repo) here, image in <store>/<dir name>
 cvenv rebuild --env NAME                     # local build (~1 min for small envs)
 cvenv rebuild --env NAME --batch --wait      # build as a batch job (Slurm or PBS), block until done (exit code = job result)
+cvenv log --env NAME [-f]                    # the latest build log, local or batch (-f follows it)
+cvenv rebuild --env NAME --cancel            # cancel a queued or running batch build
 cvenv rebuild --env NAME --incremental       # only install what changed (combinable with --batch)
 cvenv init NAME --import environment.yml     # or requirements.txt [--python 3.12]
 
@@ -166,7 +168,7 @@ for shim use, `up_to_date`, `issues`), `cvenv envs --json` (one object per env; 
 <env>/.cvenv/image-*.sqfs  # the environment, squashfuse backend
 <store>/.cvenv-mnt/        # squashfuse mount points (empty directories; managed by cvenv)
 <env>/.cvenv/bin/          # shims (python, ...): symlinks to the cvenv binary
-<env>/.cvenv/build.log     # last local build log; build-<jobid>.log for batch builds
+<env>/.cvenv/build.log     # last local build log; build-<jobid>.log for batch builds (the newest 5 are kept); `cvenv log` shows the latest
 <env>/.cvenv/packages.txt  # `pixi list` of the image
 <env>/.cvenv/.gitignore    # `*`: .cvenv/ keeps itself out of git
 ~/.config/cvenv/config.json   # settings (cvenv config); registry.json: env name -> path
@@ -203,7 +205,7 @@ builds (node-local, in `build-tmpdir`).
 | `sets \`detached-environments\`` | the project's `.pixi/config.toml` would install outside the image; move the setting to `~/.pixi/config.toml` |
 | `incremental build not possible (...)` | informational; a full build runs instead |
 | `has not been built yet` | `cvenv rebuild --env NAME` |
-| build fails | read `<env>/.cvenv/build.log` (or `build-<jobid>.log`); usual causes: bad package name/version spec, solver conflict, no network on the build node |
+| build fails | read the log (`cvenv log --env NAME`); usual causes: bad package name/version spec, solver conflict, no network on the build node |
 | `Virtual package '__cuda' does not match` | env needs `[system-requirements] cuda = "12.x"` (`cvenv init --cuda`) |
 | `sbatch failed` / account errors | `cvenv config get slurm-args`; pass `--batch-args "-A ACCOUNT -p PARTITION"` |
 | `qsub failed` / account or queue errors | `cvenv config get pbs-args`; pass `--batch-args "-A ACCOUNT -q QUEUE"` |

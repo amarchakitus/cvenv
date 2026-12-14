@@ -9,7 +9,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `cvenv log [-f]` shows (or follows) an env's latest build log, local or batch; for a queued
+  batch build, `-f` waits for it to start.
+- `cvenv rebuild --cancel` cancels the env's queued or running batch build (`scancel` or `qdel`).
 - A guide to sharing envs within a lab group, with common issues: [docs/sharing.md](docs/sharing.md).
+
+### Changed
+
+- Batch builds keep an env's newest 5 build logs and remove older ones, which would otherwise
+  pile up (one file per build).
 
 ## [0.11.1] - 2026-12-14
 

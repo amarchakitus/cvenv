@@ -7,7 +7,8 @@ cvenv info --env NAME                   # status, backend, staleness reasons
 cvenv list --env NAME PKG               # installed version and the index/channel it came from
 cvenv run --env NAME env | sort         # environment variables as seen inside the env
 CVENV_DEBUG=1 cvenv run --env NAME CMD  # the exact container/mount command
-less <env>/.cvenv/build.log             # last local build; build-<jobid>.log for batch builds
+cvenv log --env NAME                    # latest build log, local or batch (-f follows it); the files are
+                                        # <env>/.cvenv/build.log and build-<jobid>.log (newest 5 kept)
 ```
 
 Errors are often followed by a `cvenv: hint:` line with the fix. Use `cvenv --help` for a
