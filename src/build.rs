@@ -992,65 +992,42 @@ impl BuildOpts {
 pub(crate) struct RebuildOpts {
     #[command(flatten)]
     pub build: BuildOpts,
-    /// Build in a Slurm batch job (default when `rebuild-mode = slurm`)
-    #[arg(long, conflicts_with_all = ["local", "pbs"])]
-    pub slurm: bool,
-    /// Build in a PBS batch job (default when `rebuild-mode = pbs`)
+    /// Build in a batch job of the cluster's job scheduler, Slurm or PBS (default when
+    /// `rebuild-mode = batch`)
     #[arg(long, conflicts_with = "local")]
-    pub pbs: bool,
-    /// Build right here, even if `rebuild-mode` is slurm or pbs
+    pub batch: bool,
+    /// Build right here, even if `rebuild-mode = batch`
     #[arg(long)]
     pub local: bool,
-    /// Extra sbatch arguments (added after the `slurm-args` config)
-    #[arg(
-        long,
-        value_name = "ARGS",
-        allow_hyphen_values = true,
-        conflicts_with = "pbs"
-    )]
-    pub slurm_args: Option<String>,
-    /// Extra qsub arguments (added after the `pbs-args` config)
-    #[arg(
-        long,
-        value_name = "ARGS",
-        allow_hyphen_values = true,
-        conflicts_with = "slurm"
-    )]
-    pub pbs_args: Option<String>,
-    /// With --slurm or --pbs: wait for the job to finish
+    /// Extra job scheduler arguments (added after the `slurm-args` or `pbs-args` setting)
+    #[arg(long, value_name = "ARGS", allow_hyphen_values = true)]
+    pub batch_args: Option<String>,
+    /// With --batch: wait for the job to finish
     #[arg(long)]
     pub wait: bool,
 }
 
-/// `cvenv rebuild`: here, or in a batch job (`--slurm`/`--pbs`, or `rebuild-mode` outside a
+/// `cvenv rebuild`: here, or as a batch job (`--batch`, or `rebuild-mode = batch` outside a
 /// job).
 pub(crate) fn rebuild(env: &Env, o: &RebuildOpts) -> Result<()> {
-    use crate::batch::Scheduler;
-    let mode = config::value("rebuild-mode");
-    // inside a job (e.g. the submitted build itself) always build locally
-    let in_job = crate::batch::current_job().is_some();
-    let sched = if o.slurm {
-        Some(Scheduler::Slurm)
-    } else if o.pbs {
-        Some(Scheduler::Pbs)
-    } else if o.local || in_job {
-        None
-    } else {
-        mode.as_deref().and_then(Scheduler::parse)
-    };
-    if let Some(s) = sched {
-        return crate::batch::submit(s, env, o);
+    if o.batch {
+        return crate::batch::submit(env, o);
     }
-    // a tip until the user has chosen where builds run
-    if !in_job && !o.local && mode.is_none() {
-        if let Some(s) = crate::batch::available() {
-            info(&format!(
-                "building on this node (`--{}` builds in a job; set the default with `cvenv config set rebuild-mode`)",
-                s.key()
-            ));
+    // inside a job (e.g. the submitted build itself) always build here
+    if o.local || crate::batch::current_job().is_some() {
+        return rebuild_here(env, &o.build);
+    }
+    match config::rebuild_mode()? {
+        Some(config::RebuildMode::Batch) => crate::batch::submit(env, o),
+        Some(config::RebuildMode::Local) => rebuild_here(env, &o.build),
+        None => {
+            // a tip until the user has chosen where builds run
+            if crate::batch::scheduler_installed() {
+                info("building on this node (`--batch` builds in a batch job; set the default with `cvenv config set rebuild-mode`)");
+            }
+            rebuild_here(env, &o.build)
         }
     }
-    rebuild_here(env, &o.build)
 }
 
 /// Build `env` on this node, with the images of the other pixi environments its tasks run in.

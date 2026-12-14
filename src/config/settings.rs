@@ -132,19 +132,19 @@ pub(crate) const KEYS: &[Setting] = &[
         key: "rebuild-mode",
         env: "CVENV_REBUILD_MODE",
         kind: ValueKind::RebuildMode,
-        description: "where `cvenv rebuild` builds: local | slurm | pbs",
+        description: "where `cvenv rebuild` builds: local | batch (as a batch job)",
     },
     Setting {
         key: "slurm-args",
         env: "CVENV_SLURM_ARGS",
         kind: ValueKind::Text,
-        description: "sbatch arguments for `cvenv rebuild --slurm`",
+        description: "sbatch arguments for batch builds on Slurm (`cvenv rebuild --batch`)",
     },
     Setting {
         key: "pbs-args",
         env: "CVENV_PBS_ARGS",
         kind: ValueKind::Text,
-        description: "qsub arguments for `cvenv rebuild --pbs`",
+        description: "qsub arguments for batch builds on PBS (`cvenv rebuild --batch`)",
     },
     Setting {
         key: "shared-install",
@@ -186,6 +186,38 @@ pub(crate) fn build_tmpdir(cfg: &Snapshot) -> PathBuf {
     cfg.value("build-tmpdir")
         .map(|v| expand(&v))
         .unwrap_or_else(|| DEFAULT_TMP.into())
+}
+
+/// `rebuild-mode`: where `cvenv rebuild` builds without `--batch` or `--local`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RebuildMode {
+    Local,
+    Batch,
+}
+
+impl RebuildMode {
+    fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "local" => Some(Self::Local),
+            "batch" => Some(Self::Batch),
+            _ => None,
+        }
+    }
+}
+
+/// The `rebuild-mode` setting; None while unset.
+pub(crate) fn rebuild_mode() -> Result<Option<RebuildMode>> {
+    let Some(v) = super::value("rebuild-mode") else {
+        return Ok(None);
+    };
+    match RebuildMode::parse(&v) {
+        Some(m) => Ok(Some(m)),
+        None => crate::bail_hint!(
+            "`cvenv config set rebuild-mode batch` (or local)",
+            "invalid `rebuild-mode` setting '{}' (local or batch)",
+            v.trim()
+        ),
+    }
 }
 
 pub(crate) fn backend() -> Result<Option<Backend>> {
@@ -276,11 +308,7 @@ impl Setting {
             ValueKind::Compression if crate::compression::Compression::parse(&t).is_none() => {
                 "auto, zstd, lz4 or gzip"
             }
-            ValueKind::RebuildMode
-                if t != "local" && crate::batch::Scheduler::parse(&t).is_none() =>
-            {
-                "local, slurm or pbs"
-            }
+            ValueKind::RebuildMode if RebuildMode::parse(&t).is_none() => "local or batch",
             ValueKind::MountMode if MountMode::parse(&t).is_none() => {
                 "auto, private, systemd or direct"
             }
@@ -378,10 +406,9 @@ mod tests {
         assert!(validate("backend", "apptainer").is_ok());
         assert!(validate("backend", "Squashfuse").is_ok());
         assert!(validate("backend", "bogus").is_err());
-        assert!(validate("rebuild-mode", "pbs").is_ok());
         assert!(validate("rebuild-mode", "local").is_ok());
-        assert!(validate("rebuild-mode", "SLURM").is_ok());
-        assert!(validate("rebuild-mode", "slurm1").is_err());
+        assert!(validate("rebuild-mode", "Batch").is_ok());
+        assert!(validate("rebuild-mode", "slurm").is_err());
         assert!(validate("mount-mode", "auto").is_ok());
         assert!(validate("mount-mode", "systemd").is_ok());
         assert!(validate("mount-mode", "direct").is_ok());

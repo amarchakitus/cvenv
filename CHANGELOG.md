@@ -9,16 +9,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Builds as PBS jobs: `cvenv rebuild --pbs` (`--pbs-args`, `--wait`), the `pbs-args` setting and
-  `rebuild-mode = pbs`, with the job's log in `<env>/.cvenv/build-<jobid>.log` as for Slurm; the
-  installer asks for qsub arguments on PBS clusters (`--pbs-args`). In PBS jobs, cvenv builds
-  locally and keeps mounts alive past the job as it does under Slurm.
-- `cvenv config set slurm-args` and the installer check the sbatch arguments, with cvenv's default
-  resource request, using `sbatch --test-only` and warn if Slurm would reject a build job; the
-  installer asks again when they are rejected. `--no-check` (installer: `--no-slurm-check`) skips
-  the check.
-- `cvenv config set pbs-args` checks the qsub arguments the same way, with a held test job that is
-  deleted at once (PBS has no dry run).
+- Batch builds work on PBS clusters as well as Slurm: `cvenv rebuild --batch` (`--batch-args`,
+  `--wait`) submits the build to whichever job scheduler the cluster has, with a `pbs-args`
+  setting next to `slurm-args` and the job's log in `<env>/.cvenv/build-<jobid>.log`. In PBS
+  jobs, cvenv builds locally and keeps mounts alive past the job as it does under Slurm.
+- `cvenv config set slurm-args` / `pbs-args` and the installer check the scheduler arguments, with
+  cvenv's default resource request, and warn if a build job would be rejected (Slurm:
+  `sbatch --test-only`; PBS: a held test job, deleted at once); the installer asks again when
+  they are rejected. `--no-check` (installer: `--no-batch-check`) skips the check.
+
+### Changed
+
+- Breaking: `cvenv rebuild --slurm` and `--slurm-args` are now `--batch` and `--batch-args`,
+  `rebuild-mode = slurm` is now `rebuild-mode = batch` (the old value fails with a hint, and
+  re-running the installer converts it), and the installer's `--slurm-args` is now
+  `--batch-args`.
 
 ### Fixed
 

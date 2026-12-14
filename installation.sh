@@ -4,17 +4,18 @@
 #   ./installation.sh [options]
 #   curl -fsSL https://raw.githubusercontent.com/amarchakitus/cvenv/main/installation.sh | bash
 #
-# Detects pixi, Apptainer, squashfuse and Slurm or PBS, asks where envs should live (plus
-# sbatch or qsub arguments on Slurm or PBS clusters, and whether to set up your shell), shows
-# the plan and installs after confirmation. Anything missing is installed into your home directory; no root needed.
+# Detects pixi, Apptainer, squashfuse and a job scheduler (Slurm or PBS), asks where envs
+# should live (plus, with a job scheduler, the arguments for batch build jobs, and whether to
+# set up your shell), shows the plan and installs after confirmation. Anything missing is installed into your home directory; no root needed.
 # Safe to re-run: it upgrades cvenv and keeps your settings.
 #
 # Options
 #   -y, --yes             no questions: use flags, current settings and defaults
 #   --store DIR           where envs are created (default ~/.cvenv/envs)
-#   --slurm-args ARGS     sbatch arguments for build jobs, e.g. "-A myacct -p mypart"
-#   --no-slurm-check      don't test them with `sbatch --test-only` (submits nothing)
-#   --pbs-args ARGS       qsub arguments for build jobs, e.g. "-A myacct -q myqueue"
+#   --batch-args ARGS     job scheduler arguments for batch builds: sbatch's on Slurm (e.g.
+#                         "-A myacct -p mypart"), qsub's on PBS (e.g. "-A myacct -q myqueue")
+#   --no-batch-check      don't test them with the scheduler (Slurm: `sbatch --test-only`;
+#                         PBS: a held test job, deleted at once)
 #   --modify-rc, --no-modify-rc
 #                         add cvenv to your shell rc (default: ask; with --yes: only
 #                         update an existing cvenv block)
@@ -33,7 +34,7 @@
 #   --no-pixi-install, --no-squashfuse-install
 #                         don't install missing tools
 #   --build-tmpdir DIR    node-local scratch for builds (default /tmp)
-#   --rebuild-mode MODE   where `cvenv rebuild` builds by default: local, slurm or pbs
+#   --rebuild-mode MODE   where `cvenv rebuild` builds by default: local or batch
 #   --rc-file FILE        shell rc to modify (default ~/.bashrc, or ~/.zshrc for zsh)
 #
 # Options that take a value also accept --option=VALUE.
@@ -56,21 +57,20 @@ usage() {
 # ---------------------------------------------------------------- arguments
 YES=0
 F_VERSION="" F_REPO="" F_URL="" F_BINARY="" F_SOURCE="" F_PREFIX="" F_STORE="" F_TMP=""
-F_MODE="" F_SLURM="" F_SLURM_SET=0 F_PBS="" F_PBS_SET=0 F_RC="" F_RCFILE="" F_PIXI="" F_APPT="" F_SQFS="" F_BACKEND=""
-PIXI_INSTALL=1 SQFS_INSTALL=1 SLURM_CHECK=1
+F_MODE="" F_BATCH="" F_BATCH_SET=0 F_RC="" F_RCFILE="" F_PIXI="" F_APPT="" F_SQFS="" F_BACKEND=""
+PIXI_INSTALL=1 SQFS_INSTALL=1 BATCH_CHECK=1
 need() { [ $# -ge 2 ] || { echo "option $1 needs a value (see --help)" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
     case "$1" in  # --option=VALUE -> --option VALUE (only for options that take a value)
-        --store=*|--slurm-args=*|--pbs-args=*|--prefix=*|--version=*|--repo=*|--url=*|--binary=*|--backend=*|\
+        --store=*|--batch-args=*|--prefix=*|--version=*|--repo=*|--url=*|--binary=*|--backend=*|\
         --pixi=*|--apptainer=*|--squashfuse=*|--build-tmpdir=*|--rebuild-mode=*|--rc-file=*)
             set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
     esac
     case "$1" in
         -y|--yes|--headless|--non-interactive) YES=1; shift ;;
         --store) need "$@"; F_STORE="$2"; shift 2 ;;
-        --slurm-args) need "$@"; F_SLURM="$2"; F_SLURM_SET=1; shift 2 ;;
-        --no-slurm-check) SLURM_CHECK=0; shift ;;
-        --pbs-args) need "$@"; F_PBS="$2"; F_PBS_SET=1; shift 2 ;;
+        --batch-args) need "$@"; F_BATCH="$2"; F_BATCH_SET=1; shift 2 ;;
+        --no-batch-check) BATCH_CHECK=0; shift ;;
         --modify-rc) F_RC=yes; shift ;;
         --no-modify-rc) F_RC=no; shift ;;
         --prefix) need "$@"; F_PREFIX="$2"; shift 2 ;;
@@ -94,7 +94,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 case "$F_VERSION" in ""|v*|latest) ;; *) F_VERSION="v$F_VERSION" ;; esac  # 0.6.0 -> v0.6.0 (release tags)
-case "$F_MODE" in ""|local|slurm|pbs) ;; *) echo "--rebuild-mode must be local, slurm or pbs" >&2; exit 2 ;; esac
+case "$F_MODE" in ""|local|batch) ;; *) echo "--rebuild-mode must be local or batch" >&2; exit 2 ;; esac
 case "$F_BACKEND" in ""|auto|apptainer|squashfuse) ;; *) echo "--backend must be auto, apptainer or squashfuse" >&2; exit 2 ;; esac
 
 # ---------------------------------------------------------------- output / prompts
@@ -236,8 +236,10 @@ bundled_squashfuse() {  # bundled_squashfuse DIR -> squashfuse unpacked into DIR
     done
 }
 fuse_ok() { [ -e /dev/fuse ] && { command -v fusermount3 >/dev/null || command -v fusermount >/dev/null; }; }
-# what cvenv asks for in a build job before slurm-args (SLURM.default_args in src/batch.rs)
+# what cvenv asks for in a build job before slurm-args / pbs-args (SLURM / PBS default_args in
+# src/batch.rs)
 SLURM_DEFAULT_ARGS=(--cpus-per-task=8 --mem=32G --time=02:00:00)
+PBS_DEFAULT_ARGS=(-l select=1:ncpus=8:mem=32gb -l walltime=02:00:00)
 split_words() {  # split_words STRING -> WORDS: the words cvenv makes of it (split_shell_words in src/util.rs)
     local s="$1" c n cur="" in=0 i=0
     WORDS=()
@@ -267,19 +269,33 @@ split_words() {  # split_words STRING -> WORDS: the words cvenv makes of it (spl
     done
     if [ "$in" = 1 ]; then WORDS+=("$cur"); fi
 }
-slurm_check() {  # slurm_check ARGS: does Slurm accept a build job with ARGS? (sbatch --test-only submits nothing)
-    local out rc=0
+batch_check() {  # batch_check ARGS: does the job scheduler accept a build job with ARGS?
+    local out rc=0 how job="" defaults
     split_words "$1"
     # (${WORDS[@]+...}: bash before 4.4 calls an empty array unbound under set -u)
-    out="$(timeout 30 sbatch --test-only "${SLURM_DEFAULT_ARGS[@]}" ${WORDS[@]+"${WORDS[@]}"} --wrap=true 2>&1)" || rc=$?
-    out="$(printf '%s\n' "$out" | awk 'NF { sub(/^sbatch: /, ""); sub(/^error: /, ""); printf "%s%s", (n++ ? "; " : ""), $0 }')"
-    if [ "$rc" = 0 ]; then
-        found slurm "sbatch --test-only accepts these arguments${out:+ ($out)}"
-    elif [ "$rc" = 124 ]; then
-        warn "sbatch --test-only did not answer within 30s: the sbatch arguments were not checked"
+    if [ "$SCHED" = slurm ]; then
+        how="sbatch --test-only" defaults="${SLURM_DEFAULT_ARGS[*]}"  # submits nothing
+        out="$(timeout 30 sbatch --test-only "${SLURM_DEFAULT_ARGS[@]}" ${WORDS[@]+"${WORDS[@]}"} --wrap=true 2>&1)" || rc=$?
     else
-        warn "sbatch --test-only rejects a build job with these arguments: ${out:-exit status $rc}"
-        warn "(cvenv asks for ${SLURM_DEFAULT_ARGS[*]} first; your arguments can override that, e.g. --mem=16G)"
+        how=qsub defaults="${PBS_DEFAULT_ARGS[*]}"  # no dry run: a held job, deleted below
+        out="$(timeout 30 qsub -h -N cvenv-check "${PBS_DEFAULT_ARGS[@]}" ${WORDS[@]+"${WORDS[@]}"} -- /bin/true 2>&1)" || rc=$?
+        if [ "$rc" = 0 ]; then
+            job="$(printf '%s\n' "$out" | awk '/^[0-9][^[:space:]]*$/ { j = $0 } END { print j }')"
+            out=""
+        fi
+    fi
+    out="$(printf '%s\n' "$out" | awk -v t="$SUBMIT" 'NF { sub("^" t ": ", ""); sub(/^error: /, ""); printf "%s%s", (n++ ? "; " : ""), $0 }')"
+    if [ "$rc" = 0 ]; then
+        if [ -n "$job" ]; then
+            if qdel "$job" >/dev/null 2>&1; then out="held test job $job, deleted again"
+            else warn "qsub's held test job $job could not be deleted: run \`qdel $job\`"; fi
+        fi
+        found batch "$how accepts these arguments${out:+ ($out)}"
+    elif [ "$rc" = 124 ]; then
+        warn "$how did not answer within 30s: the arguments were not checked"
+    else
+        warn "$how rejects a build job with these arguments: ${out:-exit status $rc}"
+        warn "(cvenv asks for $defaults first; your arguments can override that)"
         return 1
     fi
 }
@@ -288,10 +304,11 @@ can_fetch_squashfuse() { command -v apt-get >/dev/null && command -v dpkg-deb >/
 PIXI="$(detect_pixi)"
 APPT="$(detect_apptainer)"
 SQFS="$(detect_squashfuse)"
-HAS_SLURM=0; command -v sbatch >/dev/null && HAS_SLURM=1
-# (some Slurm clusters have a qsub wrapper)
-HAS_PBS=0; [ "$HAS_SLURM" = 0 ] && command -v qsub >/dev/null && HAS_PBS=1
-SLURM_CHECKED=0
+# the job scheduler, as cvenv finds it (Slurm first: some Slurm clusters have a qsub wrapper)
+SCHED="" SUBMIT="" EXAMPLE=""
+if command -v sbatch >/dev/null; then SCHED=slurm SUBMIT=sbatch EXAMPLE="-A acct -p partition"
+elif command -v qsub >/dev/null; then SCHED=pbs SUBMIT=qsub EXAMPLE="-A acct -q queue"; fi
+BATCH_CHECKED=0
 INSTALLED=""
 [ -x "$PREFIX/bin/cvenv" ] && INSTALLED="$("$PREFIX/bin/cvenv" --version 2>/dev/null || true)"
 
@@ -306,9 +323,11 @@ BACKEND="${F_BACKEND:-$(cfg_get backend)}"; BACKEND="${BACKEND:-auto}"
 BUILD_TMP="${F_TMP:-${CVENV_BUILD_TMPDIR:-$(cfg_get build-tmpdir)}}"; BUILD_TMP="${BUILD_TMP:-$(conf_get CVENV_INSTALL_BUILD_TMPDIR)}"
 BUILD_TMP="$(expand_path "${BUILD_TMP:-/tmp}")"
 MODE="${F_MODE:-$(cfg_get rebuild-mode)}"; MODE="${MODE:-local}"
+[ "$MODE" = slurm ] && MODE="batch"  # (written by releases before `batch`)
 STORE="$(expand_path "${F_STORE:-$(cfg_get store)}")"; STORE="${STORE:-$HOME/.cvenv/envs}"
-if [ "$F_SLURM_SET" = 1 ]; then SLURM_ARGS="$F_SLURM"; else SLURM_ARGS="$(cfg_get slurm-args)"; fi
-if [ "$F_PBS_SET" = 1 ]; then PBS_ARGS="$F_PBS"; else PBS_ARGS="$(cfg_get pbs-args)"; fi
+# the scheduler's own setting: one cvenv config may serve clusters with different schedulers
+ARGS_KEY="${SCHED:+$SCHED-args}"
+if [ "$F_BATCH_SET" = 1 ]; then BATCH_ARGS="$F_BATCH"; else BATCH_ARGS="${ARGS_KEY:+$(cfg_get "$ARGS_KEY")}"; fi
 RCFILE="$(expand_path "${F_RCFILE:-$HOME/.bashrc}")"
 [ -z "$F_RCFILE" ] && [ "${SHELL##*/}" = zsh ] && RCFILE="$HOME/.zshrc"
 RC_HAS_BLOCK=0; grep -qF "# >>> cvenv >>>" "$RCFILE" 2>/dev/null && RC_HAS_BLOCK=1
@@ -348,6 +367,7 @@ case "$SOURCE" in
     source) [ "$IN_CHECKOUT" = 1 ] || fail "--from-source needs a git checkout of cvenv" ;;
     keep) [ -n "$INSTALLED" ] || fail "--keep-binary: no working cvenv in $PREFIX/bin" ;;
 esac
+[ "$F_BATCH_SET" = 0 ] || [ -n "$SCHED" ] || fail "--batch-args: no job scheduler (sbatch or qsub) found here"
 [ -z "$APPT" ] || [ -x "$APPT" ] || fail "apptainer not executable: $APPT"
 [ -z "$SQFS" ] || [ -x "$SQFS" ] || fail "squashfuse not executable: $SQFS"
 mkdir -p "$BUILD_TMP" 2>/dev/null && [ -w "$BUILD_TMP" ] || fail "build scratch not writable: $BUILD_TMP (--build-tmpdir DIR)"
@@ -360,8 +380,10 @@ if [ -n "$APPT" ]; then found apptainer "$APPT"; else missing apptainer "not fou
 if [ -n "$SQFS" ]; then found squashfuse "$(tildify "$SQFS")"
 elif [ "$INSTALL_SQFS" = 1 ]; then missing squashfuse "not found (will be fetched, no root needed)"
 else missing squashfuse "not found"; fi
-if [ "$HAS_SLURM" = 1 ]; then found Slurm "$(command -v sbatch)"; fi
-if [ "$HAS_PBS" = 1 ]; then found PBS "$(command -v qsub)"; fi
+case "$SCHED" in
+    slurm) found scheduler "Slurm ($(command -v sbatch))" ;;
+    pbs) found scheduler "PBS ($(command -v qsub))" ;;
+esac
 case "$USES" in
     apptainer) found backend "apptainer$([ "$BACKEND" = auto ] && echo " (auto)")" ;;
     squashfuse) found backend "squashfuse$([ "$BACKEND" = auto ] && echo " (auto: no Apptainer)")" ;;
@@ -378,21 +400,18 @@ case "$USES" in
 esac
 [ -n "$INSTALLED" ] && found installed "$(tildify "$PREFIX/bin/cvenv") ($INSTALLED)"
 
-# ---------------------------------------------------------------- the three questions
+# ---------------------------------------------------------------- the questions
 if [ "$YES" = 0 ]; then
     echo >"$TTY"
     [ -n "$F_STORE" ] || STORE="$(expand_path "$(ask_value "Where should envs be stored?" "$(tildify "$STORE")")")"
-    if [ "$HAS_SLURM" = 1 ] && [ "$F_SLURM_SET" = 0 ]; then
+    if [ -n "$SCHED" ] && [ "$F_BATCH_SET" = 0 ]; then
         while :; do
-            SLURM_ARGS="$(ask_value "sbatch arguments for build jobs (e.g. -A acct -p part)" "$SLURM_ARGS")"
-            [ "$SLURM_CHECK" = 1 ] || break
-            SLURM_CHECKED=1
-            slurm_check "$SLURM_ARGS" && break
-            ask_yn "Change the sbatch arguments?" y || break
+            BATCH_ARGS="$(ask_value "$SUBMIT arguments for batch build jobs (e.g. $EXAMPLE)" "$BATCH_ARGS")"
+            [ "$BATCH_CHECK" = 1 ] || break
+            BATCH_CHECKED=1
+            batch_check "$BATCH_ARGS" && break
+            ask_yn "Change the $SUBMIT arguments?" y || break
         done
-    fi
-    if [ "$HAS_PBS" = 1 ] && [ "$F_PBS_SET" = 0 ]; then
-        PBS_ARGS="$(ask_value "qsub arguments for build jobs (e.g. -A acct -q queue)" "$PBS_ARGS")"
     fi
     if [ "$MODIFY_RC" = ask ]; then
         if ask_yn "$([ "$RC_HAS_BLOCK" = 1 ] && echo Update || echo Add) cvenv in $(tildify "$RCFILE")?" y; then MODIFY_RC=yes; else MODIFY_RC=no; fi
@@ -413,15 +432,12 @@ row install "$(tildify "$PREFIX/bin/cvenv") ($SRC_DESC)"
 [ "$INSTALL_PIXI" = 1 ] && row pixi "install to ~/.pixi/bin"
 [ "$INSTALL_SQFS" = 1 ] && row squashfuse "fetch into $(tildify "$PREFIX/opt/squashfuse")"
 row store "$(tildify "$STORE")"
-job_row() {  # job_row MODE HAS_SCHEDULER SUBMIT ARGS: how builds use a scheduler
-    [ "$2" = 1 ] || [ "$MODE" = "$1" ] || [ -n "$4" ] || return 0
-    if [ "$MODE" = "$1" ]; then row "$1" "builds run as jobs: $3 ${4:-(no extra arguments)}"
-    else row "$1" "\`cvenv rebuild --$1\` uses: $3 ${4:-(no extra arguments)}"; fi
-}
-job_row slurm "$HAS_SLURM" sbatch "$SLURM_ARGS"
-job_row pbs "$HAS_PBS" qsub "$PBS_ARGS"
-# checked here unless the question above did (a rejection only warns: the arguments are still saved)
-if [ "$HAS_SLURM" = 1 ] && [ "$SLURM_CHECK" = 1 ] && [ "$SLURM_CHECKED" = 0 ]; then slurm_check "$SLURM_ARGS" || true; fi
+if [ -n "$SCHED" ]; then
+    if [ "$MODE" = batch ]; then row batch "builds run as batch jobs: $SUBMIT ${BATCH_ARGS:-(no extra arguments)}"
+    else row batch "\`cvenv rebuild --batch\` uses: $SUBMIT ${BATCH_ARGS:-(no extra arguments)}"; fi
+    # checked here unless the question above did (a rejection only warns: the arguments are still saved)
+    if [ "$BATCH_CHECK" = 1 ] && [ "$BATCH_CHECKED" = 0 ]; then batch_check "$BATCH_ARGS" || true; fi
+fi
 case "$MODIFY_RC" in
     yes) row "shell rc" "$([ "$RC_HAS_BLOCK" = 1 ] && echo update || echo add to) $(tildify "$RCFILE")" ;;
     *) row "shell rc" "leave alone$([ -n "$OTHER_SHELL" ] && echo " (login shell $OTHER_SHELL: the integration is for bash and zsh)")" ;;
@@ -430,8 +446,7 @@ esac
 case "$(stat -f -c %T "$BUILD_TMP" 2>/dev/null || echo '?')" in
     nfs*|gpfs|lustre|beegfs*|ceph*) warn "$BUILD_TMP is a shared filesystem: builds will be slow there (--build-tmpdir DIR)" ;;
 esac
-[ "$MODE" = slurm ] && [ -z "$SLURM_ARGS" ] && warn "builds run as Slurm jobs, but no sbatch arguments are set; your cluster may need -A/-p"
-[ "$MODE" = pbs ] && [ -z "$PBS_ARGS" ] && warn "builds run as PBS jobs, but no qsub arguments are set; your cluster may need -A/-q"
+[ "$MODE" = batch ] && [ -z "$SCHED" ] && warn "builds run as batch jobs, but no job scheduler (sbatch or qsub) was found here"
 
 if [ "$YES" = 0 ]; then
     echo >"$TTY"
@@ -589,16 +604,15 @@ cfg() {  # cfg set|unset KEY [VALUE] - quiet unless it fails
 cfg set store "$STORE"
 mkdir -p "$STORE"
 cfg set rebuild-mode "$MODE"
-if [ -z "$SLURM_ARGS" ]; then cfg unset slurm-args
-# checked above already (or skipped with --no-slurm-check); releases before the check lack --no-check
-elif "$CVENV" config set --help 2>/dev/null | grep -q -- --no-check; then cfg set --no-check slurm-args "$SLURM_ARGS"
-else cfg set slurm-args "$SLURM_ARGS"; fi
 # settings newer than the installed binary (e.g. an older release) are skipped
 supports() { "$CVENV" config get "$1" >/dev/null 2>&1; }
-if supports pbs-args; then
-    if [ -z "$PBS_ARGS" ]; then cfg unset pbs-args; else cfg set pbs-args "$PBS_ARGS"; fi
-elif [ -n "$PBS_ARGS" ]; then
-    warn "$("$CVENV" --version) has no 'pbs-args' setting; the qsub arguments were not saved"
+if [ -n "$SCHED" ]; then
+    if ! supports "$ARGS_KEY"; then
+        [ -z "$BATCH_ARGS" ] || warn "$("$CVENV" --version) has no '$ARGS_KEY' setting; the $SUBMIT arguments were not saved"
+    elif [ -z "$BATCH_ARGS" ]; then cfg unset "$ARGS_KEY"
+    # checked above already (or skipped with --no-batch-check); releases before the check lack --no-check
+    elif "$CVENV" config set --help 2>/dev/null | grep -q -- --no-check; then cfg set --no-check "$ARGS_KEY" "$BATCH_ARGS"
+    else cfg set "$ARGS_KEY" "$BATCH_ARGS"; fi
 fi
 if supports backend; then
     if [ "$BACKEND" = auto ]; then cfg unset backend; else cfg set backend "$BACKEND"; fi

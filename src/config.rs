@@ -11,8 +11,8 @@ mod settings;
 #[cfg(test)]
 pub(crate) use settings::DEFAULT_MOUNT_RETENTION_DAYS;
 pub(crate) use settings::{
-    backend, build_tmpdir, mount_mode, mount_mode_in, mount_retention, mount_timeout, setting,
-    MountMode, ValueKind, DEFAULT_CACHE_RETENTION_DAYS, KEYS,
+    backend, build_tmpdir, mount_mode, mount_mode_in, mount_retention, mount_timeout, rebuild_mode,
+    setting, MountMode, RebuildMode, ValueKind, DEFAULT_CACHE_RETENTION_DAYS, KEYS,
 };
 
 /// The `Keys:` section of `cvenv config --help`, from `KEYS`.

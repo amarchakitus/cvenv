@@ -98,7 +98,7 @@ fn config_refuses_unknown_keys_and_invalid_values() {
 
     for (k, v, needle) in [
         ("backend", "bogus", "invalid backend"),
-        ("rebuild-mode", "slurm1", "invalid rebuild-mode"),
+        ("rebuild-mode", "slurm", "invalid rebuild-mode"),
         ("mount-mode", "fuse", "invalid mount-mode"),
         ("mount-timeout", "-5", "invalid mount-timeout"),
         ("mount-retention", "nope", "invalid mount-retention"),

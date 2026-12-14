@@ -7,7 +7,7 @@ cvenv info --env NAME                   # status, backend, staleness reasons
 cvenv list --env NAME PKG               # installed version and the index/channel it came from
 cvenv run --env NAME env | sort         # environment variables as seen inside the env
 CVENV_DEBUG=1 cvenv run --env NAME CMD  # the exact container/mount command
-less <env>/.cvenv/build.log             # last local build; build-<jobid>.log for Slurm and PBS builds
+less <env>/.cvenv/build.log             # last local build; build-<jobid>.log for batch builds
 ```
 
 Errors are often followed by a `cvenv: hint:` line with the fix. Use `cvenv --help` for a
@@ -180,10 +180,11 @@ everyone else.
 |---|---|
 | Solver error | read the end of the build log; fix the package name or version spec, or relax pins |
 | Network errors | the build node has no internet; build on a partition or queue that has it (`slurm-args`, `pbs-args`) |
-| Killed / out of memory / very slow on a login node | `cvenv rebuild --env NAME --slurm --wait` (or `--pbs`) |
-| `sbatch failed` / account errors | `cvenv config get slurm-args`; pass `--slurm-args "-A ACCT -p PART"`, or `cvenv config set slurm-args "-A ACCT -p PART"`, which checks them with `sbatch --test-only` |
-| `qsub failed` / account or queue errors | `cvenv config get pbs-args`; pass `--pbs-args "-A ACCT -q QUEUE"`, or `cvenv config set pbs-args "-A ACCT -q QUEUE"` |
-| PBS build log ends with `=>> PBS: job killed: walltime ... exceeded` (or a memory limit) | ask for more: `--pbs-args "-l walltime=04:00:00"`, or `-l select=1:ncpus=8:mem=64gb` |
+| Killed / out of memory / very slow on a login node | `cvenv rebuild --env NAME --batch --wait` |
+| `sbatch failed` / account errors | `cvenv config get slurm-args`; pass `--batch-args "-A ACCT -p PART"`, or `cvenv config set slurm-args "-A ACCT -p PART"`, which checks them |
+| `qsub failed` / account or queue errors | `cvenv config get pbs-args`; pass `--batch-args "-A ACCT -q QUEUE"`, or `cvenv config set pbs-args "-A ACCT -q QUEUE"`, which checks them |
+| PBS build log ends with `=>> PBS: job killed: walltime ... exceeded` (or a memory limit) | ask for more: `--batch-args "-l walltime=04:00:00"`, or `-l select=1:ncpus=8:mem=64gb` |
+| `invalid \`rebuild-mode\` setting 'slurm'` | the value is `batch` now: `cvenv config set rebuild-mode batch` |
 | Change not picked up | `cvenv info` shows `stale`: rebuild after every manifest edit |
 | `No space left on device`, or "only ... free in /tmp/cvenv-USER" | builds unpack into `build-tmpdir` (default `/tmp`), which also holds the package cache: `cvenv cache prune` (or `clean`) frees space there, or `cvenv config set build-tmpdir DIR` builds in another node-local directory |
 | `Disk quota exceeded` | you are over a quota where the env lives or in `build-tmpdir`: free space there, or `cvenv move` the env to a filesystem with room |
