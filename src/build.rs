@@ -15,7 +15,7 @@ use crate::util::{
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Instant;
@@ -403,30 +403,11 @@ fn runtime_version(app: &Path) -> Option<String> {
     if let Some(s) = seen.get(&key).filter(|s| s.stamp == stamp) {
         return Some(s.version.clone());
     }
-    let mut child = Command::new(app)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let t0 = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if t0.elapsed() < std::time::Duration::from_secs(5) => {
-                std::thread::sleep(std::time::Duration::from_millis(10))
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-    let mut out = String::new();
-    child.stdout.take()?.read_to_string(&mut out).ok()?;
-    let version = out.trim().to_string();
+    let out = crate::util::output_within(
+        Command::new(app).arg("--version"),
+        std::time::Duration::from_secs(5),
+    )?;
+    let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
     seen.insert(
         key,
         Seen {
