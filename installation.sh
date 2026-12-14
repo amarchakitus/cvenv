@@ -327,7 +327,7 @@ BACKEND="${F_BACKEND:-$(cfg_get backend)}"; BACKEND="${BACKEND:-auto}"
 # flag > env var > user config (`cvenv config set build-tmpdir`) > install.conf of a previous run > /tmp
 BUILD_TMP="${F_TMP:-${CVENV_BUILD_TMPDIR:-$(cfg_get build-tmpdir)}}"; BUILD_TMP="${BUILD_TMP:-$(conf_get CVENV_INSTALL_BUILD_TMPDIR)}"
 BUILD_TMP="$(expand_path "${BUILD_TMP:-/tmp}")"
-MODE="${F_MODE:-$(cfg_get rebuild-mode)}"; MODE="${MODE:-local}"
+MODE="${F_MODE:-$(cfg_get rebuild-mode)}"; MODE="$(printf '%s' "${MODE:-local}" | tr '[:upper:]' '[:lower:]')"
 [ "$MODE" = slurm ] && MODE="batch"  # (written by releases before `batch`)
 STORE="$(expand_path "${F_STORE:-$(cfg_get store)}")"; STORE="${STORE:-$HOME/.cvenv/envs}"
 # the scheduler's own setting: one cvenv config may serve clusters with different schedulers
@@ -611,7 +611,14 @@ cfg() {  # cfg set|unset KEY [VALUE] - quiet unless it fails
 }
 cfg set store "$STORE"
 mkdir -p "$STORE"
-cfg set rebuild-mode "$MODE"
+# releases before `batch` (e.g. --version) only build as Slurm jobs, which they call `slurm`
+if [ "$MODE" = batch ] && ! "$CVENV" rebuild --help 2>/dev/null | grep -q -- --batch; then
+    if [ "$SCHED" = slurm ]; then cfg set rebuild-mode slurm
+    else
+        warn "$("$CVENV" --version) can't build as batch jobs here; rebuild-mode stays local"
+        cfg set rebuild-mode local
+    fi
+else cfg set rebuild-mode "$MODE"; fi
 # settings newer than the installed binary (e.g. an older release) are skipped
 supports() { "$CVENV" config get "$1" >/dev/null 2>&1; }
 if [ -n "$SCHED" ]; then
