@@ -228,7 +228,8 @@ fn rebuild_slurm_submits_job_escapes_percent_and_records_job_id() {
     ctx.fake_tool(
         "sbatch",
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho '987654;cluster1'\n",
+            // (output after the id must not kill it: cvenv reads only the first line)
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho '987654;cluster1'\nsleep 0.2\necho done\n",
             args_file.display()
         ),
     );
@@ -274,8 +275,8 @@ fn rebuild_pbs_submits_held_job_points_it_at_its_log_and_releases_it() {
                 "#!/bin/sh\necho {tool} \"$@\" >> '{}'\n{}",
                 log.display(),
                 if tool == "qsub" {
-                    // (more output after the id, as from a qsub that waits for the job)
-                    "echo 4242.server\nsleep 0.2\necho 'job finished'\n"
+                    // (a site's submit filter may print notices before the id)
+                    "echo 'Job charged to account acct'\necho 4242.server\n"
                 } else {
                     ""
                 }
@@ -326,6 +327,12 @@ fn rebuild_pbs_submits_held_job_points_it_at_its_log_and_releases_it() {
     assert_eq!(lines[2], "qrls 4242.server");
     let script = fs::read_to_string(art.join("build-job.sh")).unwrap();
     assert!(script.contains("#PBS -N cvenv-build-pbsenv\n"), "{script}");
+    // the script ends its log with cvenv's exit status, which --wait reads
+    assert!(
+        script
+            .contains("\nstatus=$?\necho \"cvenv: build job exit status $status\"\nexit $status\n"),
+        "{script}"
+    );
 
     assert!(fs::read_to_string(art.join("pbs-job"))
         .unwrap()
@@ -367,6 +374,8 @@ fn rebuild_pbs_submits_held_job_points_it_at_its_log_and_releases_it() {
     );
     let calls = fs::read_to_string(&log).unwrap();
     assert!(calls.ends_with("qdel 4242.server\n"), "{calls}");
+    // the job is recorded only once released
+    assert!(!art.join("pbs-job").exists());
 
     // if it can't be deleted either, the user is told how
     ctx.fake_tool(
@@ -378,6 +387,62 @@ fn rebuild_pbs_submits_held_job_points_it_at_its_log_and_releases_it() {
     assert!(r.stderr.contains("still queued, on hold"), "{}", r.stderr);
     assert!(
         r.stderr.contains("hint: delete it with `qdel 4242.server`"),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn rebuild_pbs_wait_polls_qstat_and_reports_how_the_build_ended() {
+    let ctx = TestCtx::new("pbs-wait");
+    let env_dir = ctx.seed_env(SeedEnv::pixi("waitenv"));
+    let build_log = env_dir.join(".cvenv/build-77.server.log");
+    ctx.fake_tool("qsub", "#!/bin/sh\necho 77.server\n");
+    ctx.fake_tool("qalter", "#!/bin/sh\n");
+    ctx.fake_tool("qrls", "#!/bin/sh\n");
+    // the job has finished by the first poll
+    ctx.fake_tool(
+        "qstat",
+        "#!/bin/sh\necho \"qstat: $2 Job has finished, use -x or -H\" >&2\nexit 35\n",
+    );
+    let wait = || ctx.run(&["rebuild", "--env", "waitenv", "--pbs", "--wait"]);
+
+    fs::write(
+        &build_log,
+        "cvenv: building\ncvenv: build job exit status 0\n",
+    )
+    .unwrap();
+    let r = wait();
+    r.assert_ok();
+    assert!(
+        r.stderr.contains("build job 77.server finished"),
+        "{}",
+        r.stderr
+    );
+
+    fs::write(
+        &build_log,
+        "cvenv: error: solve failed\ncvenv: build job exit status 1\n",
+    )
+    .unwrap();
+    let r = wait();
+    r.assert_fail();
+    assert!(
+        r.stderr
+            .contains("build job 77.server failed (exit status 1)"),
+        "{}",
+        r.stderr
+    );
+
+    fs::write(
+        &build_log,
+        "cvenv: building\n=>> PBS: job killed: walltime 7230 exceeded limit 7200\n",
+    )
+    .unwrap();
+    let r = wait();
+    r.assert_fail();
+    assert!(
+        r.stderr.contains("ended before the build did"),
         "{}",
         r.stderr
     );
