@@ -49,7 +49,7 @@ cvenv run --env labenv python analysis.py
 cvenv activate labenv
 ```
 
-No install is needed to use the env: its own files run the owner's copy of cvenv, which
+No cvenv install is needed to use the env: its own files run the owner's copy of cvenv, which
 `cvenv share` keeps readable for the group. These also suit batch scripts:
 
 ```bash
