@@ -287,8 +287,14 @@ fn rebuild_pbs_submits_held_job_points_it_at_its_log_and_releases_it() {
         "qstat",
         "#!/bin/sh\necho 'Job Id: 4242.server'\necho '    job_state = Q'\n",
     );
-    ctx.run(&["config", "set", "pbs-args", "-A acct -q develop"])
-        .assert_ok();
+    ctx.run(&[
+        "config",
+        "set",
+        "--no-check",
+        "pbs-args",
+        "-A acct -q develop",
+    ])
+    .assert_ok();
 
     let r = ctx.run(&[
         "rebuild",

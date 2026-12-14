@@ -212,6 +212,71 @@ echo '{"store":"/changed-store"}' > "$CVENV_CONFIG_DIR/config.json"
 }
 
 #[test]
+fn set_pbs_args_checks_them_with_a_held_test_job() {
+    let ctx = TestCtx::new("config-pbs-check");
+    let log = ctx.work.join("pbs-calls.txt");
+    // accepts unless the account is missing, like a site that requires one
+    ctx.fake_tool(
+        "qsub",
+        &format!(
+            r#"#!/bin/sh
+echo qsub "$@" >> '{log}'
+case " $* " in
+    *" -A "*) echo 99.server ;;
+    *) echo 'qsub: You must specify an account with the -A flag' >&2; exit 32 ;;
+esac
+"#,
+            log = log.display()
+        ),
+    );
+    ctx.fake_tool(
+        "qdel",
+        &format!("#!/bin/sh\necho qdel \"$@\" >> '{}'\n", log.display()),
+    );
+
+    let ok = ctx.run(&["config", "set", "pbs-args", "-A acct -q develop"]);
+    ok.assert_ok();
+    assert!(
+        ok.stderr
+            .contains("qsub accepts pbs-args (held test job 99.server, deleted again)"),
+        "{}",
+        ok.stderr
+    );
+    // held, cvenv's defaults first, then pbs-args; and deleted
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "qsub -h -N cvenv-check -l select=1:ncpus=8:mem=32gb -l walltime=02:00:00 -A acct -q develop -- /bin/true\n\
+         qdel 99.server\n"
+    );
+
+    // a rejection warns with qsub's reason, and the value is still saved
+    let bad = ctx.run(&["config", "set", "pbs-args", "-q develop"]);
+    bad.assert_ok();
+    assert!(
+        bad.stderr.contains(
+            "cvenv: warning: qsub rejects a build job with these pbs-args: \
+             You must specify an account with the -A flag"
+        ),
+        "{}",
+        bad.stderr
+    );
+    assert_eq!(
+        ctx.run(&["config", "get", "pbs-args"]).stdout.trim(),
+        "-q develop"
+    );
+
+    // a test job that can't be deleted says how
+    ctx.fake_tool("qdel", "#!/bin/sh\nexit 1\n");
+    let r = ctx.run(&["config", "set", "pbs-args", "-A acct"]);
+    r.assert_ok();
+    assert!(
+        r.stderr.contains("hint: delete it with `qdel 99.server`"),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
 fn set_slurm_args_checks_them_with_sbatch_test_only() {
     let ctx = TestCtx::new("config-slurm-check");
     let log = ctx.work.join("sbatch-args.txt");

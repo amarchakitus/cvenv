@@ -262,57 +262,106 @@ pub(crate) fn build_job(env: &Env) -> Option<BuildJob> {
     })
 }
 
-/// Warn if Slurm would reject a build job with `slurm_args` (`sbatch --test-only`, which
-/// submits nothing). Silent without sbatch.
-pub(crate) fn check_slurm_args(slurm_args: &str) {
-    let Some(sbatch) = which(SLURM.submit) else {
+/// Warn if the job scheduler would reject a build job with `value` as the setting `key`
+/// (`slurm-args` or `pbs-args`; other keys aren't checked). Silent without the scheduler.
+pub(crate) fn check_args(key: &str, value: &str) {
+    let Some(sched) = SCHEDULERS.into_iter().find(|s| s.spec().args_key == key) else {
         return;
     };
-    let out = crate::util::output_within(
-        Command::new(sbatch)
-            .arg("--test-only")
-            .args(SLURM.default_args)
-            .args(split_shell_words(slurm_args))
-            .arg("--wrap=true"),
-        std::time::Duration::from_secs(30),
-    );
-    let Some(out) = out else {
-        warn("sbatch --test-only did not answer within 30s: slurm-args were not checked");
+    let spec = sched.spec();
+    let Some(submit) = which(spec.submit) else {
         return;
     };
-    let msg = sbatch_message(&out.stderr);
-    if out.status.success() {
-        let detail = if msg.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", msg)
-        };
-        info(&format!("sbatch --test-only accepts slurm-args{}", detail));
-    } else {
+    // (how, an override for the hint, arguments before and after the user's)
+    let (how, example, pre, post): (_, _, &[&str], &[&str]) = match sched {
+        // submits nothing
+        Scheduler::Slurm => (
+            "sbatch --test-only",
+            "--mem=16G",
+            &["--test-only"],
+            &["--wrap=true"],
+        ),
+        // PBS has no dry run: a held job never runs, and is deleted once accepted
+        Scheduler::Pbs => (
+            "qsub",
+            "-l walltime=04:00:00",
+            &["-h", "-N", "cvenv-check"],
+            &["--", "/bin/true"],
+        ),
+    };
+    let mut c = Command::new(submit);
+    c.args(pre)
+        .args(spec.default_args)
+        .args(split_shell_words(value))
+        .args(post);
+    let Some(out) = crate::util::output_within(&mut c, std::time::Duration::from_secs(30)) else {
+        warn(&format!(
+            "{} did not answer within 30s: {} were not checked",
+            how, key
+        ));
+        return;
+    };
+    let msg = tool_message(&out.stderr, spec.submit);
+    if !out.status.success() {
         crate::diagnostics::warn_hint(
             &format!(
-                "sbatch --test-only rejects a build job with these slurm-args: {}",
+                "{} rejects a build job with these {}: {}",
+                how,
+                key,
                 if msg.is_empty() {
-                    format!("sbatch {}", out.status)
+                    format!("{} {}", spec.submit, out.status)
                 } else {
                     msg
                 }
             ),
             &format!(
-                "cvenv asks for {} first and slurm-args can override that (e.g. --mem=16G); \
-                 change them with `cvenv config set slurm-args ARGS`",
-                SLURM.default_args.join(" ")
+                "cvenv asks for {} first and {} can override that (e.g. {}); \
+                 change them with `cvenv config set {} ARGS`",
+                spec.default_args.join(" "),
+                key,
+                example,
+                key
             ),
         );
+        return;
+    }
+    let detail = match sched {
+        Scheduler::Slurm => msg,
+        Scheduler::Pbs => delete_test_job(&String::from_utf8_lossy(&out.stdout)),
+    };
+    if detail.is_empty() {
+        info(&format!("{} accepts {}", how, key));
+    } else {
+        info(&format!("{} accepts {} ({})", how, key, detail));
     }
 }
 
-/// sbatch's messages on one line, without its `sbatch: [error: ]` prefixes.
-fn sbatch_message(stderr: &[u8]) -> String {
+/// Delete the held test job that qsub reported in `stdout`: how that went, for the message.
+fn delete_test_job(stdout: &str) -> String {
+    let Some(job) = pbs_job_id(stdout) else {
+        return String::new();
+    };
+    if pbs_command("qdel", &[job], job).is_err() {
+        crate::diagnostics::warn_hint(
+            &format!("qsub's held test job {} could not be deleted", job),
+            &format!("delete it with `qdel {}`", job),
+        );
+        return format!("held test job {}", job);
+    }
+    format!("held test job {}, deleted again", job)
+}
+
+/// A submit command's messages on one line, without its `<tool>: [error: ]` prefixes.
+fn tool_message(stderr: &[u8], tool: &str) -> String {
     String::from_utf8_lossy(stderr)
         .lines()
         .map(|l| l.trim())
-        .map(|l| l.strip_prefix("sbatch:").unwrap_or(l).trim_start())
+        .map(|l| {
+            l.strip_prefix(tool)
+                .and_then(|r| r.strip_prefix(':'))
+                .unwrap_or(l)
+                .trim_start()
+        })
         .map(|l| l.strip_prefix("error:").unwrap_or(l).trim_start())
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
@@ -591,30 +640,34 @@ fn wait_for_pbs_job(env: &Env, job: &str) -> Result<()> {
     }
 }
 
+/// Run the PBS command `name` (about job `job`), failing with its message.
+fn pbs_command(name: &str, args: &[&str], job: &str) -> Result<()> {
+    let out = Command::new(Scheduler::Pbs.tool(name))
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("running {}", name))?;
+    if !out.status.success() {
+        bail!(
+            "{} failed for job {}: {}",
+            name,
+            job,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
 /// Point the held PBS job `job` at its log and release it; delete it if that fails (and say
 /// how, if that fails too).
 fn release_pbs_job(job: &str, log: &Path) -> Result<()> {
-    let run = |name: &str, args: &[&str]| -> Result<()> {
-        let out = Command::new(Scheduler::Pbs.tool(name))
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .with_context(|| format!("running {}", name))?;
-        if !out.status.success() {
-            bail!(
-                "{} failed for job {}: {}",
-                name,
-                job,
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-        }
-        Ok(())
-    };
     let log = log.to_string_lossy();
-    let Err(e) = run("qalter", &["-o", &log, job]).and_then(|_| run("qrls", &[job])) else {
+    let Err(e) = pbs_command("qalter", &["-o", &log, job], job)
+        .and_then(|_| pbs_command("qrls", &[job], job))
+    else {
         return Ok(());
     };
-    match run("qdel", &[job]) {
+    match pbs_command("qdel", &[job], job) {
         Ok(()) => Err(e),
         Err(_) => Err(crate::diagnostics::hinted(
             format!("{:#}; the job is still queued, on hold", e),
@@ -628,19 +681,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sbatch_messages_on_one_line() {
+    fn submit_messages_on_one_line() {
         assert_eq!(
-            sbatch_message(
+            tool_message(
                 b"sbatch: error: invalid partition specified: x\n\
-                  sbatch: error: Batch job submission failed: Invalid partition name specified\n"
+                  sbatch: error: Batch job submission failed: Invalid partition name specified\n",
+                "sbatch"
             ),
             "invalid partition specified: x; Batch job submission failed: Invalid partition name specified"
         );
         assert_eq!(
-            sbatch_message(b"sbatch: Job 7 to start at now\n"),
+            tool_message(b"sbatch: Job 7 to start at now\n", "sbatch"),
             "Job 7 to start at now"
         );
-        assert_eq!(sbatch_message(b"\n"), "");
+        assert_eq!(tool_message(b"\n", "sbatch"), "");
+        assert_eq!(
+            tool_message(
+                b"qsub: You must specify an account with the -A flag, available accounts:\n\
+                  Project, Status, Active\nACCT1, Normal, True\n",
+                "qsub"
+            ),
+            "You must specify an account with the -A flag, available accounts:; \
+             Project, Status, Active; ACCT1, Normal, True"
+        );
     }
 
     #[test]

@@ -17,6 +17,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   resource request, using `sbatch --test-only` and warn if Slurm would reject a build job; the
   installer asks again when they are rejected. `--no-check` (installer: `--no-slurm-check`) skips
   the check.
+- `cvenv config set pbs-args` checks the qsub arguments the same way, with a held test job that is
+  deleted at once (PBS has no dry run).
 
 ### Fixed
 
