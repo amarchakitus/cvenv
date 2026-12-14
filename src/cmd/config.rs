@@ -19,7 +19,7 @@ pub(crate) enum ConfigAction {
         key: String,
         #[arg(allow_hyphen_values = true)]
         value: String,
-        /// Don't test slurm-args with `sbatch --test-only`
+        /// Don't test slurm-args or pbs-args with the job scheduler
         #[arg(long)]
         no_check: bool,
     },
@@ -188,8 +188,8 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
                     v
                 ));
             }
-            if key == "slurm-args" && !no_check {
-                crate::batch::check_slurm_args(&v);
+            if !no_check {
+                crate::batch::check_args(key, &v);
             }
         }
         _ => {
