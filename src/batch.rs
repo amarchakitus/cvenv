@@ -1,6 +1,7 @@
-//! Builds as batch jobs: `cvenv rebuild --slurm` / `--pbs` submit `cvenv rebuild --local` and
-//! record the job id in `<env>/.cvenv/<scheduler>-job`, which marks the env as building until
-//! the scheduler reports the job finished (flock is not reliable across nodes on parallel
+//! Builds as batch jobs: `cvenv rebuild --batch` submits `cvenv rebuild --local` to the
+//! cluster's job scheduler (Slurm or PBS) and records the job id in
+//! `<env>/.cvenv/<scheduler>-job`, which marks the env as building until the scheduler reports
+//! the job finished (flock is not reliable across nodes on parallel
 //! filesystems, so jobs are tracked by id). The job logs to `<env>/.cvenv/build-<jobid>.log`.
 
 use crate::build::{BuildOpts, RebuildOpts};
@@ -8,25 +9,24 @@ use crate::config;
 use crate::diagnostics::{info, warn};
 use crate::env::Env;
 use crate::util::{q, qp, split_shell_words, which};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Scheduler {
+enum Scheduler {
     Slurm,
     Pbs,
 }
 
 const SCHEDULERS: [Scheduler; 2] = [Scheduler::Slurm, Scheduler::Pbs];
 
-/// What a scheduler is called, and how it is asked for a build job.
+/// What a scheduler's commands and settings are called, and how it is asked for a build job.
 struct Spec {
-    /// the `rebuild-mode` value and `rebuild` flag
+    /// names the job file (`<key>-job`)
     key: &'static str,
-    label: &'static str,
     submit: &'static str,
     /// reports a job's state
     status: &'static str,
@@ -43,7 +43,6 @@ struct Spec {
 
 const SLURM: Spec = Spec {
     key: "slurm",
-    label: "Slurm",
     submit: "sbatch",
     status: "squeue",
     args_key: "slurm-args",
@@ -55,12 +54,12 @@ const SLURM: Spec = Spec {
 
 const PBS: Spec = Spec {
     key: "pbs",
-    label: "PBS",
     submit: "qsub",
     status: "qstat",
     args_key: "pbs-args",
     job_var: "PBS_JOBID",
     name_directive: "#PBS -N",
+    // (installation.sh repeats them for its check of pbs-args)
     default_args: &["-l", "select=1:ncpus=8:mem=32gb", "-l", "walltime=02:00:00"],
 };
 
@@ -70,17 +69,6 @@ impl Scheduler {
             Self::Slurm => &SLURM,
             Self::Pbs => &PBS,
         }
-    }
-
-    /// A `rebuild-mode` value other than `local`.
-    pub(crate) fn parse(s: &str) -> Option<Self> {
-        SCHEDULERS
-            .into_iter()
-            .find(|x| s.trim().eq_ignore_ascii_case(x.key()))
-    }
-
-    pub(crate) fn key(self) -> &'static str {
-        self.spec().key
     }
 
     /// One of its commands. For PBS the one next to qsub: a site's wrapper earlier in PATH may
@@ -99,7 +87,7 @@ impl Scheduler {
 
     /// Where the id of a submitted build job is kept.
     fn job_file(self, env: &Env) -> PathBuf {
-        env.art().join(format!("{}-job", self.key()))
+        env.art().join(format!("{}-job", self.spec().key))
     }
 
     /// The state of `job`; None if the status command can't run.
@@ -133,11 +121,17 @@ pub(crate) fn current_job() -> Option<String> {
     })
 }
 
-/// The scheduler whose submit command is installed here.
-pub(crate) fn available() -> Option<Scheduler> {
+/// The job scheduler installed here, and its submit command (Slurm first: some Slurm clusters
+/// have a qsub wrapper).
+fn scheduler() -> Option<(Scheduler, PathBuf)> {
     SCHEDULERS
         .into_iter()
-        .find(|s| which(s.spec().submit).is_some())
+        .find_map(|s| Some((s, which(s.spec().submit)?)))
+}
+
+/// Whether batch builds can be submitted from here.
+pub(crate) fn scheduler_installed() -> bool {
+    scheduler().is_some()
 }
 
 /// The log of build job `job` in the env's artifact directory.
@@ -369,30 +363,23 @@ fn tool_message(stderr: &[u8], tool: &str) -> String {
 }
 
 /// Submit `cvenv rebuild --local` for `env` as a batch job.
-pub(crate) fn submit(sched: Scheduler, env: &Env, o: &RebuildOpts) -> Result<()> {
-    let spec = sched.spec();
-    let tool = which(spec.submit).ok_or_else(|| {
-        anyhow!(
-            "{} not found: {} builds need a {} cluster",
-            spec.submit,
-            spec.label,
-            spec.label
-        )
-    })?;
+pub(crate) fn submit(env: &Env, o: &RebuildOpts) -> Result<()> {
+    let Some((sched, tool)) = scheduler() else {
+        crate::bail_hint!(
+            "build here with `cvenv rebuild --local` (or `cvenv config set rebuild-mode local`)",
+            "no job scheduler found: batch builds need Slurm (sbatch) or PBS (qsub)"
+        );
+    };
     check_can_submit(env)?;
     env.ensure_art()?;
     let script = env.art().join("build-job.sh");
     let body = job_script(sched, env, &o.build, &compression_export(env, &o.build));
     crate::util::write_atomic(&script, body.as_bytes(), Some(0o755))?;
-    let extra = match sched {
-        Scheduler::Slurm => o.slurm_args.as_deref(),
-        Scheduler::Pbs => o.pbs_args.as_deref(),
-    };
-    let args = submit_args(sched, env, extra, o.wait, &script);
+    let args = submit_args(sched, env, o.batch_args.as_deref(), o.wait, &script);
     info(&format!(
         "submitting build of '{}': {} {}",
         env.name,
-        spec.submit,
+        sched.spec().submit,
         args.join(" ")
     ));
     match sched {
@@ -707,12 +694,12 @@ mod tests {
     }
 
     #[test]
-    fn installer_checks_slurm_args_with_the_same_defaults() {
-        let line = format!("SLURM_DEFAULT_ARGS=({})", SLURM.default_args.join(" "));
-        assert!(
-            include_str!("../installation.sh").contains(&line),
-            "installation.sh must define {line}"
-        );
+    fn installer_checks_args_with_the_same_defaults() {
+        let sh = include_str!("../installation.sh");
+        for (var, spec) in [("SLURM_DEFAULT_ARGS", &SLURM), ("PBS_DEFAULT_ARGS", &PBS)] {
+            let line = format!("{}=({})", var, spec.default_args.join(" "));
+            assert!(sh.contains(&line), "installation.sh must define {line}");
+        }
     }
 
     fn active(state: &str, queued: bool) -> JobState {

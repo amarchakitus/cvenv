@@ -80,7 +80,7 @@ cvenv: built 'analysis' in 11s: ~/.cvenv/envs/analysis/.cvenv/image-….sqfs (13
 For large envs, build on a compute node instead of the login node:
 
 ```bash
-cvenv rebuild --slurm --wait     # on PBS clusters: cvenv rebuild --pbs --wait
+cvenv rebuild --batch --wait     # a batch job of the cluster's job scheduler (Slurm or PBS)
 ```
 
 ## 4. Use it
@@ -199,7 +199,7 @@ The installer detects Apptainer or squashfuse and asks for the settings below.
 ```bash
 git clone git@github.com:me/analysis.git && cd analysis
 cvenv init .                 # registers the existing pixi.toml; nothing is re-solved
-cvenv rebuild                # or: cvenv rebuild --slurm --wait (--pbs on PBS clusters)
+cvenv rebuild                # or: cvenv rebuild --batch --wait
 ```
 
 **Check on each new cluster:**
@@ -207,8 +207,8 @@ cvenv rebuild                # or: cvenv rebuild --slurm --wait (--pbs on PBS cl
 | Setting | Why it matters | How |
 |---|---|---|
 | Store location | Images take hundreds of MB to GBs; use a filesystem with space that isn't purged (a purged image only needs a rebuild) | `cvenv config set store /project/me/envs` |
-| Slurm or PBS account and partition/queue | Differ between clusters | `cvenv config set slurm-args "-A acct -p part"` or `cvenv config set pbs-args "-A acct -q queue"` |
-| Build location | Build large envs on compute nodes rather than the login node | `cvenv config set rebuild-mode slurm` (or `pbs`) |
+| Account and partition/queue for batch builds | Differ between clusters | Slurm: `cvenv config set slurm-args "-A acct -p part"`; PBS: `cvenv config set pbs-args "-A acct -q queue"` |
+| Build location | Build large envs on compute nodes rather than the login node | `cvenv config set rebuild-mode batch` |
 | Build scratch | Builds need fast node-local disk; change it if `/tmp` is small or mounted `noexec` | `cvenv config set build-tmpdir /local/scratch` |
 | CPU architecture | ARM clusters (e.g. Grace Hopper) need `linux-aarch64` in the manifest; add it once and commit the updated lock | `pixi workspace platform add linux-aarch64` |
 | GPU | `[system-requirements] cuda` travels with the manifest; the new cluster's driver must support that CUDA version | `nvidia-smi` on a GPU node |
@@ -221,5 +221,5 @@ cvenv rebuild                # or: cvenv rebuild --slurm --wait (--pbs on PBS cl
 
 - [README](../README.md): all commands, sharing envs with your group, prebuilt containers
   (`cvenv wrap docker://…`).
-- [Configuration](configuration.md): the store location, Slurm and PBS defaults and other settings.
+- [Configuration](configuration.md): the store location, batch build defaults and other settings.
 - [Backends](backends.md): how images are built and run (Apptainer or squashfuse).

@@ -17,8 +17,8 @@ curl -fsSL https://raw.githubusercontent.com/amarchakitus/cvenv/main/installatio
 or from a checkout: `git clone https://github.com/amarchakitus/cvenv && cd cvenv && ./installation.sh`.
 
 Requires Linux with Apptainer, or with FUSE for the squashfuse backend. The installer detects
-what's available, asks where envs should be stored (plus sbatch or qsub arguments on Slurm or PBS
-clusters and whether to set up your shell), and installs pixi into your home directory if it is missing, and
+what's available, asks where envs should be stored (plus, with a job scheduler such as Slurm or PBS, the
+arguments for batch build jobs, and whether to set up your shell), and installs pixi into your home directory if it is missing, and
 squashfuse on Debian/Ubuntu (elsewhere, without Apptainer: `pixi global install squashfuse`).
 The shell setup (`cvenv activate`) is for bash and zsh; `cvenv run` and the shims work from
 any shell.
@@ -26,10 +26,11 @@ any shell.
 For a non-interactive install:
 
 ```bash
-./installation.sh --yes --store /project/me/envs --slurm-args "-A myacct -p mypart" --modify-rc
+./installation.sh --yes --store /project/me/envs --batch-args "-A myacct -p mypart" --modify-rc
 ```
 
-On PBS clusters, use `--pbs-args "-A myacct -q myqueue"` instead.
+`--batch-args` takes your job scheduler's arguments: sbatch's on Slurm, qsub's on PBS (e.g.
+`-A myacct -q myqueue`).
 
 Update with `cvenv self-update`. Re-running the installer also works and refreshes pixi and
 squashfuse; your settings are kept either way. See `./installation.sh --help` for all options.
@@ -73,7 +74,7 @@ to change), and keeps its images in `<store>/NAME`, away from the project.
 | `cvenv wrap-install NAME DIR` | Packs an existing installation, such as a conda env, into one file |
 | `cvenv activate [NAME]`, `cvenv deactivate` | Puts the env's commands on `PATH`, or removes them |
 | `cvenv add …`, `cvenv remove …` | Changes dependencies (pixi syntax); takes effect on rebuild |
-| `cvenv rebuild` | Builds the image (`--slurm`/`--pbs`, `--incremental`, `--update`, `--backend`, `--companions`) |
+| `cvenv rebuild` | Builds the image (`--batch`, `--incremental`, `--update`, `--backend`, `--companions`) |
 | `cvenv run CMD…` | Runs a command, a pixi task or a quoted command line (`"a && b"`) in the env |
 | `cvenv shell` | Starts an interactive shell in the env |
 | `cvenv envs` | Lists envs and their status (`--json` for scripts) |
@@ -96,16 +97,9 @@ guide for AI coding agents.
 **Build large envs on a compute node**
 
 ```bash
-cvenv config set slurm-args "-A myacct -p mypart"   # once
-cvenv rebuild --slurm --wait
-cvenv config set rebuild-mode slurm                 # optional: always build with Slurm
-```
-
-On PBS clusters, the same with `pbs-args`, `--pbs` and `rebuild-mode pbs`:
-
-```bash
-cvenv config set pbs-args "-A myacct -q myqueue"    # once
-cvenv rebuild --pbs --wait
+cvenv config set slurm-args "-A myacct -p mypart"   # once; on PBS: pbs-args "-A myacct -q myqueue"
+cvenv rebuild --batch --wait                        # as a batch job of the cluster's scheduler
+cvenv config set rebuild-mode batch                 # optional: always build as a batch job
 ```
 
 **Rebuild faster after a small change**

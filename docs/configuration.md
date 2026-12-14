@@ -13,9 +13,9 @@ holds `registry.json` (your envs) and `runtimes.json`, where cvenv remembers whe
 | `store` | Directory in which new envs are created |
 | `backend` | `auto` (default), `apptainer` or `squashfuse` |
 | `compression` | How new images are compressed: `auto` (default), `zstd`, `lz4` or `gzip` (see [Image compression](#image-compression)) |
-| `rebuild-mode` | Where `cvenv rebuild` builds by default: `local`, `slurm` or `pbs` |
-| `slurm-args` | sbatch arguments for Slurm builds, e.g. `-A myacct -p mypart` (shell words: `--comment="my build"` works). They come after cvenv's own `--cpus-per-task=8 --mem=32G --time=02:00:00`, so they can override those. Setting them (also in the installer) asks Slurm with `sbatch --test-only`, which submits nothing, whether it would accept such a build job, and warns if not; `--no-check` (installer: `--no-slurm-check`) skips that |
-| `pbs-args` | qsub arguments for PBS builds, e.g. `-A myacct -q myqueue` (shell words). They come after cvenv's own `-l select=1:ncpus=8:mem=32gb -l walltime=02:00:00`, so a later `-l select=...` or `-l walltime=...` replaces those. The job is submitted with `-V` (your environment, as Slurm does) and `-S /bin/bash`, and held until its log path is set to `build-<jobid>.log`. `--wait` asks `qstat` every 15 seconds until the job has finished, and takes the build's result from the end of that log. Setting them (also with `cvenv config set`) asks PBS whether it would accept such a build job, and warns if not: PBS has no dry run, so cvenv submits a held test job and deletes it at once; `--no-check` skips that |
+| `rebuild-mode` | Where `cvenv rebuild` builds by default: `local`, or `batch` (as a batch job of the cluster's job scheduler, Slurm or PBS, found by its `sbatch` or `qsub`) |
+| `slurm-args` | sbatch arguments for batch builds on Slurm, e.g. `-A myacct -p mypart` (shell words: `--comment="my build"` works). They come after cvenv's own `--cpus-per-task=8 --mem=32G --time=02:00:00`, so they can override those |
+| `pbs-args` | qsub arguments for batch builds on PBS, e.g. `-A myacct -q myqueue` (shell words). They come after cvenv's own `-l select=1:ncpus=8:mem=32gb -l walltime=02:00:00`, so a later `-l select=...` or `-l walltime=...` replaces those. The job is submitted with `-V` (your environment, as Slurm does) and `-S /bin/bash`, and held until its log path is set to `build-<jobid>.log`; `--wait` asks `qstat` every 15 seconds until the job has finished, and takes the build's result from the end of that log |
 | `build-tmpdir` | Node-local scratch directory for builds (default `/tmp`) |
 | `pixi-cache` | Persistent package cache for builds, which you manage (default: one in `build-tmpdir`, see [Package cache](#package-cache)) |
 | `cache-retention` | Days before packages no build has used leave the default package cache (default 30; 0: never) |
@@ -29,6 +29,12 @@ holds `registry.json` (your envs) and `runtimes.json`, where cvenv remembers whe
 | `mount-root` | Where squashfuse images are mounted (default `<store>/.cvenv-mnt`, so it follows `store`; envs already built keep their mount points). Users you share envs with must be able to enter it |
 | `shared-install` | A directory others can read, where `cvenv share` keeps a copy of cvenv for shared envs' shims (see [Sharing](#sharing)) |
 | `mount-retention` | Days an old build's mount point is kept before removal (default 14) |
+
+The scheduler arguments are kept per scheduler, so one config works on clusters with different
+schedulers. Setting them (also in the installer) checks whether the scheduler would accept a build
+job with them, and warns if not: Slurm with `sbatch --test-only`, which submits nothing, and PBS,
+which has no dry run, with a held test job that is deleted at once. `--no-check` (installer:
+`--no-batch-check`) skips that.
 
 Every key can also be set for a single command with an environment variable:
 `CVENV_` followed by the key in upper case with `-` replaced by `_` (for example `CVENV_STORE`).
@@ -45,7 +51,7 @@ setuid). `cvenv config` shows what `auto` picks on the current node.
 
 - SingularityCE always compresses with gzip and can't read zstd: its images stay gzip.
 - An Apptainer `--mksquashfs-args` in `build-apptainer-args` takes precedence.
-- `auto` checks the node that builds the image; a Slurm or PBS build also checks the node that
+- `auto` checks the node that builds the image; a batch build also checks the node that
   submits it, and builds gzip if that one can't read zstd. On a cluster whose nodes differ more
   (an older kernel or squashfuse on some), or for images other sites with older tools must
   open, set `compression = gzip`. A squashfuse that can't read an image says so when mounting.

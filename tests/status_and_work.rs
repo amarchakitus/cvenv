@@ -241,8 +241,8 @@ fn rebuild_slurm_submits_job_escapes_percent_and_records_job_id() {
         "rebuild",
         "--env",
         "slurmenv",
-        "--slurm",
-        "--slurm-args",
+        "--batch",
+        "--batch-args",
         "--time=00:30:00",
         "--update",
     ]);
@@ -300,8 +300,8 @@ fn rebuild_pbs_submits_held_job_points_it_at_its_log_and_releases_it() {
         "rebuild",
         "--env",
         "pbsenv",
-        "--pbs",
-        "--pbs-args",
+        "--batch",
+        "--batch-args",
         "-l walltime=00:30:00",
     ]);
     r.assert_ok();
@@ -316,7 +316,7 @@ fn rebuild_pbs_submits_held_job_points_it_at_its_log_and_releases_it() {
     let calls = fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = calls.lines().collect();
     assert_eq!(lines.len(), 3, "{calls}");
-    // held, defaults < pbs-args < --pbs-args, then the script
+    // held, defaults < pbs-args < --batch-args, then the script
     assert!(
         lines[0].starts_with("qsub -h -V -S /bin/bash -j oe -k oed -o /dev/null "),
         "{calls}"
@@ -350,7 +350,7 @@ fn rebuild_pbs_submits_held_job_points_it_at_its_log_and_releases_it() {
     assert_eq!(envs[0]["status"], "queued", "{envs}");
 
     // a second submission is refused while the job is queued
-    let again = ctx.run(&["rebuild", "--env", "pbsenv", "--pbs"]);
+    let again = ctx.run(&["rebuild", "--env", "pbsenv", "--batch"]);
     again.assert_fail();
     assert!(
         again
@@ -371,7 +371,7 @@ fn rebuild_pbs_submits_held_job_points_it_at_its_log_and_releases_it() {
         "#!/bin/sh\necho 'qalter: illegal -o' >&2\nexit 2\n",
     );
     fs::remove_file(&log).unwrap();
-    let r = ctx.run(&["rebuild", "--env", "pbsenv", "--pbs"]);
+    let r = ctx.run(&["rebuild", "--env", "pbsenv", "--batch"]);
     r.assert_fail();
     assert!(
         r.stderr.contains("qalter failed for job 4242.server"),
@@ -388,7 +388,7 @@ fn rebuild_pbs_submits_held_job_points_it_at_its_log_and_releases_it() {
         "qdel",
         "#!/bin/sh\necho 'qdel: cannot connect to server' >&2\nexit 1\n",
     );
-    let r = ctx.run(&["rebuild", "--env", "pbsenv", "--pbs"]);
+    let r = ctx.run(&["rebuild", "--env", "pbsenv", "--batch"]);
     r.assert_fail();
     assert!(r.stderr.contains("still queued, on hold"), "{}", r.stderr);
     assert!(
@@ -411,7 +411,7 @@ fn rebuild_pbs_wait_polls_qstat_and_reports_how_the_build_ended() {
         "qstat",
         "#!/bin/sh\necho \"qstat: $2 Job has finished, use -x or -H\" >&2\nexit 35\n",
     );
-    let wait = || ctx.run(&["rebuild", "--env", "waitenv", "--pbs", "--wait"]);
+    let wait = || ctx.run(&["rebuild", "--env", "waitenv", "--batch", "--wait"]);
 
     fs::write(
         &build_log,
@@ -455,11 +455,11 @@ fn rebuild_pbs_wait_polls_qstat_and_reports_how_the_build_ended() {
 }
 
 #[test]
-fn rebuild_mode_pbs_builds_locally_inside_a_job() {
-    let ctx = TestCtx::new("pbs-in-job");
+fn rebuild_mode_batch_builds_locally_inside_a_job() {
+    let ctx = TestCtx::new("batch-in-job");
     ctx.seed_env(SeedEnv::pixi("injob"));
     ctx.fake_tool("qsub", "#!/bin/sh\necho qsub must not run >&2\nexit 1\n");
-    ctx.run(&["config", "set", "rebuild-mode", "pbs"])
+    ctx.run(&["config", "set", "rebuild-mode", "batch"])
         .assert_ok();
     let out = ctx
         .cvenv()
@@ -469,6 +469,35 @@ fn rebuild_mode_pbs_builds_locally_inside_a_job() {
         .unwrap();
     let r = CmdResult::new("rebuild", out);
     assert!(!r.stderr.contains("qsub must not run"), "{}", r.stderr);
+}
+
+#[test]
+fn batch_builds_need_a_scheduler_and_a_valid_rebuild_mode() {
+    let ctx = TestCtx::new("batch-errors");
+    ctx.seed_env(SeedEnv::pixi("plain"));
+    let r = ctx.run(&["rebuild", "--env", "plain", "--batch"]);
+    r.assert_fail();
+    assert!(r.stderr.contains("no job scheduler found"), "{}", r.stderr);
+    assert!(r.stderr.contains("hint:"), "{}", r.stderr);
+
+    // a value older releases wrote (`slurm`) names the replacement
+    std::fs::write(
+        ctx.config.join("config.json"),
+        r#"{"rebuild-mode": "slurm"}"#,
+    )
+    .unwrap();
+    let r = ctx.run(&["rebuild", "--env", "plain"]);
+    r.assert_fail();
+    assert!(
+        r.stderr.contains("invalid `rebuild-mode` setting 'slurm'"),
+        "{}",
+        r.stderr
+    );
+    assert!(
+        r.stderr.contains("cvenv config set rebuild-mode batch"),
+        "{}",
+        r.stderr
+    );
 }
 
 #[test]

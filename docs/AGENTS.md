@@ -27,7 +27,7 @@ Print this guide any time: `cvenv agent-guide`.
    `cvenv activate` does not persist between them, and the `cvenv` shell function from `~/.bashrc`
    is not loaded. Use `cvenv run --env NAME CMD...` or the shim path `<env-path>/.cvenv/bin/CMD`.
 4. **Do not build heavy envs on a login node** (PyTorch/CUDA, TensorFlow, large geo stacks). Use
-   `cvenv rebuild --env NAME --slurm --wait` (`--pbs` on PBS clusters). Small envs (a few packages) are fine locally.
+   `cvenv rebuild --env NAME --batch --wait`. Small envs (a few packages) are fine locally.
 5. **Rebuild after every manifest change** (`add`, `remove`, hand edits to `pixi.toml`). Until then
    the image still contains the old packages and cvenv prints a staleness warning.
 6. Batch dependency changes: several `cvenv add` calls, then **one** rebuild.
@@ -41,12 +41,12 @@ Print this guide any time: `cvenv agent-guide`.
 | Situation | Do this |
 |---|---|
 | Need to run Python/a tool for this project | `cvenv envs` → pick env → `cvenv run --env NAME python script.py` |
-| No suitable env exists | `cvenv init NAME python=3.12 pkg1 pkg2` → `cvenv rebuild --env NAME [--slurm\|--pbs --wait]` |
+| No suitable env exists | `cvenv init NAME python=3.12 pkg1 pkg2` → `cvenv rebuild --env NAME [--batch --wait]` |
 | `ModuleNotFoundError` / missing tool | `cvenv add --env NAME pkg` (conda-forge name) or `cvenv add --env NAME --pypi pkg` → rebuild |
 | Env status `stale` | `cvenv rebuild --env NAME` (manifest/lock changed since build) |
 | Env status `not built` | `cvenv rebuild --env NAME` |
 | Env status `moved` | moved since the build and it has pixi tasks or editable/path deps: rebuild (`cvenv move` rebuilds envs with tasks itself); other moved envs show `ok` |
-| Status `queued (job N)` / `building (job N)` | a Slurm or PBS build is in progress; wait, check `<env>/.cvenv/build-N.log` |
+| Status `queued (job N)` / `building (job N)` | a batch build is in progress; wait, check `<env>/.cvenv/build-N.log` |
 | Need a GPU | run inside a GPU Slurm or PBS allocation; `--nv` is added automatically when `/dev/nvidia*` exists |
 | Project already has a `pixi.toml`/`pyproject.toml` | `cvenv init /path/to/project` (env named after the directory) or `cvenv init NAME --manifest /path/to/project`; image goes to `<store>/NAME/.cvenv/` |
 | New env for the current project | `cvenv init . python=3.12 pkg1` (pixi.toml here, image in `<store>/<dir name>`); creates a git repo unless already inside one; `--vcs none` to skip |
@@ -74,9 +74,8 @@ cvenv init NAME python=3.12 numpy pandas     # writes <store>/NAME/pixi.toml onl
 cvenv init NAME --path /some/dir python=3.12 # custom location
 cvenv init . python=3.12                     # project dir: pixi.toml (+ git repo) here, image in <store>/<dir name>
 cvenv rebuild --env NAME                     # local build (~1 min for small envs)
-cvenv rebuild --env NAME --slurm --wait      # build as a Slurm job, block until done (exit code = job result)
-cvenv rebuild --env NAME --pbs --wait        # the same as a PBS job
-cvenv rebuild --env NAME --incremental       # only install what changed (combinable with --slurm/--pbs)
+cvenv rebuild --env NAME --batch --wait      # build as a batch job (Slurm or PBS), block until done (exit code = job result)
+cvenv rebuild --env NAME --incremental       # only install what changed (combinable with --batch)
 cvenv init NAME --import environment.yml     # or requirements.txt [--python 3.12]
 
 # other env kinds
@@ -167,7 +166,7 @@ for shim use, `up_to_date`, `issues`), `cvenv envs --json` (one object per env; 
 <env>/.cvenv/image-*.sqfs  # the environment, squashfuse backend
 <store>/.cvenv-mnt/        # squashfuse mount points (empty directories; managed by cvenv)
 <env>/.cvenv/bin/          # shims (python, ...): symlinks to the cvenv binary
-<env>/.cvenv/build.log     # last local build log; build-<jobid>.log for Slurm and PBS builds
+<env>/.cvenv/build.log     # last local build log; build-<jobid>.log for batch builds
 <env>/.cvenv/packages.txt  # `pixi list` of the image
 <env>/.cvenv/.gitignore    # `*`: .cvenv/ keeps itself out of git
 ~/.config/cvenv/config.json   # settings (cvenv config); registry.json: env name -> path
@@ -184,8 +183,8 @@ apptainer backend).
 ## Settings
 
 `cvenv config` lists them with their source. Relevant keys: `store` (where `init` creates envs),
-`rebuild-mode` (`local`|`slurm`|`pbs` default for `rebuild`), `slurm-args` (sbatch args, e.g. account and
-partition), `pbs-args` (qsub args, e.g. account and queue), `build-tmpdir` (node-local scratch for builds), `backend` (`auto`|`apptainer`|`squashfuse`),
+`rebuild-mode` (`local`|`batch` default for `rebuild`), `slurm-args` (sbatch args for batch builds on Slurm,
+e.g. account and partition), `pbs-args` (qsub args for batch builds on PBS, e.g. account and queue), `build-tmpdir` (node-local scratch for builds), `backend` (`auto`|`apptainer`|`squashfuse`),
 `mount-timeout`, `mount-mode`, `mount-root`, `mount-retention` (squashfuse mounts),
 `base-image`, `build-apptainer-args` (e.g. `--fakeroot`), `shared-install` (a directory others can
 read, for the cvenv copy that shared envs' shims run), `cache-retention` (days before unused
@@ -206,8 +205,8 @@ builds (node-local, in `build-tmpdir`).
 | `has not been built yet` | `cvenv rebuild --env NAME` |
 | build fails | read `<env>/.cvenv/build.log` (or `build-<jobid>.log`); usual causes: bad package name/version spec, solver conflict, no network on the build node |
 | `Virtual package '__cuda' does not match` | env needs `[system-requirements] cuda = "12.x"` (`cvenv init --cuda`) |
-| `sbatch failed` / account errors | `cvenv config get slurm-args`; pass `--slurm-args "-A ACCOUNT -p PARTITION"` |
-| `qsub failed` / account or queue errors | `cvenv config get pbs-args`; pass `--pbs-args "-A ACCOUNT -q QUEUE"` |
+| `sbatch failed` / account errors | `cvenv config get slurm-args`; pass `--batch-args "-A ACCOUNT -p PARTITION"` |
+| `qsub failed` / account or queue errors | `cvenv config get pbs-args`; pass `--batch-args "-A ACCOUNT -q QUEUE"` |
 | `pip install` refused | expected; use `cvenv add --pypi PKG` + rebuild |
 | file not found inside container | path not bound: `CVENV_BINDS=/that/path cvenv run --env NAME ...` |
 | `apptainer not found` | `cvenv config set apptainer /path/to/apptainer` (or load the site module) |

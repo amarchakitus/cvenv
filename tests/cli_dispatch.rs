@@ -80,7 +80,7 @@ fn cli_flag_conflicts_and_value_validation() {
             &["share", "demo", "--private", "--writable"],
             "cannot be used with",
         ),
-        (&["rebuild", "--slurm", "--local"], "cannot be used with"),
+        (&["rebuild", "--batch", "--local"], "cannot be used with"),
         (&["rebuild", "--backend", "podman"], "invalid value"),
         (
             &["wrap-install", "demo", "/tmp", "--backend", "podman"],
