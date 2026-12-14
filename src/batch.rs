@@ -201,15 +201,17 @@ fn classify_qstat(success: bool, stdout: &str, stderr: &str) -> JobState {
             JobState::Unknown
         };
     }
+    // (no job state, like an empty squeue: the job is gone)
     let Some(code) = stdout
         .lines()
         .find_map(|l| l.trim().strip_prefix("job_state = "))
         .map(str::trim)
     else {
-        return JobState::Unknown;
+        return JobState::Done;
     };
     let (state, queued) = match code {
-        "F" | "X" => return JobState::Done,
+        // (C: completed, in Torque)
+        "F" | "X" | "C" => return JobState::Done,
         "Q" => ("QUEUED", true),
         "H" => ("HELD", true),
         "W" => ("WAITING", true),
@@ -542,6 +544,10 @@ fn run_sbatch(env: &Env, sbatch: &Path, args: &[String], wait: bool) -> Result<(
         record_job(Scheduler::Slurm, env, &job, wait);
     }
     let status = child.wait()?;
+    // with --wait, an sbatch that exited (not killed) has seen the job finish
+    if wait && !job.is_empty() && status.code().is_some() {
+        let _ = fs::remove_file(Scheduler::Slurm.job_file(env));
+    }
     if !status.success() {
         bail!(
             "sbatch failed ({}){}",
@@ -607,6 +613,7 @@ fn wait_for_pbs_job(env: &Env, job: &str) -> Result<()> {
             None => bail!("can't run qstat to wait for job {}", job),
         }
     }
+    let _ = fs::remove_file(Scheduler::Pbs.job_file(env));
     let log = env.art().join(log_name(job));
     let status = fs::read_to_string(&log).ok().and_then(|text| {
         text.lines()
@@ -764,7 +771,8 @@ mod tests {
             active("RUNNING", false)
         );
         assert_eq!(classify_qstat(true, &full("F"), ""), Done);
-        assert_eq!(classify_qstat(true, "", ""), Unknown);
+        assert_eq!(classify_qstat(true, &full("C"), ""), Done);
+        assert_eq!(classify_qstat(true, "", ""), Done);
         assert_eq!(
             classify_qstat(
                 false,

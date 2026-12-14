@@ -264,6 +264,21 @@ fn rebuild_slurm_submits_job_escapes_percent_and_records_job_id() {
 }
 
 #[test]
+fn rebuild_batch_wait_on_slurm_forgets_the_finished_job() {
+    let ctx = TestCtx::new("slurm-wait");
+    let env_dir = ctx.seed_env(SeedEnv::pixi("swait"));
+    ctx.fake_tool("sbatch", "#!/bin/sh\necho 31337\n");
+    let r = ctx.run(&["rebuild", "--env", "swait", "--batch", "--wait"]);
+    r.assert_ok();
+    assert!(
+        r.stderr.contains("build job 31337 finished"),
+        "{}",
+        r.stderr
+    );
+    assert!(!env_dir.join(".cvenv/slurm-job").exists());
+}
+
+#[test]
 fn rebuild_pbs_submits_held_job_points_it_at_its_log_and_releases_it() {
     let ctx = TestCtx::new("work-pbs");
     let env_dir = ctx.seed_env(SeedEnv::pixi("pbsenv"));
@@ -427,6 +442,8 @@ fn rebuild_pbs_wait_polls_qstat_and_reports_how_the_build_ended() {
         "{}",
         r.stderr
     );
+    // the finished job is forgotten at once
+    assert!(!env_dir.join(".cvenv/pbs-job").exists());
 
     fs::write(
         &build_log,
