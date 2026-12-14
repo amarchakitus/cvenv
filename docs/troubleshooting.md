@@ -181,7 +181,7 @@ everyone else.
 | Solver error | read the end of the build log; fix the package name or version spec, or relax pins |
 | Network errors | the build node has no internet; build on a partition that has it (`slurm-args`) |
 | Killed / out of memory / very slow on a login node | `cvenv rebuild --env NAME --slurm --wait` |
-| `sbatch failed` / account errors | `cvenv config get slurm-args`; pass `--slurm-args "-A ACCT -p PART"` |
+| `sbatch failed` / account errors | `cvenv config get slurm-args`; pass `--slurm-args "-A ACCT -p PART"`, or `cvenv config set slurm-args "-A ACCT -p PART"`, which checks them with `sbatch --test-only` |
 | Change not picked up | `cvenv info` shows `stale`: rebuild after every manifest edit |
 | `No space left on device`, or "only ... free in /tmp/cvenv-USER" | builds unpack into `build-tmpdir` (default `/tmp`), which also holds the package cache: `cvenv cache prune` (or `clean`) frees space there, or `cvenv config set build-tmpdir DIR` builds in another node-local directory |
 | `Disk quota exceeded` | you are over a quota where the env lives or in `build-tmpdir`: free space there, or `cvenv move` the env to a filesystem with room |

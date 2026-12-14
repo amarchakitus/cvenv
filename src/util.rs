@@ -896,6 +896,42 @@ mod tests {
     }
 
     #[test]
+    fn installer_splits_words_like_cvenv() {
+        // installation.sh checks slurm-args with the words cvenv will submit
+        let sh = include_str!("../installation.sh");
+        let start = sh
+            .find("split_words() {")
+            .expect("split_words in installation.sh");
+        let end = start + sh[start..].find("\n}\n").unwrap() + 3;
+        let script = format!(
+            "{}split_words \"$1\"; for w in ${{WORDS[@]+\"${{WORDS[@]}}\"}}; do printf '%s\\0' \"$w\"; done",
+            &sh[start..end]
+        );
+        for s in [
+            "",
+            "  -A acct   -p gpu ",
+            "--comment='my build' -J \"a \\\"b\\\" \\$c \\\\ \\x\"",
+            "a\\ b c\\\nd \"e\\\nf\"",
+            "-p 'unterminated",
+            "-p \"unterminated \\",
+            "trailing\\",
+            "'' \"\" x''y",
+        ] {
+            let out = Command::new("bash")
+                .args(["-c", &script, "bash", s])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{s:?}");
+            let got: Vec<String> = String::from_utf8(out.stdout)
+                .unwrap()
+                .split_terminator('\0')
+                .map(String::from)
+                .collect();
+            assert_eq!(got, split_shell_words(s), "{s:?}");
+        }
+    }
+
+    #[test]
     fn shell_words() {
         let w = |s: &str| split_shell_words(s);
         assert_eq!(w("  -p gpu  --mem=8G "), vec!["-p", "gpu", "--mem=8G"]);

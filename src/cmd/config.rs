@@ -19,6 +19,9 @@ pub(crate) enum ConfigAction {
         key: String,
         #[arg(allow_hyphen_values = true)]
         value: String,
+        /// Don't test slurm-args with `sbatch --test-only`
+        #[arg(long)]
+        no_check: bool,
     },
     /// Remove a setting from the config file (back to its default)
     Unset { key: String },
@@ -166,7 +169,11 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
                 None => println!(),
             }
         }
-        Some(ConfigAction::Set { ref value, .. }) => {
+        Some(ConfigAction::Set {
+            ref value,
+            no_check,
+            ..
+        }) => {
             setting.validate(value)?;
             let v = if setting.kind == ValueKind::Path {
                 expand(value).display().to_string()
@@ -180,6 +187,9 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
                     "new envs will be created in {} (existing envs stay put; use `cvenv move`)",
                     v
                 ));
+            }
+            if key == "slurm-args" && !no_check {
+                crate::build::check_slurm_args(&v);
             }
         }
         _ => {
