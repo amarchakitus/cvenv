@@ -151,10 +151,11 @@ fn retired_marker(mnt: &Path) -> Option<PathBuf> {
 /// Mark a mount point as no longer current; `gc_mount_root` removes it after the retention
 /// period. Never removes anything itself.
 pub(crate) fn retire_mount(mnt: &Path) {
-    if let Some(m) = retired_marker(mnt) {
-        if !m.exists() && mnt.parent().map(Path::is_dir).unwrap_or(false) {
-            let _ = fs::write(&m, format!("retired {}\n", now_iso()));
-        }
+    if let Some(m) = retired_marker(mnt)
+        && !m.exists()
+        && mnt.parent().map(Path::is_dir).unwrap_or(false)
+    {
+        let _ = fs::write(&m, format!("retired {}\n", now_iso()));
     }
 }
 
@@ -228,12 +229,12 @@ fn gc_mount_root_with(root: &Path, keep: Duration) {
 /// An env stops using the squashfuse image described by `meta` (deleted, or switched to
 /// Apptainer): retire its mount point; `gc_mount_root` removes it later.
 pub(crate) fn retire_image(meta: Option<&Meta>) {
-    if let Some(m) = meta {
-        if m.backend == Backend::Squashfuse && m.kind == Kind::Pixi {
-            if let Some(mnt) = &m.mount_dir {
-                retire_mount(mnt);
-            }
-        }
+    if let Some(m) = meta
+        && m.backend == Backend::Squashfuse
+        && m.kind == Kind::Pixi
+        && let Some(mnt) = &m.mount_dir
+    {
+        retire_mount(mnt);
     }
     gc_mount_root(&mount_root());
 }

@@ -230,20 +230,19 @@ pub(crate) fn cmd_init(opts: InitOpts) -> Result<()> {
         created: Some(now_iso()),
     };
     let env = Env::new(name, &rec);
-    if let Some(pe) = &pixi_env {
-        if pe != "default"
-            && env
-                .pixi_table()
-                .get("environments")
-                .and_then(|e| e.get(pe))
-                .is_none()
-        {
-            warn(&format!(
-                "pixi environment '{}' is not defined in {} (yet)",
-                pe,
-                manifest.display()
-            ));
-        }
+    if let Some(pe) = &pixi_env
+        && pe != "default"
+        && env
+            .pixi_table()
+            .get("environments")
+            .and_then(|e| e.get(pe))
+            .is_none()
+    {
+        warn(&format!(
+            "pixi environment '{}' is not defined in {} (yet)",
+            pe,
+            manifest.display()
+        ));
     }
     // before registering: a failed import leaves nothing registered (and no manifest that
     // would make a second `cvenv init` refuse)

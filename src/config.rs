@@ -36,10 +36,10 @@ pub(crate) fn keys_help() -> String {
 }
 
 pub(crate) fn config_dir() -> PathBuf {
-    if let Ok(d) = std::env::var("CVENV_CONFIG_DIR") {
-        if !d.is_empty() {
-            return expand(&d);
-        }
+    if let Ok(d) = std::env::var("CVENV_CONFIG_DIR")
+        && !d.is_empty()
+    {
+        return expand(&d);
     }
     let base = std::env::var("XDG_CONFIG_HOME")
         .ok()
@@ -236,17 +236,16 @@ fn value_with_source_from(
     cfg: &Map<String, Value>,
     inst: &BTreeMap<String, String>,
 ) -> Option<(String, Source)> {
-    if let Some(env) = setting(key).map(|s| s.env) {
-        if let Some(v) = env_lookup(env) {
-            if !v.is_empty() {
-                return Some((v, Source::Env(env)));
-            }
-        }
+    if let Some(env) = setting(key).map(|s| s.env)
+        && let Some(v) = env_lookup(env)
+        && !v.is_empty()
+    {
+        return Some((v, Source::Env(env)));
     }
-    if let Some(Value::String(v)) = cfg.get(key) {
-        if !v.is_empty() {
-            return Some((v.clone(), Source::Config));
-        }
+    if let Some(Value::String(v)) = cfg.get(key)
+        && !v.is_empty()
+    {
+        return Some((v.clone(), Source::Config));
     }
     inst.get(&install_key(key))
         .filter(|v| !v.is_empty())

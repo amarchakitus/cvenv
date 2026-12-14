@@ -174,10 +174,10 @@ pub(crate) fn required_envs(e: &Env) -> BTreeSet<String> {
     let own = tasks_for(e, &e.pixi_env, host_platform());
     for env in defined_envs(e) {
         for name in tasks_for(e, &env, host_platform()).into_keys() {
-            if !own.contains_key(&name) {
-                if let Some(d) = task_env(e, &name) {
-                    starts.push((d, name));
-                }
+            if !own.contains_key(&name)
+                && let Some(d) = task_env(e, &name)
+            {
+                starts.push((d, name));
             }
         }
     }
