@@ -4,9 +4,9 @@
 #   ./installation.sh [options]
 #   curl -fsSL https://raw.githubusercontent.com/amarchakitus/cvenv/main/installation.sh | bash
 #
-# Detects pixi, Apptainer, squashfuse and Slurm, asks where envs should live (plus sbatch
-# arguments on Slurm clusters, and whether to set up your shell), shows the plan and installs
-# after confirmation. Anything missing is installed into your home directory; no root needed.
+# Detects pixi, Apptainer, squashfuse and Slurm or PBS, asks where envs should live (plus
+# sbatch or qsub arguments on Slurm or PBS clusters, and whether to set up your shell), shows
+# the plan and installs after confirmation. Anything missing is installed into your home directory; no root needed.
 # Safe to re-run: it upgrades cvenv and keeps your settings.
 #
 # Options
@@ -14,6 +14,7 @@
 #   --store DIR           where envs are created (default ~/.cvenv/envs)
 #   --slurm-args ARGS     sbatch arguments for build jobs, e.g. "-A myacct -p mypart"
 #   --no-slurm-check      don't test them with `sbatch --test-only` (submits nothing)
+#   --pbs-args ARGS       qsub arguments for build jobs, e.g. "-A myacct -q myqueue"
 #   --modify-rc, --no-modify-rc
 #                         add cvenv to your shell rc (default: ask; with --yes: only
 #                         update an existing cvenv block)
@@ -32,7 +33,7 @@
 #   --no-pixi-install, --no-squashfuse-install
 #                         don't install missing tools
 #   --build-tmpdir DIR    node-local scratch for builds (default /tmp)
-#   --rebuild-mode MODE   where `cvenv rebuild` builds by default: local or slurm
+#   --rebuild-mode MODE   where `cvenv rebuild` builds by default: local, slurm or pbs
 #   --rc-file FILE        shell rc to modify (default ~/.bashrc, or ~/.zshrc for zsh)
 #
 # Options that take a value also accept --option=VALUE.
@@ -55,12 +56,12 @@ usage() {
 # ---------------------------------------------------------------- arguments
 YES=0
 F_VERSION="" F_REPO="" F_URL="" F_BINARY="" F_SOURCE="" F_PREFIX="" F_STORE="" F_TMP=""
-F_MODE="" F_SLURM="" F_SLURM_SET=0 F_RC="" F_RCFILE="" F_PIXI="" F_APPT="" F_SQFS="" F_BACKEND=""
+F_MODE="" F_SLURM="" F_SLURM_SET=0 F_PBS="" F_PBS_SET=0 F_RC="" F_RCFILE="" F_PIXI="" F_APPT="" F_SQFS="" F_BACKEND=""
 PIXI_INSTALL=1 SQFS_INSTALL=1 SLURM_CHECK=1
 need() { [ $# -ge 2 ] || { echo "option $1 needs a value (see --help)" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
     case "$1" in  # --option=VALUE -> --option VALUE (only for options that take a value)
-        --store=*|--slurm-args=*|--prefix=*|--version=*|--repo=*|--url=*|--binary=*|--backend=*|\
+        --store=*|--slurm-args=*|--pbs-args=*|--prefix=*|--version=*|--repo=*|--url=*|--binary=*|--backend=*|\
         --pixi=*|--apptainer=*|--squashfuse=*|--build-tmpdir=*|--rebuild-mode=*|--rc-file=*)
             set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
     esac
@@ -69,6 +70,7 @@ while [ $# -gt 0 ]; do
         --store) need "$@"; F_STORE="$2"; shift 2 ;;
         --slurm-args) need "$@"; F_SLURM="$2"; F_SLURM_SET=1; shift 2 ;;
         --no-slurm-check) SLURM_CHECK=0; shift ;;
+        --pbs-args) need "$@"; F_PBS="$2"; F_PBS_SET=1; shift 2 ;;
         --modify-rc) F_RC=yes; shift ;;
         --no-modify-rc) F_RC=no; shift ;;
         --prefix) need "$@"; F_PREFIX="$2"; shift 2 ;;
@@ -92,7 +94,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 case "$F_VERSION" in ""|v*|latest) ;; *) F_VERSION="v$F_VERSION" ;; esac  # 0.6.0 -> v0.6.0 (release tags)
-case "$F_MODE" in ""|local|slurm) ;; *) echo "--rebuild-mode must be local or slurm" >&2; exit 2 ;; esac
+case "$F_MODE" in ""|local|slurm|pbs) ;; *) echo "--rebuild-mode must be local, slurm or pbs" >&2; exit 2 ;; esac
 case "$F_BACKEND" in ""|auto|apptainer|squashfuse) ;; *) echo "--backend must be auto, apptainer or squashfuse" >&2; exit 2 ;; esac
 
 # ---------------------------------------------------------------- output / prompts
@@ -287,6 +289,8 @@ PIXI="$(detect_pixi)"
 APPT="$(detect_apptainer)"
 SQFS="$(detect_squashfuse)"
 HAS_SLURM=0; command -v sbatch >/dev/null && HAS_SLURM=1
+# (some Slurm clusters have a qsub wrapper)
+HAS_PBS=0; [ "$HAS_SLURM" = 0 ] && command -v qsub >/dev/null && HAS_PBS=1
 SLURM_CHECKED=0
 INSTALLED=""
 [ -x "$PREFIX/bin/cvenv" ] && INSTALLED="$("$PREFIX/bin/cvenv" --version 2>/dev/null || true)"
@@ -304,6 +308,7 @@ BUILD_TMP="$(expand_path "${BUILD_TMP:-/tmp}")"
 MODE="${F_MODE:-$(cfg_get rebuild-mode)}"; MODE="${MODE:-local}"
 STORE="$(expand_path "${F_STORE:-$(cfg_get store)}")"; STORE="${STORE:-$HOME/.cvenv/envs}"
 if [ "$F_SLURM_SET" = 1 ]; then SLURM_ARGS="$F_SLURM"; else SLURM_ARGS="$(cfg_get slurm-args)"; fi
+if [ "$F_PBS_SET" = 1 ]; then PBS_ARGS="$F_PBS"; else PBS_ARGS="$(cfg_get pbs-args)"; fi
 RCFILE="$(expand_path "${F_RCFILE:-$HOME/.bashrc}")"
 [ -z "$F_RCFILE" ] && [ "${SHELL##*/}" = zsh ] && RCFILE="$HOME/.zshrc"
 RC_HAS_BLOCK=0; grep -qF "# >>> cvenv >>>" "$RCFILE" 2>/dev/null && RC_HAS_BLOCK=1
@@ -356,6 +361,7 @@ if [ -n "$SQFS" ]; then found squashfuse "$(tildify "$SQFS")"
 elif [ "$INSTALL_SQFS" = 1 ]; then missing squashfuse "not found (will be fetched, no root needed)"
 else missing squashfuse "not found"; fi
 if [ "$HAS_SLURM" = 1 ]; then found Slurm "$(command -v sbatch)"; fi
+if [ "$HAS_PBS" = 1 ]; then found PBS "$(command -v qsub)"; fi
 case "$USES" in
     apptainer) found backend "apptainer$([ "$BACKEND" = auto ] && echo " (auto)")" ;;
     squashfuse) found backend "squashfuse$([ "$BACKEND" = auto ] && echo " (auto: no Apptainer)")" ;;
@@ -385,6 +391,9 @@ if [ "$YES" = 0 ]; then
             ask_yn "Change the sbatch arguments?" y || break
         done
     fi
+    if [ "$HAS_PBS" = 1 ] && [ "$F_PBS_SET" = 0 ]; then
+        PBS_ARGS="$(ask_value "qsub arguments for build jobs (e.g. -A acct -q queue)" "$PBS_ARGS")"
+    fi
     if [ "$MODIFY_RC" = ask ]; then
         if ask_yn "$([ "$RC_HAS_BLOCK" = 1 ] && echo Update || echo Add) cvenv in $(tildify "$RCFILE")?" y; then MODIFY_RC=yes; else MODIFY_RC=no; fi
     fi
@@ -404,10 +413,13 @@ row install "$(tildify "$PREFIX/bin/cvenv") ($SRC_DESC)"
 [ "$INSTALL_PIXI" = 1 ] && row pixi "install to ~/.pixi/bin"
 [ "$INSTALL_SQFS" = 1 ] && row squashfuse "fetch into $(tildify "$PREFIX/opt/squashfuse")"
 row store "$(tildify "$STORE")"
-if [ "$HAS_SLURM" = 1 ] || [ "$MODE" = slurm ] || [ -n "$SLURM_ARGS" ]; then
-    if [ "$MODE" = slurm ]; then row slurm "builds run as jobs: sbatch ${SLURM_ARGS:-(no extra arguments)}"
-    else row slurm "\`cvenv rebuild --slurm\` uses: sbatch ${SLURM_ARGS:-(no extra arguments)}"; fi
-fi
+job_row() {  # job_row MODE HAS_SCHEDULER SUBMIT ARGS: how builds use a scheduler
+    [ "$2" = 1 ] || [ "$MODE" = "$1" ] || [ -n "$4" ] || return 0
+    if [ "$MODE" = "$1" ]; then row "$1" "builds run as jobs: $3 ${4:-(no extra arguments)}"
+    else row "$1" "\`cvenv rebuild --$1\` uses: $3 ${4:-(no extra arguments)}"; fi
+}
+job_row slurm "$HAS_SLURM" sbatch "$SLURM_ARGS"
+job_row pbs "$HAS_PBS" qsub "$PBS_ARGS"
 # checked here unless the question above did (a rejection only warns: the arguments are still saved)
 if [ "$HAS_SLURM" = 1 ] && [ "$SLURM_CHECK" = 1 ] && [ "$SLURM_CHECKED" = 0 ]; then slurm_check "$SLURM_ARGS" || true; fi
 case "$MODIFY_RC" in
@@ -419,6 +431,7 @@ case "$(stat -f -c %T "$BUILD_TMP" 2>/dev/null || echo '?')" in
     nfs*|gpfs|lustre|beegfs*|ceph*) warn "$BUILD_TMP is a shared filesystem: builds will be slow there (--build-tmpdir DIR)" ;;
 esac
 [ "$MODE" = slurm ] && [ -z "$SLURM_ARGS" ] && warn "builds run as Slurm jobs, but no sbatch arguments are set; your cluster may need -A/-p"
+[ "$MODE" = pbs ] && [ -z "$PBS_ARGS" ] && warn "builds run as PBS jobs, but no qsub arguments are set; your cluster may need -A/-q"
 
 if [ "$YES" = 0 ]; then
     echo >"$TTY"
@@ -582,6 +595,11 @@ elif "$CVENV" config set --help 2>/dev/null | grep -q -- --no-check; then cfg se
 else cfg set slurm-args "$SLURM_ARGS"; fi
 # settings newer than the installed binary (e.g. an older release) are skipped
 supports() { "$CVENV" config get "$1" >/dev/null 2>&1; }
+if supports pbs-args; then
+    if [ -z "$PBS_ARGS" ]; then cfg unset pbs-args; else cfg set pbs-args "$PBS_ARGS"; fi
+elif [ -n "$PBS_ARGS" ]; then
+    warn "$("$CVENV" --version) has no 'pbs-args' setting; the qsub arguments were not saved"
+fi
 if supports backend; then
     if [ "$BACKEND" = auto ]; then cfg unset backend; else cfg set backend "$BACKEND"; fi
 elif [ "$BACKEND" != auto ]; then
