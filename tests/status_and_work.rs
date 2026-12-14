@@ -348,6 +348,8 @@ fn rebuild_pbs_submits_held_job_points_it_at_its_log_and_releases_it() {
     assert_eq!(info["job"], "4242.server");
     let envs = ctx.run(&["envs", "--json"]).json();
     assert_eq!(envs[0]["status"], "queued", "{envs}");
+    let text = ctx.run(&["info", "--env", "pbsenv"]).stdout;
+    assert!(text.contains("queued (job 4242.server)"), "{text}");
 
     // a second submission is refused while the job is queued
     let again = ctx.run(&["rebuild", "--env", "pbsenv", "--batch"]);

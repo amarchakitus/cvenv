@@ -216,9 +216,10 @@ struct Info {
     building: bool,
     /// the batch job building it, while queued or running
     job: Option<String>,
-    /// text for `cvenv info`: scheduler state of `job`; why squashfuse auto-unmount doesn't work
+    /// for `cvenv info`'s text: whether `job` waits to start; why squashfuse auto-unmount
+    /// doesn't work
     #[serde(skip)]
-    job_state: Option<String>,
+    job_queued: bool,
     #[serde(skip)]
     timeout_problem: Option<String>,
     #[serde(skip)]
@@ -241,9 +242,9 @@ fn collect_info(e: &Env, reg: &crate::env::Registry) -> Result<Info> {
     let planned_squashfuse =
         !built && crate::runtime::planned_backend(e, None) == Backend::Squashfuse;
     // each of these runs a command or touches the mount: once
-    let (job, job_state) = match crate::batch::build_job(e) {
-        Some(j) => (Some(j.id), Some(j.state)),
-        None => (None, None),
+    let (job, job_queued) = match crate::batch::build_job(e) {
+        Some(j) => (Some(j.id), j.queued),
+        None => (None, false),
     };
     let building = job.is_some() || build::build_lock_held(e);
     let sq = squashfuse
@@ -339,7 +340,7 @@ fn collect_info(e: &Env, reg: &crate::env::Registry) -> Result<Info> {
         issues: s.reasons,
         building,
         job,
-        job_state,
+        job_queued,
         timeout_problem,
         planned_squashfuse,
     })
@@ -508,10 +509,10 @@ pub(crate) fn cmd_info(name: Option<&str>, json: bool) -> Result<()> {
             }
         ),
     }
-    let status = match (&i.job, i.job_state.as_deref()) {
-        (Some(j), Some("PENDING")) => format!("queued (job {})", j),
-        (Some(j), _) => format!("building (job {})", j),
-        (None, _) if i.building => "building".to_string(),
+    let status = match &i.job {
+        Some(j) if i.job_queued => format!("queued (job {})", j),
+        Some(j) => format!("building (job {})", j),
+        None if i.building => "building".to_string(),
         _ if i.up_to_date => "up to date".to_string(),
         _ => "needs attention".to_string(),
     };
@@ -597,7 +598,7 @@ mod tests {
             issues: vec![],
             building: false,
             job: None,
-            job_state: Some("RUNNING".into()),
+            job_queued: true,
             timeout_problem: Some("x".into()),
             planned_squashfuse: true,
         };
