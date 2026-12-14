@@ -9,6 +9,7 @@
 //! with the host environment and working directory passed through. The shims are
 //! symlinks to this binary, which dispatches on argv[0].
 
+mod batch;
 mod build;
 mod cache;
 mod cmd;

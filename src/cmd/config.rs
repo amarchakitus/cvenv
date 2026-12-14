@@ -189,7 +189,7 @@ pub(crate) fn cmd_config(action: Option<ConfigAction>) -> Result<()> {
                 ));
             }
             if key == "slurm-args" && !no_check {
-                crate::build::check_slurm_args(&v);
+                crate::batch::check_slurm_args(&v);
             }
         }
         _ => {
