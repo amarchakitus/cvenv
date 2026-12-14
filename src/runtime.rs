@@ -290,10 +290,12 @@ pub(crate) fn planned_backend(env: &Env, requested: Option<Backend>) -> Backend 
     preferred_backend(Some(env), requested)
         .ok()
         .flatten()
-        .unwrap_or(if Backend::Apptainer.locate_tool().is_some() {
-            Backend::Apptainer
-        } else {
-            Backend::Squashfuse
+        .unwrap_or_else(|| {
+            if Backend::Apptainer.locate_tool().is_some() {
+                Backend::Apptainer
+            } else {
+                Backend::Squashfuse
+            }
         })
 }
 
