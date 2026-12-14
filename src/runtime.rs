@@ -252,16 +252,8 @@ pub(crate) fn select_backend(
         }
         return Ok(Backend::Apptainer);
     }
-    if let Some(b) = requested {
+    if let Some(b) = preferred_backend(env, requested)? {
         return Ok(b);
-    }
-    if let Some(backend) = config::backend()? {
-        return Ok(backend);
-    }
-    if let Some(e) = env {
-        if e.built() {
-            return Ok(e.backend());
-        }
     }
     if Backend::Apptainer.require_tool().is_ok() {
         return Ok(Backend::Apptainer);
@@ -275,6 +267,34 @@ pub(crate) fn select_backend(
          if one is installed elsewhere: `cvenv config set apptainer PATH` (or `squashfuse PATH`)",
         "neither apptainer nor squashfuse found"
     )
+}
+
+/// The backend chosen before auto-detection: `requested`, else the `backend` setting, else a
+/// built env's own.
+fn preferred_backend(env: Option<&Env>, requested: Option<Backend>) -> Result<Option<Backend>> {
+    if requested.is_some() {
+        return Ok(requested);
+    }
+    if let Some(b) = config::backend()? {
+        return Ok(Some(b));
+    }
+    Ok(env.filter(|e| e.built()).map(|e| e.backend()))
+}
+
+/// The backend the env's next build would most likely use: `select_backend` without its tool
+/// checks and warnings.
+pub(crate) fn planned_backend(env: &Env, requested: Option<Backend>) -> Backend {
+    if env.kind == Kind::Wrap {
+        return Backend::Apptainer;
+    }
+    preferred_backend(Some(env), requested)
+        .ok()
+        .flatten()
+        .unwrap_or(if Backend::Apptainer.locate_tool().is_some() {
+            Backend::Apptainer
+        } else {
+            Backend::Squashfuse
+        })
 }
 
 pub(crate) fn find_pixi() -> Result<PathBuf> {
