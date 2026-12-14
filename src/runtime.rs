@@ -220,7 +220,11 @@ impl Backend {
 
     /// Resolve the executable for a command, warning about unusable configured paths.
     pub(crate) fn require_tool(self) -> Result<PathBuf> {
-        let tool = self.search_tool(&config::load_config(), |p| {
+        self.require_tool_in(&config::load_config())
+    }
+
+    pub(crate) fn require_tool_in(self, cfg: &config::Snapshot) -> Result<PathBuf> {
+        let tool = self.search_tool(cfg, |p| {
             warn(&format!(
                 "configured {} {} is not executable; searching PATH",
                 self.label(),

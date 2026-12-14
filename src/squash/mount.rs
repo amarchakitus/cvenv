@@ -5,7 +5,7 @@
 //! batch job cleanup (Slurm, PBS) cannot tear down a mount that another job still uses.
 
 use crate::build::build_tmp_root;
-use crate::config::{self, MountMode, mount_mode};
+use crate::config::{self, MountMode, mount_mode, mount_mode_in};
 use crate::diagnostics::{info, warn, warn_hint};
 use crate::env::{Backend, Env, Kind, Meta};
 use crate::util::{is_executable, lock_file, q, realpath, sha256_bytes, which};
@@ -794,7 +794,9 @@ pub(super) fn ensure_mounted_for_command(env: &Env, mnt: &Path) -> Result<()> {
     if state(mnt) == MountState::Mounted {
         return Ok(());
     }
-    let mode = mount_mode()?;
+    // one snapshot of the settings for the whole mount (each lookup would read them again)
+    let cfg = config::load_config();
+    let mode = mount_mode_in(&cfg)?;
     // in a user namespace (a cvenv command's, or a container's) fusermount can't mount:
     // wrap-install envs mount privately too, whatever `mount-mode` says
     let userns = crate::privns::in_user_namespace();
@@ -813,8 +815,8 @@ pub(super) fn ensure_mounted_for_command(env: &Env, mnt: &Path) -> Result<()> {
             fs::create_dir_all(mnt)
                 .with_context(|| format!("recreating the mount point {}", mnt.display()))?;
         }
-        let sq = Backend::Squashfuse.require_tool()?;
-        if crate::privns::mount(&sq, &image, mnt, mode == MountMode::Private)? {
+        let sq = Backend::Squashfuse.require_tool_in(&cfg)?;
+        if crate::privns::mount(&sq, &image, mnt, mode == MountMode::Private, &cfg)? {
             return Ok(());
         }
     }

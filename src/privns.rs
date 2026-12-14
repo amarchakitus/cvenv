@@ -228,7 +228,13 @@ fn refused(why: &str) -> bool {
 /// join it. `forced`: `mount-mode = private` (errors aren't a reason to fall back). Ok(false):
 /// private mounts are unavailable here, use a shared mount. A process already in a user
 /// namespace can't use shared mounts: its errors are returned whatever `forced` says.
-pub(crate) fn mount(sq: &Path, image: &Path, mnt: &Path, forced: bool) -> Result<bool> {
+pub(crate) fn mount(
+    sq: &Path,
+    image: &Path,
+    mnt: &Path,
+    forced: bool,
+    cfg: &config::Snapshot,
+) -> Result<bool> {
     let inside = in_holder_namespace();
     let unavailable = |why: String| -> Result<bool> {
         if inside {
@@ -254,7 +260,7 @@ pub(crate) fn mount(sq: &Path, image: &Path, mnt: &Path, forced: bool) -> Result
         }
         Ok(false)
     };
-    if !forced && !inside && known_unsupported() {
+    if !forced && !inside && known_unsupported_in(cfg) {
         return Ok(false);
     }
     if crate::squash::mount::fuse_major(sq) == Some(2) {
