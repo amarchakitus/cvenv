@@ -232,22 +232,6 @@ struct Info {
     planned_squashfuse: bool,
 }
 
-/// The backend an unbuilt env's next build would most likely use, without the warnings
-/// `select_backend` prints (only used to avoid showing Apptainer details for squashfuse).
-fn planned_backend(e: &Env) -> Backend {
-    if e.kind == Kind::Wrap {
-        return Backend::Apptainer;
-    }
-    if let Some(b) = config::backend().ok().flatten() {
-        return b;
-    }
-    if Backend::Apptainer.locate_tool().is_some() {
-        Backend::Apptainer
-    } else {
-        Backend::Squashfuse
-    }
-}
-
 fn mount_state_key(s: squash::MountState) -> &'static str {
     match s {
         squash::MountState::NotMounted => "not-mounted",
@@ -261,7 +245,8 @@ fn collect_info(e: &Env, reg: &crate::env::Registry) -> Result<Info> {
     let meta = e.meta();
     let built = e.built();
     let squashfuse = built && e.backend() == Backend::Squashfuse;
-    let planned_squashfuse = !built && planned_backend(e) == Backend::Squashfuse;
+    let planned_squashfuse =
+        !built && crate::runtime::planned_backend(e, None) == Backend::Squashfuse;
     // each of these runs a command or touches the mount: once
     let (job, job_state) = match build::slurm_build_state(e) {
         Some((j, s)) => (Some(j), Some(s)),

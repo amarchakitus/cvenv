@@ -14,6 +14,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   installer asks again when they are rejected. `--no-check` (installer: `--no-slurm-check`) skips
   the check.
 
+### Fixed
+
+- A Slurm build of an env whose backend differs from the `backend` setting checked which image
+  compression the submitting node can read for the env's old backend instead of the one the job
+  builds with.
+
 ## [0.10.0] - 2026-12-12
 
 ### Added

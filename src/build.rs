@@ -1170,15 +1170,7 @@ fn submit_slurm(env: &Env, o: &RebuildOpts) -> Result<()> {
         cmd_line.push_str(&format!(" --backend {}", b.label()));
     }
     // the job only checks that its own node reads the image: this one must too
-    let backend = o
-        .backend
-        .or_else(|| env.built().then(|| env.backend()))
-        .or_else(|| config::backend().ok().flatten())
-        .unwrap_or(if Backend::Apptainer.locate_tool().is_some() {
-            Backend::Apptainer
-        } else {
-            Backend::Squashfuse
-        });
+    let backend = crate::runtime::planned_backend(env, o.backend);
     let compression = crate::compression::for_slurm_job(backend, &build_apptainer_args(env));
     let export = match compression {
         Some((c, why)) => {
