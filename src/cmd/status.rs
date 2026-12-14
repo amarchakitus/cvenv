@@ -40,7 +40,7 @@ fn image_size(e: &Env) -> Option<u64> {
 }
 
 fn env_row(name: &str, e: &Env, reg: &crate::env::Registry) -> Result<EnvRow> {
-    let (status, job) = if let Some((job, state)) = build::slurm_build_state(e) {
+    let (status, job) = if let Some((job, state)) = crate::batch::slurm_build_state(e) {
         (
             if state == "PENDING" {
                 "queued"
@@ -248,7 +248,7 @@ fn collect_info(e: &Env, reg: &crate::env::Registry) -> Result<Info> {
     let planned_squashfuse =
         !built && crate::runtime::planned_backend(e, None) == Backend::Squashfuse;
     // each of these runs a command or touches the mount: once
-    let (job, job_state) = match build::slurm_build_state(e) {
+    let (job, job_state) = match crate::batch::slurm_build_state(e) {
         Some((j, s)) => (Some(j), Some(s)),
         None => (None, None),
     };
