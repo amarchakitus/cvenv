@@ -17,8 +17,8 @@ curl -fsSL https://raw.githubusercontent.com/amarchakitus/cvenv/main/installatio
 or from a checkout: `git clone https://github.com/amarchakitus/cvenv && cd cvenv && ./installation.sh`.
 
 Requires Linux with Apptainer, or with FUSE for the squashfuse backend. The installer detects
-what's available, asks where envs should be stored (plus sbatch arguments on Slurm clusters and
-whether to set up your shell), and installs pixi into your home directory if it is missing, and
+what's available, asks where envs should be stored (plus sbatch or qsub arguments on Slurm or PBS
+clusters and whether to set up your shell), and installs pixi into your home directory if it is missing, and
 squashfuse on Debian/Ubuntu (elsewhere, without Apptainer: `pixi global install squashfuse`).
 The shell setup (`cvenv activate`) is for bash and zsh; `cvenv run` and the shims work from
 any shell.
@@ -28,6 +28,8 @@ For a non-interactive install:
 ```bash
 ./installation.sh --yes --store /project/me/envs --slurm-args "-A myacct -p mypart" --modify-rc
 ```
+
+On PBS clusters, use `--pbs-args "-A myacct -q myqueue"` instead.
 
 Update with `cvenv self-update`. Re-running the installer also works and refreshes pixi and
 squashfuse; your settings are kept either way. See `./installation.sh --help` for all options.
