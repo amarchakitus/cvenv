@@ -259,6 +259,9 @@ fn main() {
     } else if args.get(1).map(String::as_str) == Some(runtime::UNSET_ENV_CMD) {
         // inside a container (`unset-env`)
         runtime::unset_env_main(&args[2..])
+    } else if args.get(1).map(String::as_str) == Some(update::BREAKING_CMD) {
+        // a newly installed binary, for `self-update` and installation.sh
+        update::breaking_changes_main(&args[2..])
     } else {
         dispatch(&args[1..])
     };

@@ -23,7 +23,7 @@ fn error_line(msg: &str) {
 }
 
 /// What to do about the preceding error or warning, on a line of its own.
-fn hint(msg: &str) {
+pub(crate) fn hint(msg: &str) {
     message("1;36", "cvenv: hint:", msg);
 }
 
