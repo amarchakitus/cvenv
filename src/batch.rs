@@ -259,15 +259,17 @@ pub(crate) fn build_job(env: &Env) -> Option<BuildJob> {
 }
 
 /// Warn if the job scheduler would reject a build job with `value` as the setting `key`
-/// (`slurm-args` or `pbs-args`; other keys aren't checked). Silent without the scheduler.
+/// (`slurm-args` or `pbs-args`; other keys aren't checked). Silent without that scheduler.
 pub(crate) fn check_args(key: &str, value: &str) {
-    let Some(sched) = SCHEDULERS.into_iter().find(|s| s.spec().args_key == key) else {
+    // only the scheduler a build would use: on a Slurm cluster with a qsub wrapper, pbs-args
+    // (for another cluster sharing the config) mustn't go to the wrapper
+    let Some((sched, submit)) = scheduler() else {
         return;
     };
     let spec = sched.spec();
-    let Some(submit) = which(spec.submit) else {
+    if spec.args_key != key {
         return;
-    };
+    }
     // (how, an override for the hint, arguments before and after the user's)
     let (how, example, pre, post): (_, _, &[&str], &[&str]) = match sched {
         // submits nothing
@@ -291,10 +293,14 @@ pub(crate) fn check_args(key: &str, value: &str) {
         .args(split_shell_words(value))
         .args(post);
     let Some(out) = crate::util::output_within(&mut c, std::time::Duration::from_secs(30)) else {
-        warn(&format!(
+        let msg = format!(
             "{} did not answer within 30s: {} were not checked",
             how, key
-        ));
+        );
+        match sched {
+            Scheduler::Slurm => warn(&msg),
+            Scheduler::Pbs => crate::diagnostics::warn_hint(&msg, LEFT_TEST_JOB_HINT),
+        }
         return;
     };
     let msg = tool_message(&out.stderr, spec.submit);
@@ -332,9 +338,20 @@ pub(crate) fn check_args(key: &str, value: &str) {
     }
 }
 
+/// How to find and delete a held test job that cvenv couldn't (`check_args`).
+const LEFT_TEST_JOB_HINT: &str =
+    "if `qstat -u $USER` lists a held `cvenv-check` job, delete it with `qdel ID`";
+
 /// Delete the held test job that qsub reported in `stdout`: how that went, for the message.
 fn delete_test_job(stdout: &str) -> String {
     let Some(job) = pbs_job_id(stdout) else {
+        crate::diagnostics::warn_hint(
+            &format!(
+                "qsub printed no job id for its held test job: {}",
+                stdout.trim()
+            ),
+            LEFT_TEST_JOB_HINT,
+        );
         return String::new();
     };
     if pbs_command("qdel", &[job], job).is_err() {

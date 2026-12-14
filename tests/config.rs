@@ -274,6 +274,24 @@ esac
         "{}",
         r.stderr
     );
+
+    // a test job whose id qsub didn't print can't be deleted: say how to find it
+    ctx.fake_tool("qsub", "#!/bin/sh\necho 'job submitted'\n");
+    let r = ctx.run(&["config", "set", "pbs-args", "-A acct"]);
+    r.assert_ok();
+    assert!(r.stderr.contains("qsub printed no job id"), "{}", r.stderr);
+    assert!(r.stderr.contains("held `cvenv-check` job"), "{}", r.stderr);
+
+    // on a Slurm cluster (whose qsub may be a wrapper), pbs-args is for another cluster: not checked
+    std::fs::remove_file(&log).unwrap();
+    ctx.fake_tool(
+        "qsub",
+        &format!("#!/bin/sh\necho qsub >> '{}'\n", log.display()),
+    );
+    ctx.fake_tool("sbatch", "#!/bin/sh\nexit 0\n");
+    let r = ctx.run(&["config", "set", "pbs-args", "-A acct"]);
+    r.assert_ok();
+    assert!(!log.exists(), "{}", r.stderr);
 }
 
 #[test]

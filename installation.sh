@@ -270,6 +270,7 @@ split_words() {  # split_words STRING -> WORDS: the words cvenv makes of it (spl
     done
     if [ "$in" = 1 ]; then WORDS+=("$cur"); fi
 }
+LEFT_TEST_JOB="if \`qstat -u \$USER\` lists a held cvenv-check job, delete it with \`qdel ID\`"
 batch_check() {  # batch_check ARGS: does the job scheduler accept a build job with ARGS?
     local out rc=0 how job="" defaults
     split_words "$1"
@@ -281,7 +282,9 @@ batch_check() {  # batch_check ARGS: does the job scheduler accept a build job w
         how=qsub defaults="${PBS_DEFAULT_ARGS[*]}"  # no dry run: a held job, deleted below
         out="$(timeout 30 qsub -h -N cvenv-check "${PBS_DEFAULT_ARGS[@]}" ${WORDS[@]+"${WORDS[@]}"} -- /bin/true 2>&1)" || rc=$?
         if [ "$rc" = 0 ]; then
-            job="$(printf '%s\n' "$out" | awk '/^[0-9][^[:space:]]*$/ { j = $0 } END { print j }')"
+            # the last line that is a job id (pbs_job_id in src/batch.rs)
+            job="$(printf '%s\n' "$out" | awk 'NF == 1 && $1 ~ /^[0-9]/ { j = $1 } END { print j }')"
+            [ -n "$job" ] || warn "qsub printed no job id for its held test job: $LEFT_TEST_JOB"
             out=""
         fi
     fi
@@ -294,6 +297,7 @@ batch_check() {  # batch_check ARGS: does the job scheduler accept a build job w
         found batch "$how accepts these arguments${out:+ ($out)}"
     elif [ "$rc" = 124 ]; then
         warn "$how did not answer within 30s: the arguments were not checked"
+        [ "$SCHED" = slurm ] || warn "$LEFT_TEST_JOB"
     else
         warn "$how rejects a build job with these arguments: ${out:-exit status $rc}"
         warn "(cvenv asks for $defaults first; your arguments can override that)"
