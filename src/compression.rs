@@ -217,10 +217,10 @@ pub(crate) fn for_apptainer_mount(app: &Path, mksquashfs: &Path) -> Compression 
     }
 }
 
-/// For a Slurm build submitted from this node: gzip, and why, when `compression` is `auto` and
+/// For a build job submitted from this node: gzip, and why, when `compression` is `auto` and
 /// this node can't read zstd images of `backend`, so the job (which only checks its own node)
 /// builds an image this node can mount too. None: let the job decide.
-pub(crate) fn for_slurm_job(
+pub(crate) fn for_batch_job(
     backend: crate::env::Backend,
     user_args: &[String],
 ) -> Option<(Compression, &'static str)> {

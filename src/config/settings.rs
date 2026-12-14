@@ -132,13 +132,19 @@ pub(crate) const KEYS: &[Setting] = &[
         key: "rebuild-mode",
         env: "CVENV_REBUILD_MODE",
         kind: ValueKind::RebuildMode,
-        description: "where `cvenv rebuild` builds: local | slurm",
+        description: "where `cvenv rebuild` builds: local | slurm | pbs",
     },
     Setting {
         key: "slurm-args",
         env: "CVENV_SLURM_ARGS",
         kind: ValueKind::Text,
         description: "sbatch arguments for `cvenv rebuild --slurm`",
+    },
+    Setting {
+        key: "pbs-args",
+        env: "CVENV_PBS_ARGS",
+        kind: ValueKind::Text,
+        description: "qsub arguments for `cvenv rebuild --pbs`",
     },
     Setting {
         key: "shared-install",
@@ -270,7 +276,11 @@ impl Setting {
             ValueKind::Compression if crate::compression::Compression::parse(&t).is_none() => {
                 "auto, zstd, lz4 or gzip"
             }
-            ValueKind::RebuildMode if !matches!(t.as_str(), "local" | "slurm") => "local or slurm",
+            ValueKind::RebuildMode
+                if t != "local" && crate::batch::Scheduler::parse(&t).is_none() =>
+            {
+                "local, slurm or pbs"
+            }
             ValueKind::MountMode if MountMode::parse(&t).is_none() => {
                 "auto, private, systemd or direct"
             }
@@ -368,6 +378,7 @@ mod tests {
         assert!(validate("backend", "apptainer").is_ok());
         assert!(validate("backend", "Squashfuse").is_ok());
         assert!(validate("backend", "bogus").is_err());
+        assert!(validate("rebuild-mode", "pbs").is_ok());
         assert!(validate("rebuild-mode", "local").is_ok());
         assert!(validate("rebuild-mode", "SLURM").is_ok());
         assert!(validate("rebuild-mode", "slurm1").is_err());

@@ -51,8 +51,8 @@ namespace. A small `cvenv __mount-ns` process holds the namespace: it unmounts a
 process there has used it for `mount-timeout` seconds (default 600; 0: never), and quits once
 nothing uses the namespace. When your systemd user instance runs on the node (in the same mount
 namespace as the job: not where Slurm gives each job its own `/tmp`) it is started through
-`systemd-run --user`, so it outlives the Slurm job that started it; otherwise each Slurm job
-step gets its own. cvenv commands run in another user namespace (a container's, a sandbox's)
+`systemd-run --user`, so it outlives the batch job that started it; otherwise each PBS job or
+Slurm job step gets its own. cvenv commands run in another user namespace (a container's, a sandbox's)
 get one of their own, started from inside it.
 
 Private mounts need unprivileged user namespaces and a squashfuse built for FUSE 3. Where they
@@ -79,7 +79,7 @@ something does; programs using it keep the files they have open, but can't open 
 **Shared mounts** are visible to every process on the node, but belong to the user who made
 them. A mount that has been unused for `mount-timeout` seconds unmounts itself; it never does so
 while files are open. Stale mounts, such as those left by killed jobs, are detected and cleaned
-up automatically. Under Slurm, all of a job's processes are killed when it ends, which would
+up automatically. Under Slurm or PBS, all of a job's processes are killed when it ends, which would
 break other jobs on the same node that share the mount. When your systemd user instance runs on
 the node, cvenv therefore mounts through `systemd-run --user`, so the mount outlives the job;
 `mount-mode = direct` mounts from the job itself instead. wrap-install envs always use shared

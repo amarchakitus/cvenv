@@ -2,7 +2,7 @@
 //!
 //! Commands join a private mount namespace where available. Shared mounts
 //! (including wrap-install) use the user's systemd service when possible so
-//! Slurm job cleanup cannot tear down a mount that another job still uses.
+//! batch job cleanup (Slurm, PBS) cannot tear down a mount that another job still uses.
 
 use crate::build::build_tmp_root;
 use crate::config::{self, mount_mode, MountMode};
@@ -432,8 +432,8 @@ pub(crate) fn timeout_problem(sq: &Path) -> Option<String> {
 }
 
 /// The user bus of *this* node: a DBUS_SESSION_BUS_ADDRESS inherited from the login node
-/// (Slurm exports the submitting shell's environment) can point at a bus that doesn't exist
-/// here, which makes `systemd-run --user` fail.
+/// (batch jobs export the submitting shell's environment) can point at a bus that doesn't
+/// exist here, which makes `systemd-run --user` fail.
 pub(crate) fn user_bus_env(c: &mut Command, runtime: &Path) {
     let bus = runtime.join("bus");
     if bus.exists() {
@@ -447,7 +447,7 @@ pub(crate) fn user_bus_env(c: &mut Command, runtime: &Path) {
 }
 
 /// Mount through `systemd-run --user`: the squashfuse process then belongs to the user's
-/// systemd instance instead of the current Slurm job, so it outlives the job.
+/// systemd instance instead of the current batch job, so it outlives the job.
 fn mount_systemd(
     sq: &Path,
     runtime: &Path,
@@ -516,7 +516,7 @@ pub(crate) fn inherited_fds() -> Vec<libc::c_int> {
         .collect()
 }
 
-/// Mount from this process: squashfuse daemonizes, but stays in the current Slurm job and
+/// Mount from this process: squashfuse daemonizes, but stays in the current batch job and
 /// is killed when the job ends.
 fn mount_direct(
     sq: &Path,
@@ -696,7 +696,7 @@ pub(crate) fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<(
                 mounted_by(mnt)
             ),
             MountState::Stale => {
-                // left behind by a killed squashfuse (e.g. at the end of a Slurm job)
+                // left behind by a killed squashfuse (e.g. at the end of a batch job)
                 repairs += 1;
                 if repairs > 4 || !unmount(mnt, true) {
                     crate::bail_hint!(

@@ -74,6 +74,7 @@ impl TestCtx {
                     "VIRTUAL_ENV"
                         | "XDG_CONFIG_HOME"
                         | "SLURM_JOB_ID"
+                        | "PBS_JOBID"
                         | "NO_COLOR"
                         | "CLICOLOR_FORCE"
                 )

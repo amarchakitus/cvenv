@@ -234,7 +234,7 @@ bundled_squashfuse() {  # bundled_squashfuse DIR -> squashfuse unpacked into DIR
     done
 }
 fuse_ok() { [ -e /dev/fuse ] && { command -v fusermount3 >/dev/null || command -v fusermount >/dev/null; }; }
-# what cvenv asks for in a build job before slurm-args (SLURM_DEFAULT_ARGS in src/batch.rs)
+# what cvenv asks for in a build job before slurm-args (SLURM.default_args in src/batch.rs)
 SLURM_DEFAULT_ARGS=(--cpus-per-task=8 --mem=32G --time=02:00:00)
 split_words() {  # split_words STRING -> WORDS: the words cvenv makes of it (split_shell_words in src/util.rs)
     local s="$1" c n cur="" in=0 i=0

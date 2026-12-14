@@ -71,7 +71,7 @@ to change), and keeps its images in `<store>/NAME`, away from the project.
 | `cvenv wrap-install NAME DIR` | Packs an existing installation, such as a conda env, into one file |
 | `cvenv activate [NAME]`, `cvenv deactivate` | Puts the env's commands on `PATH`, or removes them |
 | `cvenv add …`, `cvenv remove …` | Changes dependencies (pixi syntax); takes effect on rebuild |
-| `cvenv rebuild` | Builds the image (`--slurm`, `--incremental`, `--update`, `--backend`, `--companions`) |
+| `cvenv rebuild` | Builds the image (`--slurm`/`--pbs`, `--incremental`, `--update`, `--backend`, `--companions`) |
 | `cvenv run CMD…` | Runs a command, a pixi task or a quoted command line (`"a && b"`) in the env |
 | `cvenv shell` | Starts an interactive shell in the env |
 | `cvenv envs` | Lists envs and their status (`--json` for scripts) |
@@ -99,6 +99,13 @@ cvenv rebuild --slurm --wait
 cvenv config set rebuild-mode slurm                 # optional: always build with Slurm
 ```
 
+On PBS clusters, the same with `pbs-args`, `--pbs` and `rebuild-mode pbs`:
+
+```bash
+cvenv config set pbs-args "-A myacct -q myqueue"    # once
+cvenv rebuild --pbs --wait
+```
+
 **Rebuild faster after a small change**
 
 ```bash
@@ -114,6 +121,7 @@ eval "$(cvenv activate myenv)"
 srun python train.py
 ```
 
+With PBS, `#PBS` directives instead (`#PBS -l select=1:ngpus=1`) and `mpiexec` instead of `srun`.
 Alternatively, call a command directly through its shim: `<env>/.cvenv/bin/python train.py`.
 
 **Use an existing container**

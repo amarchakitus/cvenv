@@ -20,9 +20,9 @@
 //! join its namespace (setns) and then run. It quits once no process has been in the
 //! namespace for `mount-timeout` seconds. Where the user's systemd instance runs (in the same
 //! mount namespace as the command: not with a per-job /tmp) it is started through
-//! `systemd-run --user`, so it outlives the Slurm job that started it (like shared mounts).
-//! Otherwise a holder started in a Slurm job dies with its job step, so each step gets its own
-//! (its tasks still share it).
+//! `systemd-run --user`, so it outlives the batch job that started it (like shared mounts).
+//! Otherwise a holder started in a job dies with it (with its job step under Slurm), so each
+//! job (step) gets its own (its tasks still share it).
 //!
 //! A process in the namespace has no privileges left once it runs a program: a cvenv command
 //! run from inside one (a shim called by a script) mounts through the holder too, never with
@@ -82,8 +82,8 @@ pub(crate) fn boot_id() -> String {
         .unwrap_or_default()
 }
 
-/// Which holder a command on this node uses: the user's own, unless it would die with a Slurm
-/// job step (no usable systemd instance to start it in): then one per job step.
+/// Which holder a command on this node uses: the user's own, unless it would die with a batch
+/// job or Slurm job step (no usable systemd instance to start it in): then one per job (step).
 fn holder_key(systemd: bool, job: Option<&str>, step: Option<&str>) -> String {
     match (systemd, job) {
         (false, Some(j)) => format!("job{}.{}", j, step.unwrap_or("0")),
@@ -94,7 +94,7 @@ fn holder_key(systemd: bool, job: Option<&str>, step: Option<&str>) -> String {
 /// The directory of the holder a command started here would use (node-local scratch; the
 /// host name guards against a `build-tmpdir` on shared storage): `<scratch>/ns-<host>-<key>`.
 fn holder_dir(systemd: bool) -> Result<PathBuf> {
-    let job = slurm_job();
+    let job = crate::batch::current_job();
     let step = std::env::var("SLURM_STEP_ID")
         .ok()
         .filter(|s| !s.is_empty());
@@ -107,11 +107,6 @@ fn holder_dir(systemd: bool) -> Result<PathBuf> {
         }
     }
     Ok(crate::build::build_tmp_root()?.join(format!("ns-{}-{}", hostname(), key)))
-}
-
-/// The Slurm job this process runs in (an empty SLURM_JOB_ID counts as none).
-fn slurm_job() -> Option<String> {
-    std::env::var("SLURM_JOB_ID").ok().filter(|s| !s.is_empty())
 }
 
 /// The user's systemd instance, if a holder may run under it: it must share this process's
@@ -417,7 +412,7 @@ fn find_or_start_holder(inside: bool) -> Result<Holder> {
     let systemd = usable_systemd().filter(|_| !foreign_user_namespace());
     // a job step whose systemd-run failed before uses its own holder: don't try (and wait for)
     // systemd again for every command of the step
-    if systemd.is_some() && slurm_job().is_some() {
+    if systemd.is_some() && crate::batch::current_job().is_some() {
         if let Ok(dir) = holder_dir(false) {
             if let Some((pid, ns)) = alive_to_join(&dir, Duration::from_secs(5)) {
                 return Ok(Holder { pid, ns, dir });
@@ -466,9 +461,9 @@ fn join_or_start(systemd: Option<PathBuf>) -> Result<Holder> {
                     e
                 ));
             }
-            // started from a Slurm job, it dies with the job step: then it must not be the one
-            // every other job and login on the node joins, but the step's own
-            if slurm_job().is_some() {
+            // started from a batch job, it dies with the job (step): then it must not be the
+            // one every other job and login on the node joins, but the job's own
+            if crate::batch::current_job().is_some() {
                 drop(_l);
                 return join_or_start(None);
             }
