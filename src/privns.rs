@@ -338,7 +338,7 @@ pub(crate) fn probe_from_outside(
         Err(e) => return fail(e),
     };
     // resolved: an absolute link on the way would lead back to this namespace's view
-    let real = fs::canonicalize(mnt).unwrap_or_else(|_| mnt.to_path_buf());
+    let real = crate::util::canonicalize(mnt).unwrap_or_else(|_| mnt.to_path_buf());
     if let Err(e) = holder_mount(&holder, sq, image, &real) {
         return fail(e);
     }

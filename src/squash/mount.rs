@@ -664,7 +664,7 @@ pub(crate) fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<(
     }
     // in a cvenv command's user namespace fusermount can't mount: its holder does
     if crate::privns::in_holder_namespace() {
-        if !image.is_file() {
+        if !crate::util::is_file(image) {
             bail!("image {} is missing", image.display());
         }
         return crate::privns::mount_inside(&Backend::Squashfuse.require_tool()?, image, mnt);
@@ -708,7 +708,7 @@ pub(crate) fn ensure_mounted(image: &Path, mnt: &Path, create: bool) -> Result<(
             }
         }
     }
-    if !image.is_file() {
+    if !crate::util::is_file(image) {
         bail!("image {} is missing", image.display());
     }
     if !mnt.is_dir() {
@@ -800,7 +800,7 @@ pub(super) fn ensure_mounted_for_command(env: &Env, mnt: &Path) -> Result<()> {
     let userns = crate::privns::in_user_namespace();
     if userns || (managed && matches!(mode, MountMode::Auto | MountMode::Private)) {
         let image = env.image();
-        if !image.is_file() {
+        if !crate::util::is_file(&image) {
             bail!("image {} is missing", image.display());
         }
         // a stale shared mount of ours (its squashfuse killed, e.g. at the end of a job)

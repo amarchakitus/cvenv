@@ -61,7 +61,7 @@ pub(crate) fn registry_path() -> PathBuf {
 pub(crate) fn exe_path() -> PathBuf {
     std::env::current_exe()
         .ok()
-        .and_then(|p| std::fs::canonicalize(p).ok())
+        .and_then(|p| crate::util::canonicalize(&p).ok())
         .unwrap_or_else(|| PathBuf::from("cvenv"))
 }
 

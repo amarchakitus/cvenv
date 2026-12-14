@@ -36,7 +36,7 @@ pub(crate) fn home() -> PathBuf {
 /// `~`; anyone else's home stays spelled out. Not for scripts or `--json`, which need the path.
 pub(crate) fn tilde(p: &Path) -> String {
     let home = home();
-    let resolved = std::fs::canonicalize(&home).ok();
+    let resolved = canonicalize(&home).ok();
     tilde_with(p, std::iter::once(home).chain(resolved))
 }
 
@@ -151,7 +151,57 @@ pub(crate) fn is_under(path: &Path, parent: &Path) -> bool {
 }
 
 pub(crate) fn realpath(p: &Path) -> PathBuf {
-    fs::canonicalize(p).unwrap_or_else(|_| absolute(p))
+    canonicalize(p).unwrap_or_else(|_| absolute(p))
+}
+
+/// `fs::canonicalize` with one lookup: the kernel resolves the path once, and /proc names the
+/// result. glibc's realpath reads every prefix of the path, each resolved from `/` again: on
+/// a network filesystem such as Lustre, a deep path costs a dozen lookups.
+pub(crate) fn canonicalize(p: &Path) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(p)?;
+    match fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd())) {
+        // (no /proc, or the file was just deleted: " (deleted)")
+        Ok(r) if r.is_absolute() && !r.as_os_str().as_encoded_bytes().ends_with(b" (deleted)") => {
+            Ok(r)
+        }
+        _ => fs::canonicalize(p),
+    }
+}
+
+/// Whether `p` is a regular file (following symlinks), asking only for its type.
+/// `Path::is_file` asks for every attribute, and on Lustre a file's size comes from its
+/// storage servers (`AT_STATX_DONT_SYNC` also takes cached attributes as they are).
+pub(crate) fn is_file(p: &Path) -> bool {
+    let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
+    let mut st = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: a NUL-terminated path, and a buffer of the type statx fills
+    let rc = unsafe {
+        libc::statx(
+            libc::AT_FDCWD,
+            c.as_ptr(),
+            libc::AT_STATX_DONT_SYNC,
+            libc::STATX_TYPE,
+            st.as_mut_ptr(),
+        )
+    };
+    if rc != 0 {
+        // anything but "not there" (e.g. a sandbox's seccomp profile refusing statx): the usual way
+        let missing = matches!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ENOENT | libc::ENOTDIR)
+        );
+        return !missing && p.is_file();
+    }
+    // SAFETY: statx succeeded, so it filled the buffer
+    let mode = u32::from(unsafe { st.assume_init() }.stx_mode);
+    mode & libc::S_IFMT == libc::S_IFREG
 }
 
 /// `p` with symlinks resolved; for a path that doesn't exist (yet), its nearest existing
@@ -159,7 +209,7 @@ pub(crate) fn realpath(p: &Path) -> PathBuf {
 /// still compares equal to its canonical form).
 pub(crate) fn canonical(p: &Path) -> PathBuf {
     let p = absolute(p);
-    if let Ok(r) = fs::canonicalize(&p) {
+    if let Ok(r) = canonicalize(&p) {
         return r;
     }
     match (p.parent(), p.file_name()) {
@@ -822,6 +872,37 @@ pub(crate) fn username() -> String {
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
+
+    #[test]
+    fn canonicalize_and_is_file_agree_with_std() {
+        let d = TempDir::new("lookups");
+        let real = d.join("real");
+        fs::create_dir_all(real.join("sub")).unwrap();
+        fs::write(real.join("sub/f"), "x").unwrap();
+        std::os::unix::fs::symlink(&real, d.join("link")).unwrap();
+        std::os::unix::fs::symlink(real.join("sub/f"), d.join("flink")).unwrap();
+        for p in [
+            d.join("link/sub"),
+            d.join("link/sub/f"),
+            d.join("flink"),
+            d.join("link/../real"),
+        ] {
+            assert_eq!(
+                canonicalize(&p).unwrap(),
+                fs::canonicalize(&p).unwrap(),
+                "{p:?}"
+            );
+        }
+        assert!(canonicalize(&d.join("missing")).is_err());
+        for p in [
+            d.join("flink"),
+            d.join("link/sub/f"),
+            d.join("link/sub"),
+            d.join("missing"),
+        ] {
+            assert_eq!(is_file(&p), p.is_file(), "{p:?}");
+        }
+    }
 
     #[test]
     fn group_bits_fall_back_to_others() {
