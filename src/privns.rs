@@ -84,9 +84,15 @@ pub(crate) fn boot_id() -> String {
 
 /// Which holder a command on this node uses: the user's own, unless it would die with a batch
 /// job or Slurm job step (no usable systemd instance to start it in): then one per job (step).
+/// A PBS job id names its server (`1234.pbs01.cluster.example.org`): only the number goes in,
+/// which is unique on a node and keeps the holder's socket path short.
 fn holder_key(systemd: bool, job: Option<&str>, step: Option<&str>) -> String {
     match (systemd, job) {
-        (false, Some(j)) => format!("job{}.{}", j, step.unwrap_or("0")),
+        (false, Some(j)) => format!(
+            "job{}.{}",
+            j.split('.').next().unwrap_or(j),
+            step.unwrap_or("0")
+        ),
         _ => "user".into(),
     }
 }
@@ -1426,6 +1432,10 @@ mod tests {
         assert_eq!(holder_key(false, None, None), "user");
         assert_eq!(holder_key(false, Some("12"), Some("3")), "job12.3");
         assert_eq!(holder_key(false, Some("12"), None), "job12.0");
+        assert_eq!(
+            holder_key(false, Some("1234567.pbs01.cluster.example.org"), None),
+            "job1234567.0"
+        );
     }
 
     #[test]
