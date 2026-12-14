@@ -221,5 +221,6 @@ cvenv rebuild                # or: cvenv rebuild --batch --wait
 
 - [README](../README.md): all commands, sharing envs with your group, prebuilt containers
   (`cvenv wrap docker://…`).
+- [Sharing](sharing.md): set up envs your lab group can use and reproduce.
 - [Configuration](configuration.md): the store location, batch build defaults and other settings.
 - [Backends](backends.md): how images are built and run (Apptainer or squashfuse).

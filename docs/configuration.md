@@ -124,6 +124,8 @@ isolate-user-site = true      # PYTHONNOUSERSITE=1
 
 ## Sharing
 
+A step-by-step guide for lab groups is in [sharing](sharing.md); this section has the details.
+
 `cvenv share NAME [--group GRP] [--world]` makes an env readable (and, for squashfuse, mountable)
 by your group or by everyone; with `--group`, new files inherit the group. Those you share with
 can read and run the env but not change it: group (and, with `--world`, other) write permission
