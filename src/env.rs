@@ -572,7 +572,7 @@ impl Env {
         is_under(&self.manifest, &self.path)
     }
     pub(crate) fn built(&self) -> bool {
-        self.image().is_file()
+        crate::util::is_file(&self.image())
     }
     pub(crate) fn meta(&self) -> Option<Meta> {
         read_json(&self.meta_path())
