@@ -371,6 +371,66 @@ fn companions(e: &Env, reg: &crate::env::Registry) -> Vec<CompanionInfo> {
         .collect()
 }
 
+/// `cvenv log`: print the env's latest build log (on this node or of a batch job), or follow
+/// it.
+pub(crate) fn cmd_log(name: Option<&str>, follow: bool) -> Result<()> {
+    let e = crate::env::resolve_env(name, crate::env::Fallback::DirectoryOrActive)?;
+    // while a batch build is queued or running, its own log: the job writes build.log too,
+    // but only its own log has cvenv's last lines (the result)
+    let log = if let Some(j) = crate::batch::build_job(&e) {
+        let log = crate::batch::job_log(&e, &j.id);
+        if !log.exists() {
+            if !follow {
+                crate::diagnostics::info(&format!(
+                    "build job {} hasn't started ({}); its log will be {}",
+                    j.id,
+                    j.state,
+                    log.display()
+                ));
+                return Ok(());
+            }
+            crate::diagnostics::info(&format!(
+                "waiting for build job {} to start; its log will be {} (Ctrl-C stops waiting)",
+                j.id,
+                log.display()
+            ));
+            if !crate::batch::wait_for_job_log(&e, &j.id) {
+                crate::diagnostics::info(&format!("build job {} ended without a log", j.id));
+                return Ok(());
+            }
+        }
+        log
+    } else {
+        // the newer of build.log and the newest batch log; the batch log on a tie, as its job
+        // wrote both (`max_by_key` keeps the last of equal ones)
+        let newest = [e.build_log_path()]
+            .into_iter()
+            .chain(crate::batch::job_logs(&e).into_iter().take(1))
+            .filter_map(|p| Some((fs::metadata(&p).ok()?.modified().ok()?, p)))
+            .max_by_key(|(t, _)| *t)
+            .map(|(_, p)| p);
+        let Some(log) = newest else {
+            crate::bail_hint!(
+                format!("build it with `{}`", e.rebuild_hint()),
+                "env '{}' has no build log yet",
+                e.name
+            );
+        };
+        log
+    };
+    crate::diagnostics::info(&format!("log: {}", log.display()));
+    if follow {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new("tail")
+            .args(["-n", "+1", "-f"])
+            .arg(&log)
+            .exec();
+        return Err(anyhow::Error::new(err).context("running tail"));
+    }
+    std::io::copy(&mut fs::File::open(&log)?, &mut std::io::stdout().lock())?;
+    Ok(())
+}
+
 pub(crate) fn cmd_info(name: Option<&str>, json: bool) -> Result<()> {
     let reg = load_registry()?;
     let e = resolve_env_in(name, crate::env::Fallback::DirectoryOrActive, &reg)?;

@@ -76,11 +76,12 @@ to change), and keeps its images in `<store>/NAME`, away from the project.
 | `cvenv wrap-install NAME DIR` | Packs an existing installation, such as a conda env, into one file |
 | `cvenv activate [NAME]`, `cvenv deactivate` | Puts the env's commands on `PATH`, or removes them |
 | `cvenv add …`, `cvenv remove …` | Changes dependencies (pixi syntax); takes effect on rebuild |
-| `cvenv rebuild` | Builds the image (`--batch`, `--incremental`, `--update`, `--backend`, `--companions`) |
+| `cvenv rebuild` | Builds the image (`--batch`, `--incremental`, `--update`, `--backend`, `--companions`; `--cancel` stops a batch build) |
 | `cvenv run CMD…` | Runs a command, a pixi task or a quoted command line (`"a && b"`) in the env |
 | `cvenv shell` | Starts an interactive shell in the env |
 | `cvenv envs` | Lists envs and their status (`--json` for scripts) |
 | `cvenv info`, `cvenv list [PATTERN]` | Shows env details (`--json` for scripts), or installed packages |
+| `cvenv log [-f]` | Shows the env's latest build log, local or batch (`-f` follows it) |
 | `cvenv task …` | Manages pixi tasks |
 | `cvenv move NAME DEST` | Moves an env to another directory |
 | `cvenv share NAME`, `cvenv register PATH` | Shares an env with your group after checking they can use it (`--check` only checks, `--private` undoes it), or adds a shared one |
@@ -101,6 +102,8 @@ guide for AI coding agents.
 ```bash
 cvenv config set slurm-args "-A myacct -p mypart"   # once; on PBS: pbs-args "-A myacct -q myqueue"
 cvenv rebuild --batch --wait                        # as a batch job of the cluster's scheduler
+cvenv log -f                                        # follow its log (in another shell, or without --wait)
+cvenv rebuild --cancel                              # if you change your mind
 cvenv config set rebuild-mode batch                 # optional: always build as a batch job
 ```
 

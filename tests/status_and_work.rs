@@ -278,6 +278,155 @@ fn rebuild_batch_wait_on_slurm_forgets_the_finished_job() {
     assert!(!env_dir.join(".cvenv/slurm-job").exists());
 }
 
+/// Set a file's modification time to `secs` after the epoch.
+fn set_mtime(p: &std::path::Path, secs: u64) {
+    fs::File::options()
+        .write(true)
+        .open(p)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        .unwrap();
+}
+
+#[test]
+fn batch_builds_keep_the_newest_logs() {
+    let ctx = TestCtx::new("job-logs");
+    let env_dir = ctx.seed_env(SeedEnv::pixi("logs"));
+    let art = env_dir.join(".cvenv");
+    for i in 1..=6u64 {
+        let log = art.join(format!("build-{i}.log"));
+        fs::write(&log, format!("job {i}\n")).unwrap();
+        set_mtime(&log, 1_000_000 + i);
+    }
+    ctx.fake_tool("sbatch", "#!/bin/sh\necho 7\n");
+    ctx.run(&["rebuild", "--env", "logs", "--batch"])
+        .assert_ok();
+    // with the new job's log, five: the four newest old ones stay
+    let mut left: Vec<String> = fs::read_dir(&art)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("build-") && n.ends_with(".log"))
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        ["build-3.log", "build-4.log", "build-5.log", "build-6.log"]
+    );
+}
+
+#[test]
+fn log_shows_the_latest_build_log() {
+    let ctx = TestCtx::new("log-cmd");
+    let env_dir = ctx.seed_env(SeedEnv::pixi("lg"));
+    let art = env_dir.join(".cvenv");
+    let r = ctx.run(&["log", "--env", "lg"]);
+    r.assert_fail();
+    assert!(
+        r.stderr.contains("env 'lg' has no build log yet"),
+        "{}",
+        r.stderr
+    );
+    assert!(r.stderr.contains("hint: build it with"), "{}", r.stderr);
+
+    fs::write(art.join("build.log"), "built here\n").unwrap();
+    set_mtime(&art.join("build.log"), 2_000_000);
+    let r = ctx.run(&["log", "--env", "lg"]);
+    r.assert_ok();
+    assert_eq!(r.stdout, "built here\n");
+
+    // a newer batch build's log wins
+    fs::write(art.join("build-9.log"), "built in job 9\n").unwrap();
+    set_mtime(&art.join("build-9.log"), 3_000_000);
+    assert_eq!(ctx.run(&["log", "--env", "lg"]).stdout, "built in job 9\n");
+
+    // on a tie, the batch log (its job wrote build.log too)
+    set_mtime(&art.join("build.log"), 3_000_000);
+    assert_eq!(ctx.run(&["log", "--env", "lg"]).stdout, "built in job 9\n");
+
+    // a running job's own log, even when build.log is newer
+    fs::write(art.join("slurm-job"), "9\n").unwrap();
+    ctx.fake_tool("squeue", "#!/bin/sh\necho RUNNING\n");
+    set_mtime(&art.join("build.log"), 4_000_000);
+    assert_eq!(ctx.run(&["log", "--env", "lg"]).stdout, "built in job 9\n");
+
+    // a queued job has no log yet
+    fs::write(art.join("slurm-job"), "10\n").unwrap();
+    ctx.fake_tool("squeue", "#!/bin/sh\necho PENDING\n");
+    let r = ctx.run(&["log", "--env", "lg"]);
+    r.assert_ok();
+    assert!(
+        r.stderr
+            .contains("build job 10 hasn't started (PENDING); its log will be"),
+        "{}",
+        r.stderr
+    );
+    assert!(r.stdout.is_empty());
+}
+
+#[test]
+fn log_follow_waits_for_a_queued_job() {
+    let ctx = TestCtx::new("log-follow");
+    let env_dir = ctx.seed_env(SeedEnv::pixi("lf"));
+    let art = env_dir.join(".cvenv");
+    fs::write(art.join("slurm-job"), "11\n").unwrap();
+    ctx.fake_tool("squeue", "#!/bin/sh\necho PENDING\n");
+    let mut child = ctx
+        .cvenv()
+        .args(["log", "--env", "lf", "-f"])
+        .env("PATH", format!("{}:/usr/bin:/bin", ctx.fake_bin.display()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // the job starts a moment later
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    fs::write(art.join("build-11.log"), "job 11 started\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    child.kill().unwrap();
+    let out = child.wait_with_output().unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        stderr.contains("waiting for build job 11 to start"),
+        "{stderr}"
+    );
+    assert!(stdout.contains("job 11 started"), "{stdout} / {stderr}");
+}
+
+#[test]
+fn rebuild_cancel_cancels_the_build_job() {
+    let ctx = TestCtx::new("cancel");
+    let env_dir = ctx.seed_env(SeedEnv::pixi("cx"));
+    let calls = ctx.work.join("scancel.txt");
+    let r = ctx.run(&["rebuild", "--env", "cx", "--cancel"]);
+    r.assert_fail();
+    assert!(
+        r.stderr
+            .contains("env 'cx' has no queued or running build job"),
+        "{}",
+        r.stderr
+    );
+
+    fs::write(env_dir.join(".cvenv/slurm-job"), "55\n").unwrap();
+    ctx.fake_tool("squeue", "#!/bin/sh\necho RUNNING\n");
+    ctx.fake_tool(
+        "scancel",
+        &format!("#!/bin/sh\necho \"$@\" > '{}'\n", calls.display()),
+    );
+    let r = ctx.run(&["rebuild", "--env", "cx", "--cancel"]);
+    r.assert_ok();
+    assert!(r.stderr.contains("cancelled build job 55"), "{}", r.stderr);
+    assert_eq!(fs::read_to_string(&calls).unwrap(), "55\n");
+    assert!(!env_dir.join(".cvenv/slurm-job").exists());
+
+    // build options make no sense with it
+    let r = ctx.run(&["rebuild", "--env", "cx", "--cancel", "--update"]);
+    r.assert_fail();
+    assert!(r.stderr.contains("cannot be used with"), "{}", r.stderr);
+}
+
 #[test]
 fn rebuild_pbs_submits_held_job_points_it_at_its_log_and_releases_it() {
     let ctx = TestCtx::new("work-pbs");

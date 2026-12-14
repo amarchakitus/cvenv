@@ -1006,11 +1006,20 @@ pub(crate) struct RebuildOpts {
     /// With --batch: wait for the job to finish
     #[arg(long)]
     pub wait: bool,
+    /// Cancel the env's queued or running batch build instead
+    #[arg(long, conflicts_with_all = [
+        "batch", "local", "batch_args", "wait",
+        "update", "no_cache", "companions", "incremental", "backend",
+    ])]
+    pub cancel: bool,
 }
 
 /// `cvenv rebuild`: here, or as a batch job (`--batch`, or `rebuild-mode = batch` outside a
 /// job).
 pub(crate) fn rebuild(env: &Env, o: &RebuildOpts) -> Result<()> {
+    if o.cancel {
+        return crate::batch::cancel(env);
+    }
     if o.batch {
         return crate::batch::submit(env, o);
     }
