@@ -675,7 +675,7 @@ mod tests {
             stat: StatSig::default(), // differs from the file's: forces the slow path
             ..Default::default()
         };
-        write_json(&env.meta_path(), &meta).unwrap();
+        env.write_meta(&meta).unwrap();
         let image_json = fs::read(env.meta_path()).unwrap();
         // irrelevant edit (tasks): still up to date; the signature goes to stat.json only
         fs::write(
@@ -744,7 +744,7 @@ mod tests {
             stat: stat_sig(&env),
             ..Default::default()
         };
-        write_json(&env.meta_path(), &meta).unwrap();
+        env.write_meta(&meta).unwrap();
         let moved = |env: &Env| image_staleness(env).moved;
         assert!(!moved(&env));
         let cache: StatCache = read_json(&env.art().join(STAT_CACHE)).unwrap();
@@ -1106,14 +1106,14 @@ packages:
             stat: stat_sig(&env),
             ..Default::default()
         };
-        write_json(&env.meta_path(), &good_meta).unwrap();
+        env.write_meta(&good_meta).unwrap();
         let s = image_staleness(&env);
         assert!(s.changed && s.reasons.iter().any(|r| r.contains("other")));
 
         // matching pixi_env, then manifest becomes invalid TOML
         let mut meta = good_meta;
         meta.pixi_env = "default".into();
-        write_json(&env.meta_path(), &meta).unwrap();
+        env.write_meta(&meta).unwrap();
         fs::write(d.join("pixi.toml"), "[broken").unwrap();
         let s = image_staleness(&Env::new("t", &rec(&d)));
         assert!(s.changed);

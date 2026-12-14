@@ -682,8 +682,9 @@ impl BuildWorkspace {
 fn build_apptainer(env: &Env, opts: &BuildOpts) -> Result<()> {
     let app = Backend::Apptainer.require_tool()?;
     let pixi_host = find_pixi()?;
-    let previous = env.meta();
     let ws = BuildWorkspace::prepare(env, opts, "out")?;
+    // (under the build lock: as the last build left it)
+    let previous = env.meta();
     let base = env
         .cfg()
         .get("base-image")
@@ -1398,7 +1399,7 @@ mod tests {
             build_cfg: Some(hash.clone()),
             ..Default::default()
         };
-        crate::util::write_json(&env.meta_path(), &meta).unwrap();
+        env.write_meta(&meta).unwrap();
         assert!(
             incremental_blocker(&env, &hash)
                 .unwrap()
@@ -1408,7 +1409,7 @@ mod tests {
         // 4. base image / build_cfg mismatch
         meta.backend = Backend::Apptainer;
         meta.build_cfg = Some("different".into());
-        crate::util::write_json(&env.meta_path(), &meta).unwrap();
+        env.write_meta(&meta).unwrap();
         assert!(
             incremental_blocker(&env, &hash)
                 .unwrap()
@@ -1418,13 +1419,13 @@ mod tests {
         // 5. moved env
         meta.build_cfg = Some(hash.clone());
         meta.manifest = PathBuf::from("/elsewhere/pixi.toml");
-        crate::util::write_json(&env.meta_path(), &meta).unwrap();
+        env.write_meta(&meta).unwrap();
         assert!(incremental_blocker(&env, &hash).unwrap().contains("moved"));
 
         // 6. pixi_env changed
         meta.manifest = env.manifest.clone();
         meta.pixi_env = "gpu".into();
-        crate::util::write_json(&env.meta_path(), &meta).unwrap();
+        env.write_meta(&meta).unwrap();
         assert!(
             incremental_blocker(&env, &hash)
                 .unwrap()
@@ -1433,7 +1434,7 @@ mod tests {
 
         // 7. eligible when everything matches (even if runtime-only [tool.cvenv] keys change)
         meta.pixi_env = "default".into();
-        crate::util::write_json(&env.meta_path(), &meta).unwrap();
+        env.write_meta(&meta).unwrap();
         assert_eq!(incremental_blocker(&env, &hash), None);
         fs::write(
             d.join("pixi.toml"),

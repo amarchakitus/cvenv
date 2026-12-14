@@ -11,7 +11,7 @@ use crate::env::{Backend, Env, Kind, Meta, Record, WRAP_CFG, load_registry};
 use crate::runtime::{HOST_ENV_DROP, INSTALL_SQFS, select_backend, write_layer, write_shims};
 use crate::util::{
     expand, human_size, is_executable, is_under, now_iso, q, realpath, remove_tree, which,
-    write_atomic, write_json,
+    write_atomic,
 };
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
@@ -978,7 +978,7 @@ fn replace_with_stub(env: &Env, tree: &Path, bin_dirs: &[String]) -> Result<()> 
     }
     if let Some(mut m) = env.meta() {
         m.replaced = true;
-        write_json(&env.meta_path(), &m)?;
+        env.write_meta(&m)?;
     }
     // a shared env's new stub directory gets the env's sharing too
     crate::share::reapply(env);
@@ -1070,13 +1070,13 @@ pub(crate) fn note_replaced(env: &Env) {
     if !env.meta().is_some_and(|m| needs(&m)) {
         return;
     }
-    // under the build lock, re-read: a build may be writing image.json right now
+    // under the build lock, which reads image.json again: a build may be writing it right now
     let Ok(_lock) = env.lock_build() else {
         return;
     };
     if let Some(mut m) = env.meta().filter(|m| needs(m)) {
         m.replaced = true;
-        let _ = write_json(&env.meta_path(), &m);
+        let _ = env.write_meta(&m);
     }
 }
 

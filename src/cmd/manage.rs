@@ -393,7 +393,8 @@ pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> 
         }
         // squashfuse: the mount point stays (jobs may still use it) and is removed later
         crate::companion::retire(&e);
-        squash::retire_image(e.meta().as_ref());
+        // (read again: a build may have finished while the question waited)
+        squash::retire_image(e.reload_meta().as_ref());
         for t in targets {
             if t.exists() {
                 remove_tree(&t);
