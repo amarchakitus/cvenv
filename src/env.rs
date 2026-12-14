@@ -3,7 +3,7 @@
 use crate::util::{is_under, read_json, read_optional_json, realpath, sha256_bytes, write_json};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -253,6 +253,9 @@ pub(crate) struct Env {
     /// a companion env (`companion.rs`): the env it belongs to
     pub companion_of: Option<CompanionOf>,
     data: OnceCell<toml::Table>,
+    /// image.json as this process last read or wrote it, as one command asks many times
+    /// (None: not read yet; Some(None): there is none)
+    meta: RefCell<Option<Option<Meta>>>,
 }
 
 /// The env a companion env belongs to.
@@ -274,6 +277,7 @@ impl Env {
             unregistered: false,
             companion_of: None,
             data: OnceCell::new(),
+            meta: RefCell::new(None),
         }
     }
 
@@ -503,12 +507,15 @@ impl Env {
         self.lock_build_with_hint("")
     }
 
+    /// Take the build lock, and read image.json again: a build may have written it meanwhile.
     pub(crate) fn lock_build_with_hint(&self, hint: &str) -> Result<crate::util::FileLock> {
-        crate::util::lock_file(
+        let lock = crate::util::lock_file(
             &self.build_lock_path(),
             false,
             &format!("env '{}'{}", self.name, hint),
-        )
+        )?;
+        self.reload_meta();
+        Ok(lock)
     }
 
     pub(crate) fn meta_path(&self) -> PathBuf {
@@ -574,15 +581,32 @@ impl Env {
     pub(crate) fn built(&self) -> bool {
         crate::util::is_file(&self.image())
     }
+    /// The build metadata (image.json), read once per process.
     pub(crate) fn meta(&self) -> Option<Meta> {
-        read_json(&self.meta_path())
+        let cached = self.meta.borrow().clone();
+        cached.unwrap_or_else(|| self.reload_meta())
+    }
+
+    /// Read image.json again, for when another process may have written it (taking the build
+    /// lock does).
+    pub(crate) fn reload_meta(&self) -> Option<Meta> {
+        let m: Option<Meta> = read_json(&self.meta_path());
+        *self.meta.borrow_mut() = Some(m.clone());
+        m
+    }
+
+    /// Write image.json (builds go through `save_meta`).
+    pub(crate) fn write_meta(&self, meta: &Meta) -> Result<()> {
+        write_json(&self.meta_path(), meta)?;
+        *self.meta.borrow_mut() = Some(Some(meta.clone()));
+        Ok(())
     }
 
     /// Write the build metadata of a new image. Only builds call this (so `image.json` is never
     /// rewritten from a stale read); the stat cache of the previous image goes, and old temp
     /// files are swept.
     pub(crate) fn save_meta(&self, meta: &Meta) -> Result<()> {
-        write_json(&self.meta_path(), meta)?;
+        self.write_meta(meta)?;
         let _ = fs::remove_file(self.art().join(STAT_CACHE));
         crate::util::remove_stale_temps(&self.art());
         Ok(())
@@ -691,6 +715,24 @@ mod tests {
         assert!(e.write_env_file().is_err());
         assert!(e.ensure_env_id().is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), "{");
+    }
+
+    #[test]
+    fn image_json_is_read_once_and_again_under_the_build_lock() {
+        let d = TempDir::new("meta");
+        let e = Env::new("t", &rec(&d));
+        fs::create_dir_all(e.art()).unwrap();
+        let meta = |s: &str| Meta {
+            built_at: s.into(),
+            ..Default::default()
+        };
+        e.write_meta(&meta("1")).unwrap();
+        // another process writes it: this one keeps what it has
+        write_json(&e.meta_path(), &meta("2")).unwrap();
+        assert_eq!(e.meta().unwrap().built_at, "1");
+        // until it takes the build lock
+        let _lock = e.lock_build().unwrap();
+        assert_eq!(e.meta().unwrap().built_at, "2");
     }
 
     #[test]

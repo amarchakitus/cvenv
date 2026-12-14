@@ -1863,7 +1863,7 @@ mod tests {
             mount_dir: Some(mnt.clone()),
             ..Default::default()
         };
-        crate::util::write_json(&env.meta_path(), &meta).unwrap();
+        env.write_meta(&meta).unwrap();
         let (tgts, mnts) = targets(&env);
         // external project dir included for primary env, plus squashfuse mount_dir
         assert_eq!(tgts, vec![env_dir.clone(), proj.clone()]);
