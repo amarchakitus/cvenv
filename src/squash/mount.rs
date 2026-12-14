@@ -5,11 +5,11 @@
 //! batch job cleanup (Slurm, PBS) cannot tear down a mount that another job still uses.
 
 use crate::build::build_tmp_root;
-use crate::config::{self, mount_mode, MountMode};
+use crate::config::{self, MountMode, mount_mode};
 use crate::diagnostics::{info, warn, warn_hint};
 use crate::env::{Backend, Env, Kind, Meta};
 use crate::util::{is_executable, lock_file, q, realpath, sha256_bytes, which};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -885,8 +885,7 @@ mod tests {
         );
         assert_eq!(mount_count_in(table, Path::new("/x/my env/.cvenv/mnt")), 0);
         // whose mount it is: `user_id=`, of the top one when two are stacked
-        let table =
-            "squashfuse_ll /m/b1 fuse.squashfuse_ll ro,nosuid,user_id=1001,group_id=50 0 0\n\
+        let table = "squashfuse_ll /m/b1 fuse.squashfuse_ll ro,nosuid,user_id=1001,group_id=50 0 0\n\
                      squashfuse_ll /m/b1 fuse.squashfuse_ll ro,user_id=1002,group_id=50 0 0\n\
                      proc /proc proc rw 0 0\n";
         assert_eq!(owner_in(table, Path::new("/m/b1")), Some(1002));
@@ -933,16 +932,22 @@ mod tests {
         fs::create_dir_all(&mnt).unwrap();
         let help = "squashfuse 0.6.1\n    -o timeout=N\n";
         let f2 = d.join("f2");
-        assert!(!squashfuse_args_with(&f2, &mnt, false, help, 600)
-            .concat()
-            .contains("nonempty"));
+        assert!(
+            !squashfuse_args_with(&f2, &mnt, false, help, 600)
+                .concat()
+                .contains("nonempty")
+        );
         fs::write(mnt.join(".cvenv-wrapped"), "").unwrap();
-        assert!(squashfuse_args_with(&f2, &mnt, false, help, 600)
-            .concat()
-            .contains("nonempty"));
-        assert!(!squashfuse_args_with(&d.join("f3"), &mnt, false, help, 600)
-            .concat()
-            .contains("nonempty"));
+        assert!(
+            squashfuse_args_with(&f2, &mnt, false, help, 600)
+                .concat()
+                .contains("nonempty")
+        );
+        assert!(
+            !squashfuse_args_with(&d.join("f3"), &mnt, false, help, 600)
+                .concat()
+                .contains("nonempty")
+        );
         assert!(
             squashfuse_args_with(&d.join("static"), &mnt, true, help, 600)
                 .concat()
@@ -1002,7 +1007,9 @@ mod tests {
     #[test]
     fn nonempty_mount_errors_are_explained() {
         let sq = Path::new("/x/squashfuse_ll");
-        let e = anyhow!("fusermount: mountpoint is not empty\nfusermount: if you are sure this is safe, use the 'nonempty' mount option");
+        let e = anyhow!(
+            "fusermount: mountpoint is not empty\nfusermount: if you are sure this is safe, use the 'nonempty' mount option"
+        );
         let msg = format!("{:#}", explain_mount_error(e, sq, Path::new("/t/env")));
         assert!(msg.contains("can't mount over /t/env"), "{}", msg);
         let e = explain_mount_error(

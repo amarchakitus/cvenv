@@ -1,7 +1,7 @@
 //! `cvenv envs` and `cvenv info`: collected into serializable structs, printed as a table /
 //! key-value text, or as JSON with `--json` (stable field names, sizes in bytes).
 
-use crate::env::{load_registry, resolve_env_in, staleness, Backend, Env, Kind, SHIM_LINK};
+use crate::env::{Backend, Env, Kind, SHIM_LINK, load_registry, resolve_env_in, staleness};
 use crate::runtime::gpu_flags;
 use crate::util::human_size;
 use crate::{build, config, runtime, squash, wrap};
@@ -545,7 +545,9 @@ mod tests {
         keys.sort();
         assert_eq!(
             keys,
-            ["active", "backend", "job", "kind", "manifest", "name", "path", "size", "status"]
+            [
+                "active", "backend", "job", "kind", "manifest", "name", "path", "size", "status"
+            ]
         );
         assert!(v["backend"].is_null() && v["size"].is_null());
     }

@@ -1,15 +1,15 @@
 //! Stage Pixi environments, package their contents and publish SquashFS images.
 
 use super::{
-    drop_pixi_envs_link_under, gc_mount_root, mount_root, pixi_home_for, remove_artifacts,
-    retire_mount, state, unmount, MountState, PRIVATE_MOUNT_MODE,
+    MountState, PRIVATE_MOUNT_MODE, drop_pixi_envs_link_under, gc_mount_root, mount_root,
+    pixi_home_for, remove_artifacts, retire_mount, state, unmount,
 };
-use crate::build::{run_logged, BuildOpts, BuildWorkspace, ACTIVATION_BASE_PATH};
+use crate::build::{ACTIVATION_BASE_PATH, BuildOpts, BuildWorkspace, run_logged};
 use crate::diagnostics::{info, warn, warn_hint};
-use crate::env::{compute_fingerprint, cuda_requirement, stat_sig, Backend, Env, Kind, Meta};
-use crate::runtime::{find_pixi, pixi_version, write_shims, HOST_ENV_DROP};
+use crate::env::{Backend, Env, Kind, Meta, compute_fingerprint, cuda_requirement, stat_sig};
+use crate::runtime::{HOST_ENV_DROP, find_pixi, pixi_version, write_shims};
 use crate::util::{home, human_size, now_iso, remove_tree};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -344,7 +344,9 @@ pub(crate) fn build(env: &Env, opts: &BuildOpts) -> Result<()> {
     let ws = BuildWorkspace::prepare(env, opts, "root")?;
     let stage = &ws.output;
     if opts.incremental {
-        info("--incremental has no effect with the squashfuse backend (builds reuse the package cache)");
+        info(
+            "--incremental has no effect with the squashfuse backend (builds reuse the package cache)",
+        );
     }
     // the squashfuse backend runs on the host OS: no base image, nothing to run commands in
     for key in ["post-commands", "base-image"] {

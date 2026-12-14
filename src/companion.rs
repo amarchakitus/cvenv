@@ -5,14 +5,14 @@
 //! `cvenv rebuild` of the env, and moved, shared and deleted with it. A separately registered env for the same manifest and pixi
 //! environment serves instead, if there is one.
 
-use crate::build::{build_env, BuildOpts};
+use crate::build::{BuildOpts, build_env};
 use crate::diagnostics::{info, warn};
 use crate::env::{
-    host_platform, image_staleness, load_registry, tasks_for, CompanionOf, Env, Kind, Record,
-    TaskDef,
+    CompanionOf, Env, Kind, Record, TaskDef, host_platform, image_staleness, load_registry,
+    tasks_for,
 };
 use crate::util::remove_tree;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 
 const COMPANIONS_DIR: &str = "companions";

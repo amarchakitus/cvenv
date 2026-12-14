@@ -7,13 +7,13 @@ use crate::build::{build_tmp_root, parse_base_image};
 use crate::compression::{self, Compression};
 use crate::config;
 use crate::diagnostics::{info, warn, warn_hint};
-use crate::env::{load_registry, Backend, Env, Kind, Meta, Record, WRAP_CFG};
-use crate::runtime::{select_backend, write_layer, write_shims, HOST_ENV_DROP, INSTALL_SQFS};
+use crate::env::{Backend, Env, Kind, Meta, Record, WRAP_CFG, load_registry};
+use crate::runtime::{HOST_ENV_DROP, INSTALL_SQFS, select_backend, write_layer, write_shims};
 use crate::util::{
     expand, human_size, is_executable, is_under, now_iso, q, realpath, remove_tree, which,
     write_atomic, write_json,
 };
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,7 +42,7 @@ const SYSTEM_ALLOW: &[&str] = &[
     "R",
     "julia",
 ];
-use crate::share::{is_stub, STUB_MARKER};
+use crate::share::{STUB_MARKER, is_stub};
 
 const WRAP_CFG_TEMPLATE: &str = "\
 # cvenv settings for this wrapped env (all optional; runtime only, no rebuild needed)
@@ -187,7 +187,11 @@ fn scan_container(
          [ -f \"$f\" ] && [ -x \"$f\" ] && printf '%s\\t%s\\n' \"$d\" \"${{f##*/}}\"; done; done; \
          unset IFS; for c in {cmds}; do p=$(command -v \"$c\" 2>/dev/null) && printf '@\\t%s\\t%s\\n' \"$c\" \"$p\"; done; true",
         dirs_loop = dirs_loop,
-        cmds = commands.iter().map(|c| crate::util::q(c)).collect::<Vec<_>>().join(" ")
+        cmds = commands
+            .iter()
+            .map(|c| crate::util::q(c))
+            .collect::<Vec<_>>()
+            .join(" ")
     );
     let out = apptainer_cmd(&app)?
         .arg("exec")

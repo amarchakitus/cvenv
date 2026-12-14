@@ -437,7 +437,7 @@ fn probe_mount(root: PathBuf, mksquashfs: &Path, sq: &Path, c: Compression, priv
 }
 
 fn probe_mount_in(dir: &Path, mksquashfs: &Path, sq: &Path, c: Compression, private: bool) -> bool {
-    use crate::squash::{state, unmount, MountState};
+    use crate::squash::{MountState, state, unmount};
     let (src, img, mnt) = (dir.join("src"), dir.join("probe.sqfs"), dir.join("mnt"));
     if fs::create_dir_all(&src).is_err()
         || fs::create_dir_all(&mnt).is_err()

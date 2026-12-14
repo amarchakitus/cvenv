@@ -1,11 +1,11 @@
 //! Build fingerprints, lockfile dependencies and checks after a move.
 
-use super::{tasks_for, Env, Meta};
+use super::{Env, Meta, tasks_for};
 use crate::diagnostics::warn;
 use crate::util::{read_json, sha256_bytes, write_json};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value as J};
+use serde_json::{Value as J, json};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -649,10 +649,10 @@ pub(crate) fn warn_if_stale(env: &Env) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::rec;
     use super::super::Kind;
+    use super::super::rec;
     use super::*;
-    use crate::env::{Record, ART_DIR, IMAGE_NAME};
+    use crate::env::{ART_DIR, IMAGE_NAME, Record};
     use crate::test_support::TempDir;
     use crate::util::realpath;
 

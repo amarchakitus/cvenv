@@ -1,8 +1,8 @@
 //! Running a command through a shim, and the pip guards.
 
-use crate::env::{env_for_shim_dir, warn_if_stale, Kind};
+use crate::env::{Kind, env_for_shim_dir, warn_if_stale};
 use crate::runtime::exec_in_container;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::path::Path;
 
 fn is_pip(prog: &str) -> bool {
@@ -38,7 +38,11 @@ pub(crate) fn shim_main(shim_dir: &Path, prog: &str, args: &[String]) -> Result<
             crate::bail_hint!(
                 format!(
                     "change the packages in the original {}, then `{}` (CVENV_ALLOW_PIP=1 runs pip anyway)",
-                    if env.kind == Kind::Wrap { "image" } else { "installation" },
+                    if env.kind == Kind::Wrap {
+                        "image"
+                    } else {
+                        "installation"
+                    },
                     env.rebuild_hint()
                 ),
                 "`pip install` can't change the read-only image of env '{}'",

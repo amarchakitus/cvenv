@@ -9,6 +9,9 @@
 //! with the host environment and working directory passed through. The shims are
 //! symlinks to this binary, which dispatches on argv[0].
 
+// The 2024 edition's let chains collapse these: done in the next commit.
+#![allow(clippy::collapsible_if)]
+
 mod batch;
 mod build;
 mod cache;
@@ -39,7 +42,7 @@ use cmd::manage::{cmd_move, cmd_register, cmd_share, cmd_unmount, cmd_unregister
 use cmd::shim::shim_main;
 use cmd::status::{cmd_envs, cmd_info};
 use cmd::work::{cmd_add_remove, cmd_list, cmd_run, cmd_shell, cmd_task};
-use env::{resolve_env, Backend};
+use env::{Backend, resolve_env};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Usage guide for AI agents, compiled into the binary (`cvenv agent-guide`).

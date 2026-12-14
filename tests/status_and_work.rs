@@ -355,9 +355,11 @@ fn rebuild_pbs_submits_held_job_points_it_at_its_log_and_releases_it() {
         "{script}"
     );
 
-    assert!(fs::read_to_string(art.join("pbs-job"))
-        .unwrap()
-        .contains("4242.server"));
+    assert!(
+        fs::read_to_string(art.join("pbs-job"))
+            .unwrap()
+            .contains("4242.server")
+    );
     let info = ctx.run(&["info", "--env", "pbsenv", "--json"]).json();
     assert_eq!(info["building"], true);
     assert_eq!(info["job"], "4242.server");
@@ -570,10 +572,12 @@ fn directory_beats_active_but_activation_requires_a_project_or_selector() {
         run(&ctx.work, &["info", "--json", "-n", here.to_str().unwrap()]).json()["name"],
         "here"
     );
-    assert!(run(&ctx.work, &["activate"])
-        .assert_fail()
-        .stderr
-        .contains("no env selected"));
+    assert!(
+        run(&ctx.work, &["activate"])
+            .assert_fail()
+            .stderr
+            .contains("no env selected")
+    );
 }
 
 #[test]
@@ -627,10 +631,12 @@ cat "$1/.cvenv-src/packages.txt" > "$2" || exit 1
             .to_owned()
     };
     assert!(std::path::Path::new(&cache_path()).starts_with(&ctx.tmp));
-    assert!(build("fail")
-        .assert_fail()
-        .stderr
-        .contains("mksquashfs failed"));
+    assert!(
+        build("fail")
+            .assert_fail()
+            .stderr
+            .contains("mksquashfs failed")
+    );
     assert_eq!(meta(), old);
     assert_eq!(fs::read_to_string(&image).unwrap(), "old\n");
     assert_eq!(

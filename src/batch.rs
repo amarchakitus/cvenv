@@ -9,7 +9,7 @@ use crate::config;
 use crate::diagnostics::{info, warn};
 use crate::env::Env;
 use crate::util::{q, qp, split_shell_words, which};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};

@@ -1,7 +1,7 @@
 [package]
 name = "cvenv"
 version = "0.11.1"
-edition = "2021"
+edition = "2024"
 description = "pixi environments packed into single-file images (Apptainer or squashfuse)"
 license = "Apache-2.0"
 repository = "https://github.com/amarchakitus/cvenv"

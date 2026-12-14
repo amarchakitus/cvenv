@@ -4,7 +4,7 @@ use crate::config::{self, exe_path};
 use crate::diagnostics::warn;
 use crate::env::{Backend, Env, Kind, SHIM_LINK};
 use crate::util::{expand, is_executable, is_under, q, qp, realpath, which, write_atomic};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::process::CommandExt;
@@ -98,13 +98,13 @@ pub(crate) fn unset_env_main(args: &[String]) -> Result<()> {
     for k in names {
         let carrier = format!("{}{}", UNSET_HOST_PREFIX, k);
         let host = std::env::var_os(&carrier);
-        std::env::remove_var(&carrier);
+        crate::util::remove_var(&carrier);
         // the host didn't hand it over (e.g. `--cleanenv`): nothing of the host's to take out
         let Some(host) = host else { continue };
         if let Some(cur) = std::env::var_os(k) {
             match without_host_entries(&cur, &host) {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
+                Some(v) => crate::util::set_var(k, v),
+                None => crate::util::remove_var(k),
             }
         }
     }
@@ -1141,7 +1141,7 @@ cvenv() {{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{write_executable, TempDir};
+    use crate::test_support::{TempDir, write_executable};
 
     fn test_env(tag: &str) -> (TempDir, Env) {
         let d = TempDir::new(tag);

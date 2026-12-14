@@ -3,16 +3,16 @@
 use crate::config;
 use crate::diagnostics::{info, warn};
 use crate::env::{
-    compute_fingerprint, cuda_requirement, stat_sig, Backend, Env, Kind, Meta, BUILD_CFG_KEYS,
+    BUILD_CFG_KEYS, Backend, Env, Kind, Meta, compute_fingerprint, cuda_requirement, stat_sig,
 };
 use crate::runtime::{
-    find_pixi, pixi_version, select_backend, write_layer, write_shims, HOST_ENV_DROP, IMG_ENVS,
-    IMG_PIXI, IMG_PIXI_HOME, IMG_ROOT,
+    HOST_ENV_DROP, IMG_ENVS, IMG_PIXI, IMG_PIXI_HOME, IMG_ROOT, find_pixi, pixi_version,
+    select_backend, write_layer, write_shims,
 };
 use crate::util::{
     expand, human_size, now_iso, q, qp, remove_tree, sha256_bytes, split_shell_words, username,
 };
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -1023,7 +1023,9 @@ pub(crate) fn rebuild(env: &Env, o: &RebuildOpts) -> Result<()> {
         None => {
             // a tip until the user has chosen where builds run
             if crate::batch::scheduler_installed() {
-                info("building on this node (`--batch` builds in a batch job; set the default with `cvenv config set rebuild-mode`)");
+                info(
+                    "building on this node (`--batch` builds in a batch job; set the default with `cvenv config set rebuild-mode`)",
+                );
             }
             rebuild_here(env, &o.build)
         }
@@ -1374,15 +1376,19 @@ mod tests {
         let env = make_env();
         let hash = build_cfg_hash(&env, DEFAULT_BASE_IMAGE);
         // 1. no previous image
-        assert!(incremental_blocker(&env, &hash)
-            .unwrap()
-            .contains("no previous image"));
+        assert!(
+            incremental_blocker(&env, &hash)
+                .unwrap()
+                .contains("no previous image")
+        );
 
         // 2. image exists without metadata
         fs::write(env.art().join(crate::env::IMAGE_NAME), "").unwrap();
-        assert!(incremental_blocker(&env, &hash)
-            .unwrap()
-            .contains("no build metadata"));
+        assert!(
+            incremental_blocker(&env, &hash)
+                .unwrap()
+                .contains("no build metadata")
+        );
 
         // 3. squashfuse backend
         let mut meta = Meta {
@@ -1393,17 +1399,21 @@ mod tests {
             ..Default::default()
         };
         crate::util::write_json(&env.meta_path(), &meta).unwrap();
-        assert!(incremental_blocker(&env, &hash)
-            .unwrap()
-            .contains("squashfuse"));
+        assert!(
+            incremental_blocker(&env, &hash)
+                .unwrap()
+                .contains("squashfuse")
+        );
 
         // 4. base image / build_cfg mismatch
         meta.backend = Backend::Apptainer;
         meta.build_cfg = Some("different".into());
         crate::util::write_json(&env.meta_path(), &meta).unwrap();
-        assert!(incremental_blocker(&env, &hash)
-            .unwrap()
-            .contains("base image"));
+        assert!(
+            incremental_blocker(&env, &hash)
+                .unwrap()
+                .contains("base image")
+        );
 
         // 5. moved env
         meta.build_cfg = Some(hash.clone());
@@ -1415,9 +1425,11 @@ mod tests {
         meta.manifest = env.manifest.clone();
         meta.pixi_env = "gpu".into();
         crate::util::write_json(&env.meta_path(), &meta).unwrap();
-        assert!(incremental_blocker(&env, &hash)
-            .unwrap()
-            .contains("pixi environment"));
+        assert!(
+            incremental_blocker(&env, &hash)
+                .unwrap()
+                .contains("pixi environment")
+        );
 
         // 7. eligible when everything matches (even if runtime-only [tool.cvenv] keys change)
         meta.pixi_env = "default".into();

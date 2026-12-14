@@ -1,6 +1,6 @@
 mod common;
 
-use common::{mode_of, CmdResult, SeedEnv, TestCtx, CVENV_BIN};
+use common::{CVENV_BIN, CmdResult, SeedEnv, TestCtx, mode_of};
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
 use std::process::Stdio;
@@ -433,8 +433,10 @@ ci = ["ci"]
     let result = CmdResult::new("shim with companion", output);
     result.assert_fail();
     assert!(result.stderr.contains("registry.json"), "{}", result.stderr);
-    assert!(result
-        .stderr
-        .contains("cvenv: hint: repair or restore the file"));
+    assert!(
+        result
+            .stderr
+            .contains("cvenv: hint: repair or restore the file")
+    );
     assert_eq!(fs::read(&registry).unwrap(), b"{");
 }

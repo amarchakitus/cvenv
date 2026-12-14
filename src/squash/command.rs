@@ -3,9 +3,9 @@
 use super::mount::ensure_mounted_for_command;
 use super::mount_point;
 use crate::diagnostics::info;
-use crate::env::{toml_to_string, Env, Kind};
+use crate::env::{Env, Kind, toml_to_string};
 use crate::util::{is_executable, q};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{Result, anyhow, bail};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
@@ -150,7 +150,10 @@ pub(crate) fn command(env: &Env, args: &[String], mode: &str) -> Result<Command>
         let mut w = vec![
             "/bin/bash".to_string(),
             "-c".into(),
-            format!("for f in {}/etc/conda/activate.d/*.sh; do [ -f \"$f\" ] && . \"$f\"; done; exec \"$@\"", q(&ip.display().to_string())),
+            format!(
+                "for f in {}/etc/conda/activate.d/*.sh; do [ -f \"$f\" ] && . \"$f\"; done; exec \"$@\"",
+                q(&ip.display().to_string())
+            ),
             "cvenv-activate".into(),
         ];
         w.extend(argv);

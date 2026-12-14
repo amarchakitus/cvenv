@@ -184,11 +184,12 @@ fn init_import_requirements_cuda_and_failure_rollback() {
     );
     assert!(!ctx.store.join("broken/pixi.toml").exists());
     let envs = ctx.run(&["envs", "--json"]).json();
-    assert!(envs
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|e| e["name"] != "broken"));
+    assert!(
+        envs.as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["name"] != "broken")
+    );
 
     // --cuda adds [system-requirements] once, also when combined with --import environment.yml
     let env_yml = ctx.work.join("environment.yml");

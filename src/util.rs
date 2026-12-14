@@ -2,7 +2,7 @@
 
 use crate::diagnostics::warn;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -523,7 +523,7 @@ pub(crate) fn lock_shared(path: &Path) -> Result<FileLock> {
         match err.raw_os_error() {
             Some(libc::EINTR) => continue,
             Some(libc::ENOLCK) | Some(libc::EOPNOTSUPP) | Some(libc::EINVAL) => {
-                return Ok(FileLock { f })
+                return Ok(FileLock { f });
             }
             _ => return Err(err).with_context(|| format!("locking {}", path.display())),
         }
@@ -763,6 +763,20 @@ pub(crate) fn is_writable(p: &Path) -> bool {
 }
 
 /// A regular file this user may execute (not just one with some x bit set).
+/// `std::env::set_var`, for the commands cvenv starts next.
+pub(crate) fn set_var(key: impl AsRef<std::ffi::OsStr>, value: impl AsRef<std::ffi::OsStr>) {
+    // SAFETY: no other thread reads or writes the environment meanwhile. cvenv's other threads
+    // only wait on reads (a child's pipes in `output_within`, a mount probe), and the mount
+    // holder's live in a process of its own.
+    unsafe { std::env::set_var(key, value) }
+}
+
+/// `std::env::remove_var`, for the commands cvenv starts next.
+pub(crate) fn remove_var(key: impl AsRef<std::ffi::OsStr>) {
+    // SAFETY: as for `set_var`
+    unsafe { std::env::remove_var(key) }
+}
+
 pub(crate) fn is_executable(p: &Path) -> bool {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
