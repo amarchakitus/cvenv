@@ -5,7 +5,7 @@
 //! `cvenv rebuild` of the env, and moved, shared and deleted with it. A separately registered env for the same manifest and pixi
 //! environment serves instead, if there is one.
 
-use crate::build::{build_env, RebuildOpts};
+use crate::build::{build_env, BuildOpts};
 use crate::diagnostics::{info, warn};
 use crate::env::{
     host_platform, image_staleness, load_registry, tasks_for, CompanionOf, Env, Kind, Record,
@@ -240,7 +240,7 @@ pub(crate) fn issues(e: &Env, registry: Option<&crate::env::Registry>) -> Result
 /// its own). With `--companions` (or `--no-cache`, which builds from
 /// scratch) its own companions are built even if they are up to date; a separately registered
 /// env that serves as one is left to its own rebuild (it has its own backend, maybe its owner).
-pub(crate) fn build_required(primary: &Env, o: &RebuildOpts) -> Result<()> {
+pub(crate) fn build_required(primary: &Env, o: &BuildOpts) -> Result<()> {
     let force = o.companions || o.no_cache;
     let note = |why: &str| {
         if o.companions {
@@ -296,7 +296,7 @@ pub(crate) fn build_required(primary: &Env, o: &RebuildOpts) -> Result<()> {
         // The primary already updated the lock. A built, registered companion keeps its backend.
         build_env(
             &c,
-            &RebuildOpts {
+            &BuildOpts {
                 no_cache: o.no_cache,
                 keep_build_dir: o.keep_build_dir,
                 incremental: o.incremental,

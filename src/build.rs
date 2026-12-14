@@ -589,7 +589,7 @@ fn warn_if_low_scratch_space() {
 
 /// Build `env`'s image (or refresh a wrap); a failure that ran out of disk space or quota says
 /// where to look.
-pub(crate) fn build_env(env: &Env, opts: &RebuildOpts) -> Result<()> {
+pub(crate) fn build_env(env: &Env, opts: &BuildOpts) -> Result<()> {
     let started = std::time::SystemTime::now();
     // what it installs counts as used, for the pruning of the package cache: before the build
     // (the lock as it was) and after it (as it is now), whether or not it succeeds
@@ -626,7 +626,7 @@ pub(crate) fn build_env(env: &Env, opts: &RebuildOpts) -> Result<()> {
     })
 }
 
-fn build_env_here(env: &Env, opts: &RebuildOpts) -> Result<()> {
+fn build_env_here(env: &Env, opts: &BuildOpts) -> Result<()> {
     require_owner(env)?;
     Env::read_descriptor(&env.path)?;
     if env.kind != Kind::Wrap {
@@ -654,7 +654,7 @@ pub(crate) struct BuildWorkspace {
 }
 
 impl BuildWorkspace {
-    pub(crate) fn prepare(env: &Env, opts: &RebuildOpts, output_dir: &str) -> Result<Self> {
+    pub(crate) fn prepare(env: &Env, opts: &BuildOpts, output_dir: &str) -> Result<Self> {
         if !env.manifest.is_file() {
             bail!("manifest not found: {}", env.manifest.display());
         }
@@ -679,7 +679,7 @@ impl BuildWorkspace {
     }
 }
 
-fn build_apptainer(env: &Env, opts: &RebuildOpts) -> Result<()> {
+fn build_apptainer(env: &Env, opts: &BuildOpts) -> Result<()> {
     let app = Backend::Apptainer.require_tool()?;
     let pixi_host = find_pixi()?;
     let previous = env.meta();
@@ -799,7 +799,7 @@ fn run_apptainer_build(
     manifest: &Path,
     def: &str,
     target_image: &Path,
-    opts: &RebuildOpts,
+    opts: &BuildOpts,
 ) -> Result<Option<crate::compression::Compression>> {
     let deffile = ws.work.join("cvenv.def");
     fs::write(&deffile, def)?;
@@ -1003,8 +1003,9 @@ pub(crate) fn build_lock_held(env: &Env) -> bool {
     }
 }
 
+/// What a build does (a build job passes these on to `cvenv rebuild --local`).
 #[derive(clap::Args, Default)]
-pub(crate) struct RebuildOpts {
+pub(crate) struct BuildOpts {
     /// Re-solve dependencies (`pixi update`) before installing
     #[arg(long)]
     pub update: bool,
@@ -1015,6 +1016,53 @@ pub(crate) struct RebuildOpts {
     /// they are up to date
     #[arg(long)]
     pub companions: bool,
+    /// Start from the current image and only install what changed (falls back to a
+    /// full build when that's not possible)
+    #[arg(long)]
+    pub incremental: bool,
+    /// apptainer or squashfuse (default: the `backend` setting, else the env's current
+    /// backend, else auto-detection)
+    #[arg(long, value_parser = crate::parse_backend)]
+    pub backend: Option<Backend>,
+    #[arg(long, hide = true)]
+    pub keep_build_dir: bool,
+}
+
+impl BuildOpts {
+    /// These options as `cvenv rebuild` arguments.
+    pub(crate) fn to_args(&self) -> Vec<String> {
+        // (destructured: a new option must be passed on here, or build jobs would drop it)
+        let BuildOpts {
+            update,
+            no_cache,
+            companions,
+            incremental,
+            backend,
+            keep_build_dir,
+        } = self;
+        let mut args: Vec<String> = [
+            (update, "--update"),
+            (no_cache, "--no-cache"),
+            (companions, "--companions"),
+            (incremental, "--incremental"),
+            (keep_build_dir, "--keep-build-dir"),
+        ]
+        .into_iter()
+        .filter(|(on, _)| **on)
+        .map(|(_, flag)| flag.to_string())
+        .collect();
+        if let Some(b) = backend {
+            args.extend(["--backend".to_string(), b.label().to_string()]);
+        }
+        args
+    }
+}
+
+/// `cvenv rebuild`'s options: what to build, and where.
+#[derive(clap::Args, Default)]
+pub(crate) struct RebuildOpts {
+    #[command(flatten)]
+    pub build: BuildOpts,
     /// Build in a Slurm batch job (default when `rebuild-mode = slurm`)
     #[arg(long, conflicts_with = "local")]
     pub slurm: bool,
@@ -1027,16 +1075,6 @@ pub(crate) struct RebuildOpts {
     /// With --slurm: wait for the job to finish (sbatch --wait)
     #[arg(long)]
     pub wait: bool,
-    /// Start from the current image and only install what changed (falls back to a
-    /// full build when that's not possible)
-    #[arg(long)]
-    pub incremental: bool,
-    /// apptainer or squashfuse (default: the `backend` setting, else the env's current
-    /// backend, else auto-detection)
-    #[arg(long, value_parser = crate::parse_backend)]
-    pub backend: Option<Backend>,
-    #[arg(long, hide = true)]
-    pub keep_build_dir: bool,
 }
 
 /// `cvenv rebuild`: here, or in a Slurm job (`--slurm`, or `rebuild-mode = slurm` outside a
@@ -1055,8 +1093,12 @@ pub(crate) fn rebuild(env: &Env, o: &RebuildOpts) -> Result<()> {
     if !in_job && !o.local && mode.is_none() && crate::util::which("sbatch").is_some() {
         info("building on this node (`--slurm` builds in a job; set the default with `cvenv config set rebuild-mode`)");
     }
+    rebuild_here(env, &o.build)
+}
+
+/// Build `env` on this node, with the images of the other pixi environments its tasks run in.
+pub(crate) fn rebuild_here(env: &Env, o: &BuildOpts) -> Result<()> {
     build_env(env, o)?;
-    // the other pixi environments its tasks run in (each its own image)
     crate::companion::build_required(env, o)?;
     crate::companion::remove_unused(env);
     if !o.no_cache {
@@ -1151,26 +1193,12 @@ fn submit_slurm(env: &Env, o: &RebuildOpts) -> Result<()> {
     env.ensure_art()?;
     let exe = crate::config::exe_path();
     let mut cmd_line = format!("{} rebuild --local --env {}", qp(&exe), q(&env.name));
-    if o.update {
-        cmd_line.push_str(" --update");
-    }
-    if o.no_cache {
-        cmd_line.push_str(" --no-cache");
-    }
-    if o.companions {
-        cmd_line.push_str(" --companions");
-    }
-    if o.incremental {
-        cmd_line.push_str(" --incremental");
-    }
-    if o.keep_build_dir {
-        cmd_line.push_str(" --keep-build-dir");
-    }
-    if let Some(b) = o.backend {
-        cmd_line.push_str(&format!(" --backend {}", b.label()));
+    for a in o.build.to_args() {
+        cmd_line.push(' ');
+        cmd_line.push_str(&q(&a));
     }
     // the job only checks that its own node reads the image: this one must too
-    let backend = crate::runtime::planned_backend(env, o.backend);
+    let backend = crate::runtime::planned_backend(env, o.build.backend);
     let compression = crate::compression::for_slurm_job(backend, &build_apptainer_args(env));
     let export = match compression {
         Some((c, why)) => {
@@ -1269,6 +1297,31 @@ fn submit_slurm(env: &Env, o: &RebuildOpts) -> Result<()> {
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
+
+    #[test]
+    fn build_options_pass_on_to_jobs() {
+        assert!(BuildOpts::default().to_args().is_empty());
+        let o = BuildOpts {
+            update: true,
+            no_cache: true,
+            companions: true,
+            incremental: true,
+            backend: Some(Backend::Squashfuse),
+            keep_build_dir: true,
+        };
+        assert_eq!(
+            o.to_args(),
+            [
+                "--update",
+                "--no-cache",
+                "--companions",
+                "--incremental",
+                "--keep-build-dir",
+                "--backend",
+                "squashfuse"
+            ]
+        );
+    }
 
     #[test]
     fn scratch_dir_failure_points_at_build_tmpdir() {
