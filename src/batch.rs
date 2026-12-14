@@ -201,13 +201,18 @@ fn classify_qstat(success: bool, stdout: &str, stderr: &str) -> JobState {
             JobState::Unknown
         };
     }
-    // (no job state, like an empty squeue: the job is gone)
     let Some(code) = stdout
         .lines()
         .find_map(|l| l.trim().strip_prefix("job_state = "))
         .map(str::trim)
     else {
-        return JobState::Done;
+        // nothing, like an empty squeue: the job is gone; anything else (a site wrapper's
+        // table, a banner) doesn't say
+        return if stdout.trim().is_empty() {
+            JobState::Done
+        } else {
+            JobState::Unknown
+        };
     };
     let (state, queued) = match code {
         // (C: completed, in Torque)
@@ -789,6 +794,11 @@ mod tests {
         assert_eq!(classify_qstat(true, &full("F"), ""), Done);
         assert_eq!(classify_qstat(true, &full("C"), ""), Done);
         assert_eq!(classify_qstat(true, "", ""), Done);
+        assert_eq!(classify_qstat(true, " \n", ""), Done);
+        assert_eq!(
+            classify_qstat(true, "Job id  Name  User\n4242.server  x  me  Q\n", ""),
+            Unknown
+        );
         assert_eq!(
             classify_qstat(
                 false,
