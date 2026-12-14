@@ -200,8 +200,12 @@ pub(crate) fn is_file(p: &Path) -> bool {
         return !missing && p.is_file();
     }
     // SAFETY: statx succeeded, so it filled the buffer
-    let mode = u32::from(unsafe { st.assume_init() }.stx_mode);
-    mode & libc::S_IFMT == libc::S_IFREG
+    let st = unsafe { st.assume_init() };
+    // (the type is only there if the filesystem returned it, which DONT_SYNC lets it skip)
+    if st.stx_mask & libc::STATX_TYPE == 0 {
+        return p.is_file();
+    }
+    u32::from(st.stx_mode) & libc::S_IFMT == libc::S_IFREG
 }
 
 /// `p` with symlinks resolved; for a path that doesn't exist (yet), its nearest existing
@@ -812,7 +816,6 @@ pub(crate) fn is_writable(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// A regular file this user may execute (not just one with some x bit set).
 /// `std::env::set_var`, for the commands cvenv starts next.
 pub(crate) fn set_var(key: impl AsRef<std::ffi::OsStr>, value: impl AsRef<std::ffi::OsStr>) {
     // SAFETY: no other thread reads or writes the environment meanwhile. cvenv's other threads
@@ -827,6 +830,7 @@ pub(crate) fn remove_var(key: impl AsRef<std::ffi::OsStr>) {
     unsafe { std::env::remove_var(key) }
 }
 
+/// A regular file this user may execute (not just one with some x bit set).
 pub(crate) fn is_executable(p: &Path) -> bool {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
