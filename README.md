@@ -34,7 +34,8 @@ For a non-interactive install:
 `-A myacct -q myqueue`).
 
 Update with `cvenv self-update`. Re-running the installer also works and refreshes pixi and
-squashfuse; your settings are kept either way. See `./installation.sh --help` for all options.
+squashfuse; your settings are kept either way. Both list the breaking changes since the version
+you had, if any, with a link to the changelog. See `./installation.sh --help` for all options.
 
 Release binaries (after v0.5.0) carry signed build provenance. To check that a binary
 downloaded from the releases page was built by this repository's CI:

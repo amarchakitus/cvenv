@@ -3,7 +3,8 @@
 //! Downloads go through curl (or wget), like installation.sh, so the static binary needs no
 //! HTTPS client. The new binary is verified (sha256 published next to it, and it must run
 //! and report the expected version) before it atomically replaces the current one; shims are
-//! symlinks to the binary, so they follow automatically.
+//! symlinks to the binary, so they follow automatically. The new binary then lists the
+//! breaking changes since the version it replaced, from the changelog it was built with.
 
 use crate::config;
 use crate::diagnostics::{info, warn};
@@ -15,6 +16,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub(crate) const DEFAULT_REPO: &str = "amarchakitus/cvenv";
+
+/// The internal command a newly installed binary runs for `self-update` and installation.sh:
+/// `cvenv __breaking-changes VERSION` warns about its breaking changes since VERSION.
+pub(crate) const BREAKING_CMD: &str = "__breaking-changes";
+
+/// The changelog of this release: its entries that start with `Breaking:` are listed after an
+/// update to it.
+const CHANGELOG: &str = include_str!("../CHANGELOG.md");
+
+/// How many breaking changes an update lists; the rest are counted.
+const BREAKING_SHOWN: usize = 5;
 
 /// Base URL of the releases: `$CVENV_RELEASES_URL`, or `https://github.com/<repo>/releases`.
 fn releases_url() -> String {
@@ -538,12 +550,156 @@ pub(crate) fn self_update(opts: UpdateOpts) -> Result<()> {
         }
     }
     info("pixi, squashfuse and your settings are unchanged (installation.sh updates them)");
+    // the new binary knows its release notes (best effort: the update itself is done)
+    if is_newer(&new_version, current) {
+        let _ = Command::new(&exe)
+            .arg(BREAKING_CMD)
+            .arg(current)
+            .stdin(Stdio::null())
+            .status();
+    }
+    Ok(())
+}
+
+/// The changelog entries marked `Breaking:` of the releases after `since`, up to `until`, as
+/// (version, entry on one line without the marker), newest first. Versions compare without
+/// their pre-release part: an rc of X lists X's section, and X after its rc doesn't again.
+fn breaking_changes(changelog: &str, since: &Version, until: &Version) -> Vec<(String, String)> {
+    let mut found = vec![];
+    let mut version: Option<String> = None; // of the section, while in the range
+    let mut entry: Option<String> = None;
+    for line in changelog.lines() {
+        let continues = line.starts_with("  ") && !line.trim().is_empty();
+        if !continues {
+            if let (Some(v), Some(e)) = (&version, entry.take()) {
+                found.push((v.clone(), e));
+            }
+        }
+        if let Some(rest) = line.strip_prefix("## [") {
+            let v = rest.split(']').next().unwrap_or("");
+            version = parse_version(v)
+                .filter(|p| p.nums > since.nums && p.nums <= until.nums)
+                .map(|_| v.to_string());
+        } else if version.is_some() {
+            if let Some(text) = line.strip_prefix("- ") {
+                entry = text.strip_prefix("Breaking:").map(|t| t.trim().to_string());
+            } else if let (true, Some(e)) = (continues, entry.as_mut()) {
+                e.push(' ');
+                e.push_str(line.trim());
+            }
+        }
+    }
+    if let (Some(v), Some(e)) = (version, entry) {
+        found.push((v, e));
+    }
+    found
+}
+
+/// `text` wrapped at `width` columns, its first line after `first`, the others after `rest`.
+fn wrap(text: &str, width: usize, first: &str, rest: &str) -> String {
+    let mut out = first.to_string();
+    let mut col = first.len();
+    for (i, word) in text.split_whitespace().enumerate() {
+        if i > 0 && col + 1 + word.len() > width {
+            out.push('\n');
+            out.push_str(rest);
+            col = rest.len();
+        } else if i > 0 {
+            out.push(' ');
+            col += 1;
+        }
+        out.push_str(word);
+        col += word.len();
+    }
+    out
+}
+
+/// `cvenv __breaking-changes VERSION`: warn about the breaking changes of this release and the
+/// ones between it and VERSION (the version an update replaced), with where to read more.
+pub(crate) fn breaking_changes_main(args: &[String]) -> Result<()> {
+    let since_arg = args.first().map(String::as_str).unwrap_or_default();
+    let Some(since) = parse_version(since_arg) else {
+        bail!("'{}' is not a version", since_arg);
+    };
+    let this = env!("CARGO_PKG_VERSION");
+    let changes = breaking_changes(
+        CHANGELOG,
+        &since,
+        &parse_version(this).expect("own version"),
+    );
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let n = changes.len();
+    warn(&format!(
+        "{} since {}:",
+        if n == 1 {
+            "1 breaking change".to_string()
+        } else {
+            format!("{} breaking changes", n)
+        },
+        since_arg
+    ));
+    let on = crate::style::enabled(std::io::stderr());
+    for (v, text) in changes.iter().take(BREAKING_SHOWN) {
+        let item = wrap(&format!("{}: {}", v, text), 100, "  - ", "    ");
+        eprintln!("{}", crate::style::code_spans(on, &item));
+    }
+    if n > BREAKING_SHOWN {
+        eprintln!("  ... and {} more", n - BREAKING_SHOWN);
+    }
+    let notes = match github_repo(&releases_url()) {
+        Some(repo) => format!("https://github.com/{}/blob/v{}/CHANGELOG.md", repo, this),
+        None => format!("CHANGELOG.md of release v{}", this),
+    };
+    crate::diagnostics::hint(&format!("what to change: {}", notes));
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn breaking_changes_of_the_releases_since() {
+        let log = "# Changelog\n\n## [Unreleased]\n\n### Changed\n\n- Breaking: not released yet.\n\n\
+                   ## [0.3.0] - 2026-03-01\n\n### Changed\n\n- Breaking: `--old` is now\n  `--new`, everywhere.\n\
+                   - Not breaking.\n\n### Fixed\n\n- Breaking: a fix that breaks.\n\n\
+                   ## [0.2.0] - 2026-02-01\n\n- Breaking: the 0.2 change.\n\n\
+                   ## [0.1.0] - 2026-01-01\n\n- Breaking: too old.\n";
+        let v = |s: &str| parse_version(s).unwrap();
+        let entry = |ver: &str, text: &str| (ver.to_string(), text.to_string());
+        assert_eq!(
+            breaking_changes(log, &v("0.1.0"), &v("0.3.0")),
+            vec![
+                entry("0.3.0", "`--old` is now `--new`, everywhere."),
+                entry("0.3.0", "a fix that breaks."),
+                entry("0.2.0", "the 0.2 change."),
+            ]
+        );
+        // since is excluded, until included
+        assert_eq!(
+            breaking_changes(log, &v("0.2.0"), &v("0.2.0")),
+            Vec::<(String, String)>::new()
+        );
+        assert_eq!(breaking_changes(log, &v("0.1.0"), &v("0.2.0")).len(), 1);
+        // an rc lists its release's section, and that release after the rc doesn't again
+        assert_eq!(
+            breaking_changes(log, &v("0.2.0"), &v("0.3.0-rc.1")).len(),
+            2
+        );
+        assert!(breaking_changes(log, &v("0.3.0-rc.1"), &v("0.3.0")).is_empty());
+        // the changelog built in marks the 0.11.0 rename
+        let real = breaking_changes(CHANGELOG, &v("0.10.0"), &v("0.11.0"));
+        assert_eq!(real.len(), 1, "{real:?}");
+        assert!(real[0].1.starts_with("`cvenv rebuild --slurm`"), "{real:?}");
+    }
+
+    #[test]
+    fn wraps_items() {
+        assert_eq!(wrap("aa bb cc", 9, "- ", "  "), "- aa bb\n  cc");
+        assert_eq!(wrap("x", 9, "- ", "  "), "- x");
+    }
 
     #[test]
     fn versions() {

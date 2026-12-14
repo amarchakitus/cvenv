@@ -674,6 +674,13 @@ fi
 
 # ---------------------------------------------------------------- done
 printf '\n%s%s is installed.%s\n\n' "$B" "$("$CVENV" --version)" "$R" >&2
+# what changed incompatibly since the version this replaced, as the new binary's changelog says
+# (releases before `cvenv __breaking-changes` fail it: nothing is shown)
+if [ -n "$INSTALLED" ]; then
+    if notes="$(CLICOLOR_FORCE="$([ -n "$B" ] && echo 1 || echo 0)" "$CVENV" __breaking-changes "${INSTALLED#cvenv }" 2>&1)" && [ -n "$notes" ]; then
+        printf '%s\n\n' "$notes" >&2
+    fi
+fi
 if [ "$USES" = none ]; then
     printf '  %sNo backend yet:%s envs can only be built once Apptainer or squashfuse is available\n' "$B" "$R" >&2
     printf '  (see the warnings above).\n\n' >&2

@@ -3,11 +3,12 @@
 # build provenance attestations; running it manually runs the full matrix.
 #
 # What runs (see `changes`):
-# - Docs-only changes (Markdown, docs/ except docs/AGENTS.md) run no jobs.
-# - `installation.sh`-only and version-bump-only release PRs run `lint` only
+# - Docs-only changes (Markdown, docs/ except docs/AGENTS.md and CHANGELOG.md) run no jobs.
+# - `installation.sh`-only and version-bump-only PRs run `lint` only
 #   (`cargo clippy --locked` verifies Cargo.toml/Cargo.lock stay in sync).
-# - `tests/`-only PRs run `lint`, `msrv`, and `binaries` (unit + integration tests on
-#   x86_64 and aarch64), skipping `e2e`.
+# - `tests/`-only and `CHANGELOG.md` PRs (release PRs too: the changelog is compiled in for the
+#   breaking-change notes after updates) run `lint`, `msrv`, and `binaries` (unit + integration
+#   tests on x86_64 and aarch64), skipping `e2e`.
 # - Runtime-code PRs run everything including the 5-way `e2e` smoke matrix.
 # - `main` only takes strictly rebased, tested PRs: pushes to `main` act as cache warmers
 #   (`lint`/`msrv`/`binaries` when dependencies change or a Rust/pixi cache was evicted;
@@ -202,6 +203,7 @@ jobs:
             case "$f" in
               "") ;;
               docs/AGENTS.md) has_runtime=true ;;   # compiled into the binary (`cvenv agent-guide`)
+              CHANGELOG.md) has_tests=true ;;   # compiled in for the notes after updates (tests read it)
               *.md | docs/* | LICENSE | .github/ISSUE_TEMPLATE/* | .github/dependabot.yml) ;;
               installation.sh) has_shell=true ;;
               scripts/e2e.sh)

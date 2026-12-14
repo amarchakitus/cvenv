@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `cvenv self-update` and the installer list the breaking changes since the version you had (the
+  changelog entries marked `Breaking:`), with a link to the changelog. Updates from 0.11.0 or
+  earlier show them only through the installer.
+
 ## [0.11.0] - 2026-12-14
 
 ### Added

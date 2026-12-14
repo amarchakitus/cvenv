@@ -54,6 +54,8 @@ jobs needed to refresh caches (dependency updates or evicted caches).
 - **Output for scripts:** listings go to stdout, status and warnings to stderr. Keep the field
   names of `--json` output stable; add fields rather than renaming them.
 - **Changelog:** one line per change, describing the effect for users, not the implementation.
+  Start the entry with `Breaking:` when users have to change something (a renamed or removed
+  option or setting): `cvenv self-update` and the installer list those entries after an update.
 
 ## Releases
 

@@ -175,3 +175,31 @@ fn unset_env_helper_strips_host_entries_and_carriers() {
     ctx.run(&["__unset-env", "FOO"]).assert_fail();
     ctx.run(&["__unset-env", "FOO", "--"]).assert_fail();
 }
+
+#[test]
+fn breaking_changes_since_a_version_come_from_the_built_in_changelog() {
+    let ctx = TestCtx::new("dispatch-breaking");
+    let r = ctx.run(&["__breaking-changes", "0.10.0"]);
+    r.assert_ok();
+    assert!(
+        r.stderr.contains("breaking change") && r.stderr.contains(" since 0.10.0:"),
+        "{}",
+        r.stderr
+    );
+    assert!(
+        r.stderr.contains("  - 0.11.0: `cvenv rebuild --slurm`"),
+        "{}",
+        r.stderr
+    );
+    assert!(
+        r.stderr
+            .contains("cvenv: hint: what to change: https://github.com/"),
+        "{}",
+        r.stderr
+    );
+    assert!(r.stdout.is_empty());
+    // nothing since this version
+    let r = ctx.run(&["__breaking-changes", env!("CARGO_PKG_VERSION")]);
+    r.assert_ok();
+    assert!(r.stderr.is_empty(), "{}", r.stderr);
+}
