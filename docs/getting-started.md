@@ -80,7 +80,7 @@ cvenv: built 'analysis' in 11s: ~/.cvenv/envs/analysis/.cvenv/image-….sqfs (13
 For large envs, build on a compute node instead of the login node:
 
 ```bash
-cvenv rebuild --slurm --wait
+cvenv rebuild --slurm --wait     # on PBS clusters: cvenv rebuild --pbs --wait
 ```
 
 ## 4. Use it
@@ -107,7 +107,8 @@ useful in batch scripts, Jupyter kernels and IDE settings:
 ~/.cvenv/envs/analysis/.cvenv/bin/python train.py
 ```
 
-In a Slurm job (batch scripts may not load your shell setup, so use the `eval` form):
+In a Slurm job (batch scripts may not load your shell setup, so use the `eval` form; with PBS,
+use `#PBS` directives and `mpiexec`):
 
 ```bash
 #!/bin/bash
@@ -198,7 +199,7 @@ The installer detects Apptainer or squashfuse and asks for the settings below.
 ```bash
 git clone git@github.com:me/analysis.git && cd analysis
 cvenv init .                 # registers the existing pixi.toml; nothing is re-solved
-cvenv rebuild                # or: cvenv rebuild --slurm --wait
+cvenv rebuild                # or: cvenv rebuild --slurm --wait (--pbs on PBS clusters)
 ```
 
 **Check on each new cluster:**
@@ -206,8 +207,8 @@ cvenv rebuild                # or: cvenv rebuild --slurm --wait
 | Setting | Why it matters | How |
 |---|---|---|
 | Store location | Images take hundreds of MB to GBs; use a filesystem with space that isn't purged (a purged image only needs a rebuild) | `cvenv config set store /project/me/envs` |
-| Slurm account and partition | Differ between clusters | `cvenv config set slurm-args "-A acct -p part"` |
-| Build location | Build large envs on compute nodes rather than the login node | `cvenv config set rebuild-mode slurm` |
+| Slurm or PBS account and partition/queue | Differ between clusters | `cvenv config set slurm-args "-A acct -p part"` or `cvenv config set pbs-args "-A acct -q queue"` |
+| Build location | Build large envs on compute nodes rather than the login node | `cvenv config set rebuild-mode slurm` (or `pbs`) |
 | Build scratch | Builds need fast node-local disk; change it if `/tmp` is small or mounted `noexec` | `cvenv config set build-tmpdir /local/scratch` |
 | CPU architecture | ARM clusters (e.g. Grace Hopper) need `linux-aarch64` in the manifest; add it once and commit the updated lock | `pixi workspace platform add linux-aarch64` |
 | GPU | `[system-requirements] cuda` travels with the manifest; the new cluster's driver must support that CUDA version | `nvidia-smi` on a GPU node |
@@ -220,5 +221,5 @@ cvenv rebuild                # or: cvenv rebuild --slurm --wait
 
 - [README](../README.md): all commands, sharing envs with your group, prebuilt containers
   (`cvenv wrap docker://…`).
-- [Configuration](configuration.md): the store location, Slurm defaults and other settings.
+- [Configuration](configuration.md): the store location, Slurm and PBS defaults and other settings.
 - [Backends](backends.md): how images are built and run (Apptainer or squashfuse).

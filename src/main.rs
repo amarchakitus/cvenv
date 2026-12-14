@@ -191,7 +191,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Build the env's image from its manifest (here, or as a Slurm job)
+    /// Build the env's image from its manifest (here, or as a Slurm or PBS job)
     #[command(alias = "build")]
     Rebuild {
         #[arg(long, short = 'n')]

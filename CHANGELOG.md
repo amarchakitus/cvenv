@@ -9,6 +9,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Builds as PBS jobs: `cvenv rebuild --pbs` (`--pbs-args`, `--wait`), the `pbs-args` setting and
+  `rebuild-mode = pbs`, with the job's log in `<env>/.cvenv/build-<jobid>.log` as for Slurm. In
+  PBS jobs, cvenv builds locally and keeps mounts alive past the job as it does under Slurm.
 - `cvenv config set slurm-args` and the installer check the sbatch arguments, with cvenv's default
   resource request, using `sbatch --test-only` and warn if Slurm would reject a build job; the
   installer asks again when they are rejected. `--no-check` (installer: `--no-slurm-check`) skips

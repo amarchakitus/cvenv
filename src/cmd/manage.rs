@@ -354,7 +354,7 @@ pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> 
     } else if e.unregistered {
         bail!("{} is not in your registry", e.path.display());
     } else if e.is_owner() && build::is_building(&e) {
-        // the build (or a queued Slurm job) looks the env up in this registry
+        // the build (or a queued build job) looks the env up in this registry
         bail!(
             "env '{}' is being built; unregister it once the build has finished",
             name

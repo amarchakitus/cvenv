@@ -20,7 +20,7 @@ struct EnvRow {
     backend: Option<&'static str>,
     /// ok | stale | moved | not-built | manifest-missing | building | queued
     status: &'static str,
-    /// Slurm job id while `status` is building / queued by Slurm
+    /// batch job id while `status` is building / queued by Slurm or PBS
     job: Option<String>,
     /// bytes (image.sif + install.sqfs for Apptainer wrap-install envs)
     size: Option<u64>,
@@ -40,17 +40,10 @@ fn image_size(e: &Env) -> Option<u64> {
 }
 
 fn env_row(name: &str, e: &Env, reg: &crate::env::Registry) -> Result<EnvRow> {
-    let (status, job) = if let Some((job, state)) = crate::batch::slurm_build_state(e) {
-        (
-            if state == "PENDING" {
-                "queued"
-            } else {
-                "building"
-            },
-            Some(job),
-        )
+    let (status, job) = if let Some(j) = crate::batch::build_job(e) {
+        (if j.queued { "queued" } else { "building" }, Some(j.id))
     } else if build::build_lock_held(e) {
-        // (squeue was asked above already)
+        // (the scheduler was asked above already)
         ("building", None)
     } else if e.is_pixi() && !e.manifest.is_file() {
         ("manifest-missing", None)
@@ -219,11 +212,11 @@ struct Info {
     gpu_flags: Option<Vec<String>>,
     up_to_date: bool,
     issues: Vec<String>,
-    /// a build is running (locally, or as a Slurm job)
+    /// a build is running (locally, or as a batch job)
     building: bool,
-    /// the Slurm job building it, while queued or running
+    /// the batch job building it, while queued or running
     job: Option<String>,
-    /// text for `cvenv info`: Slurm state of `job`; why squashfuse auto-unmount doesn't work
+    /// text for `cvenv info`: scheduler state of `job`; why squashfuse auto-unmount doesn't work
     #[serde(skip)]
     job_state: Option<String>,
     #[serde(skip)]
@@ -248,8 +241,8 @@ fn collect_info(e: &Env, reg: &crate::env::Registry) -> Result<Info> {
     let planned_squashfuse =
         !built && crate::runtime::planned_backend(e, None) == Backend::Squashfuse;
     // each of these runs a command or touches the mount: once
-    let (job, job_state) = match crate::batch::slurm_build_state(e) {
-        Some((j, s)) => (Some(j), Some(s)),
+    let (job, job_state) = match crate::batch::build_job(e) {
+        Some(j) => (Some(j.id), Some(j.state)),
         None => (None, None),
     };
     let building = job.is_some() || build::build_lock_held(e);

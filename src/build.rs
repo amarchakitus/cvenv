@@ -904,13 +904,12 @@ fn collect_apptainer_output(env: &Env, out: &Path) -> Result<(Vec<String>, Optio
     Ok((bins, prefix))
 }
 
-/// True while a build runs: a local build holding the lock, or a queued/running Slurm job
-/// (flock is not reliable across nodes on parallel filesystems, so jobs are tracked by id).
+/// True while a build runs: a local build holding the lock, or a queued/running build job.
 pub(crate) fn is_building(env: &Env) -> bool {
-    crate::batch::slurm_build_state(env).is_some() || build_lock_held(env)
+    crate::batch::build_job(env).is_some() || build_lock_held(env)
 }
 
-/// True while a local build holds the env's build lock (no `squeue`).
+/// True while a local build holds the env's build lock (no scheduler query).
 pub(crate) fn build_lock_held(env: &Env) -> bool {
     let p = env.build_lock_path();
     if !p.exists() {
@@ -994,34 +993,62 @@ pub(crate) struct RebuildOpts {
     #[command(flatten)]
     pub build: BuildOpts,
     /// Build in a Slurm batch job (default when `rebuild-mode = slurm`)
-    #[arg(long, conflicts_with = "local")]
+    #[arg(long, conflicts_with_all = ["local", "pbs"])]
     pub slurm: bool,
-    /// Build right here, even if `rebuild-mode = slurm`
+    /// Build in a PBS batch job (default when `rebuild-mode = pbs`)
+    #[arg(long, conflicts_with = "local")]
+    pub pbs: bool,
+    /// Build right here, even if `rebuild-mode` is slurm or pbs
     #[arg(long)]
     pub local: bool,
     /// Extra sbatch arguments (added after the `slurm-args` config)
-    #[arg(long, value_name = "ARGS", allow_hyphen_values = true)]
+    #[arg(
+        long,
+        value_name = "ARGS",
+        allow_hyphen_values = true,
+        conflicts_with = "pbs"
+    )]
     pub slurm_args: Option<String>,
-    /// With --slurm: wait for the job to finish (sbatch --wait)
+    /// Extra qsub arguments (added after the `pbs-args` config)
+    #[arg(
+        long,
+        value_name = "ARGS",
+        allow_hyphen_values = true,
+        conflicts_with = "slurm"
+    )]
+    pub pbs_args: Option<String>,
+    /// With --slurm or --pbs: wait for the job to finish
     #[arg(long)]
     pub wait: bool,
 }
 
-/// `cvenv rebuild`: here, or in a Slurm job (`--slurm`, or `rebuild-mode = slurm` outside a
+/// `cvenv rebuild`: here, or in a batch job (`--slurm`/`--pbs`, or `rebuild-mode` outside a
 /// job).
 pub(crate) fn rebuild(env: &Env, o: &RebuildOpts) -> Result<()> {
+    use crate::batch::Scheduler;
     let mode = config::value("rebuild-mode");
-    let mode_slurm = mode
-        .as_deref()
-        .is_some_and(|m| m.trim().eq_ignore_ascii_case("slurm"));
-    // inside a Slurm job (e.g. the submitted build itself) always build locally
-    let in_job = std::env::var_os("SLURM_JOB_ID").is_some();
-    if o.slurm || (mode_slurm && !o.local && !in_job) {
-        return crate::batch::submit_slurm(env, o);
+    // inside a job (e.g. the submitted build itself) always build locally
+    let in_job = crate::batch::current_job().is_some();
+    let sched = if o.slurm {
+        Some(Scheduler::Slurm)
+    } else if o.pbs {
+        Some(Scheduler::Pbs)
+    } else if o.local || in_job {
+        None
+    } else {
+        mode.as_deref().and_then(Scheduler::parse)
+    };
+    if let Some(s) = sched {
+        return crate::batch::submit(s, env, o);
     }
     // a tip until the user has chosen where builds run
-    if !in_job && !o.local && mode.is_none() && crate::util::which("sbatch").is_some() {
-        info("building on this node (`--slurm` builds in a job; set the default with `cvenv config set rebuild-mode`)");
+    if !in_job && !o.local && mode.is_none() {
+        if let Some(s) = crate::batch::available() {
+            info(&format!(
+                "building on this node (`--{}` builds in a job; set the default with `cvenv config set rebuild-mode`)",
+                s.key()
+            ));
+        }
     }
     rebuild_here(env, &o.build)
 }

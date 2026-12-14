@@ -263,6 +263,144 @@ fn rebuild_slurm_submits_job_escapes_percent_and_records_job_id() {
 }
 
 #[test]
+fn rebuild_pbs_submits_held_job_points_it_at_its_log_and_releases_it() {
+    let ctx = TestCtx::new("work-pbs");
+    let env_dir = ctx.seed_env(SeedEnv::pixi("pbsenv"));
+    let log = ctx.work.join("pbs-calls.txt");
+    for tool in ["qsub", "qalter", "qrls", "qdel"] {
+        ctx.fake_tool(
+            tool,
+            &format!(
+                "#!/bin/sh\necho {tool} \"$@\" >> '{}'\n{}",
+                log.display(),
+                if tool == "qsub" {
+                    // (more output after the id, as from a qsub that waits for the job)
+                    "echo 4242.server\nsleep 0.2\necho 'job finished'\n"
+                } else {
+                    ""
+                }
+            ),
+        );
+    }
+    ctx.fake_tool(
+        "qstat",
+        "#!/bin/sh\necho 'Job Id: 4242.server'\necho '    job_state = Q'\n",
+    );
+    ctx.run(&["config", "set", "pbs-args", "-A acct -q develop"])
+        .assert_ok();
+
+    let r = ctx.run(&[
+        "rebuild",
+        "--env",
+        "pbsenv",
+        "--pbs",
+        "--pbs-args",
+        "-l walltime=00:30:00",
+    ]);
+    r.assert_ok();
+    let art = env_dir.join(".cvenv");
+    let build_log = art.join("build-4242.server.log");
+    assert!(
+        r.stderr.contains(&format!("log: {}", build_log.display())),
+        "{}",
+        r.stderr
+    );
+
+    let calls = fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = calls.lines().collect();
+    assert_eq!(lines.len(), 3, "{calls}");
+    // held, defaults < pbs-args < --pbs-args, then the script
+    assert!(
+        lines[0].starts_with("qsub -h -V -S /bin/bash -j oe -k oed -o /dev/null "),
+        "{calls}"
+    );
+    assert!(
+        lines[0].contains("-l walltime=02:00:00 -A acct -q develop -l walltime=00:30:00 "),
+        "{calls}"
+    );
+    assert!(lines[0].ends_with("build-job.sh"), "{calls}");
+    assert_eq!(
+        lines[1],
+        format!("qalter -o {} 4242.server", build_log.display())
+    );
+    assert_eq!(lines[2], "qrls 4242.server");
+    let script = fs::read_to_string(art.join("build-job.sh")).unwrap();
+    assert!(script.contains("#PBS -N cvenv-build-pbsenv\n"), "{script}");
+
+    assert!(fs::read_to_string(art.join("pbs-job"))
+        .unwrap()
+        .contains("4242.server"));
+    let info = ctx.run(&["info", "--env", "pbsenv", "--json"]).json();
+    assert_eq!(info["building"], true);
+    assert_eq!(info["job"], "4242.server");
+    let envs = ctx.run(&["envs", "--json"]).json();
+    assert_eq!(envs[0]["status"], "queued", "{envs}");
+
+    // a second submission is refused while the job is queued
+    let again = ctx.run(&["rebuild", "--env", "pbsenv", "--pbs"]);
+    again.assert_fail();
+    assert!(
+        again
+            .stderr
+            .contains("already being built by job 4242.server (QUEUED)"),
+        "{}",
+        again.stderr
+    );
+
+    // once qstat reports it finished, the job is forgotten; a job that can't be pointed at
+    // its log is deleted
+    ctx.fake_tool(
+        "qstat",
+        "#!/bin/sh\necho \"qstat: $2 Job has finished, use -x or -H\" >&2\nexit 35\n",
+    );
+    ctx.fake_tool(
+        "qalter",
+        "#!/bin/sh\necho 'qalter: illegal -o' >&2\nexit 2\n",
+    );
+    fs::remove_file(&log).unwrap();
+    let r = ctx.run(&["rebuild", "--env", "pbsenv", "--pbs"]);
+    r.assert_fail();
+    assert!(
+        r.stderr.contains("qalter failed for job 4242.server"),
+        "{}",
+        r.stderr
+    );
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(calls.ends_with("qdel 4242.server\n"), "{calls}");
+
+    // if it can't be deleted either, the user is told how
+    ctx.fake_tool(
+        "qdel",
+        "#!/bin/sh\necho 'qdel: cannot connect to server' >&2\nexit 1\n",
+    );
+    let r = ctx.run(&["rebuild", "--env", "pbsenv", "--pbs"]);
+    r.assert_fail();
+    assert!(r.stderr.contains("still queued, on hold"), "{}", r.stderr);
+    assert!(
+        r.stderr.contains("hint: delete it with `qdel 4242.server`"),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn rebuild_mode_pbs_builds_locally_inside_a_job() {
+    let ctx = TestCtx::new("pbs-in-job");
+    ctx.seed_env(SeedEnv::pixi("injob"));
+    ctx.fake_tool("qsub", "#!/bin/sh\necho qsub must not run >&2\nexit 1\n");
+    ctx.run(&["config", "set", "rebuild-mode", "pbs"])
+        .assert_ok();
+    let out = ctx
+        .cvenv()
+        .args(["rebuild", "--env", "injob"])
+        .env("PBS_JOBID", "7.server")
+        .output()
+        .unwrap();
+    let r = CmdResult::new("rebuild", out);
+    assert!(!r.stderr.contains("qsub must not run"), "{}", r.stderr);
+}
+
+#[test]
 fn unbuilt_info_uses_quiet_backend_discovery() {
     let ctx = TestCtx::new("planned-backend");
     ctx.seed_env(SeedEnv::pixi("ml"));

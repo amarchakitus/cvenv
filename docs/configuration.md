@@ -13,8 +13,9 @@ holds `registry.json` (your envs) and `runtimes.json`, where cvenv remembers whe
 | `store` | Directory in which new envs are created |
 | `backend` | `auto` (default), `apptainer` or `squashfuse` |
 | `compression` | How new images are compressed: `auto` (default), `zstd`, `lz4` or `gzip` (see [Image compression](#image-compression)) |
-| `rebuild-mode` | Where `cvenv rebuild` builds by default: `local` or `slurm` |
+| `rebuild-mode` | Where `cvenv rebuild` builds by default: `local`, `slurm` or `pbs` |
 | `slurm-args` | sbatch arguments for Slurm builds, e.g. `-A myacct -p mypart` (shell words: `--comment="my build"` works). They come after cvenv's own `--cpus-per-task=8 --mem=32G --time=02:00:00`, so they can override those. Setting them (also in the installer) asks Slurm with `sbatch --test-only`, which submits nothing, whether it would accept such a build job, and warns if not; `--no-check` (installer: `--no-slurm-check`) skips that |
+| `pbs-args` | qsub arguments for PBS builds, e.g. `-A myacct -q myqueue` (shell words). They come after cvenv's own `-l select=1:ncpus=8:mem=32gb -l walltime=02:00:00`, so a later `-l select=...` or `-l walltime=...` replaces those. The job is submitted with `-V` (your environment, as Slurm does) and `-S /bin/bash`, and held until its log path is set to `build-<jobid>.log`; PBS has no dry run, so these arguments are not checked when set |
 | `build-tmpdir` | Node-local scratch directory for builds (default `/tmp`) |
 | `pixi-cache` | Persistent package cache for builds, which you manage (default: one in `build-tmpdir`, see [Package cache](#package-cache)) |
 | `cache-retention` | Days before packages no build has used leave the default package cache (default 30; 0: never) |
@@ -44,7 +45,7 @@ setuid). `cvenv config` shows what `auto` picks on the current node.
 
 - SingularityCE always compresses with gzip and can't read zstd: its images stay gzip.
 - An Apptainer `--mksquashfs-args` in `build-apptainer-args` takes precedence.
-- `auto` checks the node that builds the image; a Slurm build also checks the node that
+- `auto` checks the node that builds the image; a Slurm or PBS build also checks the node that
   submits it, and builds gzip if that one can't read zstd. On a cluster whose nodes differ more
   (an older kernel or squashfuse on some), or for images other sites with older tools must
   open, set `compression = gzip`. A squashfuse that can't read an image says so when mounting.

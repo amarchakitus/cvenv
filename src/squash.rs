@@ -20,7 +20,7 @@
 //! for wrap-install envs) mounts are shared, and belong to one user on one node. Shims mount
 //! on demand under a node-local lock; squashfuse unmounts by itself after `mount-timeout`
 //! idle seconds (never while files are open), and stale mounts left by killed squashfuse
-//! processes are cleaned up. Under Slurm a job's processes are killed when it ends, which
+//! processes are cleaned up. Under Slurm or PBS a job's processes are killed when it ends, which
 //! would break other jobs sharing the mount, so when the user's systemd instance runs,
 //! squashfuse is started through `systemd-run --user` (`mount-mode`).
 

@@ -1,15 +1,163 @@
-//! Builds as Slurm jobs: `cvenv rebuild --slurm` submits `cvenv rebuild --local` and records
-//! the job id in `<env>/.cvenv/slurm-job`, which marks the env as building until Slurm reports
-//! the job finished.
+//! Builds as batch jobs: `cvenv rebuild --slurm` / `--pbs` submit `cvenv rebuild --local` and
+//! record the job id in `<env>/.cvenv/<scheduler>-job`, which marks the env as building until
+//! the scheduler reports the job finished (flock is not reliable across nodes on parallel
+//! filesystems, so jobs are tracked by id). The job logs to `<env>/.cvenv/build-<jobid>.log`.
 
-use crate::build::{build_apptainer_args, check_workspace_pixi_config, require_owner, RebuildOpts};
+use crate::build::{BuildOpts, RebuildOpts};
+use crate::config;
 use crate::diagnostics::{info, warn};
 use crate::env::Env;
-use crate::util::{q, qp, split_shell_words};
-use anyhow::{bail, Context, Result};
+use crate::util::{q, qp, split_shell_words, which};
+use anyhow::{anyhow, bail, Context, Result};
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Scheduler {
+    Slurm,
+    Pbs,
+}
+
+const SCHEDULERS: [Scheduler; 2] = [Scheduler::Slurm, Scheduler::Pbs];
+
+/// What a scheduler is called, and how it is asked for a build job.
+struct Spec {
+    /// the `rebuild-mode` value and `rebuild` flag
+    key: &'static str,
+    label: &'static str,
+    submit: &'static str,
+    /// reports a job's state
+    status: &'static str,
+    /// the setting with the user's submit arguments
+    args_key: &'static str,
+    /// the job's id, inside the job
+    job_var: &'static str,
+    /// the job script line that names the job
+    name_directive: &'static str,
+    /// the resources a build job asks for before the user's arguments, which can override them
+    /// (later options win)
+    default_args: &'static [&'static str],
+    /// makes the submit command return only once the job has finished, with its exit status
+    wait_arg: &'static str,
+}
+
+const SLURM: Spec = Spec {
+    key: "slurm",
+    label: "Slurm",
+    submit: "sbatch",
+    status: "squeue",
+    args_key: "slurm-args",
+    job_var: "SLURM_JOB_ID",
+    name_directive: "#SBATCH --job-name",
+    // (installation.sh repeats them for its check of slurm-args)
+    default_args: &["--cpus-per-task=8", "--mem=32G", "--time=02:00:00"],
+    wait_arg: "--wait",
+};
+
+const PBS: Spec = Spec {
+    key: "pbs",
+    label: "PBS",
+    submit: "qsub",
+    status: "qstat",
+    args_key: "pbs-args",
+    job_var: "PBS_JOBID",
+    name_directive: "#PBS -N",
+    default_args: &["-l", "select=1:ncpus=8:mem=32gb", "-l", "walltime=02:00:00"],
+    wait_arg: "-Wblock=true",
+};
+
+impl Scheduler {
+    fn spec(self) -> &'static Spec {
+        match self {
+            Self::Slurm => &SLURM,
+            Self::Pbs => &PBS,
+        }
+    }
+
+    /// A `rebuild-mode` value other than `local`.
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        SCHEDULERS
+            .into_iter()
+            .find(|x| s.trim().eq_ignore_ascii_case(x.key()))
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        self.spec().key
+    }
+
+    /// One of its commands. For PBS the one next to qsub: a site's wrapper earlier in PATH may
+    /// lag behind the server (NCAR's caching qstat doesn't know a job just submitted).
+    fn tool(self, name: &str) -> PathBuf {
+        let beside_qsub = || {
+            which(PBS.submit)
+                .and_then(|s| Some(s.parent()?.join(name)))
+                .filter(|p| crate::util::is_executable(p))
+        };
+        match self {
+            Self::Pbs => beside_qsub().unwrap_or_else(|| name.into()),
+            Self::Slurm => name.into(),
+        }
+    }
+
+    /// Where the id of a submitted build job is kept.
+    fn job_file(self, env: &Env) -> PathBuf {
+        env.art().join(format!("{}-job", self.key()))
+    }
+
+    /// The state of `job`; None if the status command can't run.
+    fn query(self, job: &str) -> Option<JobState> {
+        let mut c = Command::new(self.tool(self.spec().status));
+        let classify = match self {
+            Self::Slurm => {
+                c.args(["-h", "-j", job, "-o", "%T"]);
+                classify_squeue
+            }
+            Self::Pbs => {
+                c.args(["-f", job]);
+                classify_qstat
+            }
+        };
+        let out = c.stdin(Stdio::null()).output().ok()?;
+        Some(classify(
+            out.status.success(),
+            &String::from_utf8_lossy(&out.stdout),
+            &String::from_utf8_lossy(&out.stderr),
+        ))
+    }
+}
+
+/// The batch job this process runs in (an empty id counts as none).
+pub(crate) fn current_job() -> Option<String> {
+    SCHEDULERS.iter().find_map(|s| {
+        std::env::var(s.spec().job_var)
+            .ok()
+            .filter(|v| !v.is_empty())
+    })
+}
+
+/// The scheduler whose submit command is installed here.
+pub(crate) fn available() -> Option<Scheduler> {
+    SCHEDULERS
+        .into_iter()
+        .find(|s| which(s.spec().submit).is_some())
+}
+
+/// The log of build job `job` in the env's artifact directory.
+fn log_name(job: &str) -> String {
+    format!("build-{}.log", job)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum JobState {
+    /// queued, running or otherwise not finished: its state, and whether it waits to start
+    Active { state: String, queued: bool },
+    /// finished, or forgotten by the scheduler: forget the job id
+    Done,
+    /// the query failed for another reason (e.g. the server is unreachable): assume active
+    Unknown,
+}
 
 /// Slurm job states after which the job no longer runs (`squeue -o %T`).
 const SLURM_TERMINAL: &[&str] = &[
@@ -25,76 +173,102 @@ const SLURM_TERMINAL: &[&str] = &[
     "REVOKED",
 ];
 
-#[derive(Debug, PartialEq, Eq)]
-enum SlurmJob {
-    /// queued, running or otherwise not finished (state as squeue prints it)
-    Active(String),
-    /// finished, or purged from squeue: forget the job id
-    Done,
-    /// squeue failed for another reason (e.g. the controller is unreachable): assume active
-    Unknown,
-}
-
 /// Classify `squeue -h -j JOB -o %T` output.
-fn classify_squeue(success: bool, stdout: &str, stderr: &str) -> SlurmJob {
+fn classify_squeue(success: bool, stdout: &str, stderr: &str) -> JobState {
     if !success {
         return if stderr.contains("Invalid job id") {
-            SlurmJob::Done
+            JobState::Done
         } else {
-            SlurmJob::Unknown
+            JobState::Unknown
         };
     }
     let state = stdout.lines().next().unwrap_or("").trim();
     // "CANCELLED by 1234"
     let word = state.split_whitespace().next().unwrap_or("");
     if word.is_empty() || SLURM_TERMINAL.contains(&word) {
-        SlurmJob::Done
+        JobState::Done
     } else {
-        SlurmJob::Active(state.to_string())
-    }
-}
-
-/// State of a submitted Slurm build ("PENDING", "RUNNING", ...) if it is still queued/running.
-/// Forgets the job (removes `.cvenv/slurm-job`) once Slurm reports it finished or gone.
-pub(crate) fn slurm_build_state(env: &Env) -> Option<(String, String)> {
-    let job_file = env.art().join("slurm-job");
-    let job = fs::read_to_string(&job_file).ok()?.trim().to_string();
-    if job.is_empty() {
-        return None;
-    }
-    let out = Command::new(crate::util::which("squeue")?)
-        .args(["-h", "-j", &job, "-o", "%T"])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    match classify_squeue(
-        out.status.success(),
-        &String::from_utf8_lossy(&out.stdout),
-        &String::from_utf8_lossy(&out.stderr),
-    ) {
-        SlurmJob::Active(state) => Some((job, state)),
-        SlurmJob::Unknown => Some((job, "UNKNOWN (squeue failed)".into())),
-        SlurmJob::Done => {
-            let _ = fs::remove_file(&job_file); // best effort (shared envs: not ours to remove)
-            None
+        JobState::Active {
+            state: state.to_string(),
+            queued: word == "PENDING",
         }
     }
 }
 
-/// The resources a build job asks for before `slurm-args` and `--slurm-args`, which can
-/// override them. `installation.sh` repeats them for its check of `slurm-args`.
-const SLURM_DEFAULT_ARGS: &[&str] = &["--cpus-per-task=8", "--mem=32G", "--time=02:00:00"];
+/// Classify `qstat -f JOB` output. Without `-x`, qstat refuses finished jobs.
+fn classify_qstat(success: bool, stdout: &str, stderr: &str) -> JobState {
+    if !success {
+        return if stderr.contains("Job has finished") || stderr.contains("Unknown Job Id") {
+            JobState::Done
+        } else {
+            JobState::Unknown
+        };
+    }
+    let Some(code) = stdout
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("job_state = "))
+        .map(str::trim)
+    else {
+        return JobState::Unknown;
+    };
+    let (state, queued) = match code {
+        "F" | "X" => return JobState::Done,
+        "Q" => ("QUEUED", true),
+        "H" => ("HELD", true),
+        "W" => ("WAITING", true),
+        "T" => ("TRANSIT", true),
+        "R" => ("RUNNING", false),
+        "E" => ("EXITING", false),
+        "S" | "U" => ("SUSPENDED", false),
+        "B" => ("BEGUN", false),
+        "M" => ("MOVED", false),
+        other => (other, false),
+    };
+    JobState::Active {
+        state: state.to_string(),
+        queued,
+    }
+}
+
+/// A submitted build job that is still queued or running.
+pub(crate) struct BuildJob {
+    pub(crate) id: String,
+    /// as the scheduler names it ("PENDING", "RUNNING", ...)
+    pub(crate) state: String,
+    pub(crate) queued: bool,
+}
+
+/// The env's build job, if one is still queued or running. Forgets a job (removes its job
+/// file) once the scheduler reports it finished or gone.
+pub(crate) fn build_job(env: &Env) -> Option<BuildJob> {
+    SCHEDULERS.into_iter().find_map(|s| {
+        let job_file = s.job_file(env);
+        let id = fs::read_to_string(&job_file).ok()?.trim().to_string();
+        if id.is_empty() {
+            return None;
+        }
+        let (state, queued) = match s.query(&id)? {
+            JobState::Active { state, queued } => (state, queued),
+            JobState::Unknown => (format!("UNKNOWN ({} failed)", s.spec().status), false),
+            JobState::Done => {
+                let _ = fs::remove_file(&job_file); // best effort (shared envs: not ours to remove)
+                return None;
+            }
+        };
+        Some(BuildJob { id, state, queued })
+    })
+}
 
 /// Warn if Slurm would reject a build job with `slurm_args` (`sbatch --test-only`, which
 /// submits nothing). Silent without sbatch.
 pub(crate) fn check_slurm_args(slurm_args: &str) {
-    let Some(sbatch) = crate::util::which("sbatch") else {
+    let Some(sbatch) = which(SLURM.submit) else {
         return;
     };
     let out = crate::util::output_within(
         Command::new(sbatch)
             .arg("--test-only")
-            .args(SLURM_DEFAULT_ARGS)
+            .args(SLURM.default_args)
             .args(split_shell_words(slurm_args))
             .arg("--wrap=true"),
         std::time::Duration::from_secs(30),
@@ -124,7 +298,7 @@ pub(crate) fn check_slurm_args(slurm_args: &str) {
             &format!(
                 "cvenv asks for {} first and slurm-args can override that (e.g. --mem=16G); \
                  change them with `cvenv config set slurm-args ARGS`",
-                SLURM_DEFAULT_ARGS.join(" ")
+                SLURM.default_args.join(" ")
             ),
         );
     }
@@ -142,117 +316,187 @@ fn sbatch_message(stderr: &[u8]) -> String {
         .join("; ")
 }
 
-/// Submit `cvenv rebuild --local` for `env` as a Slurm batch job, with the options `o` that
-/// apply to the build itself.
-pub(crate) fn submit_slurm(env: &Env, o: &RebuildOpts) -> Result<()> {
-    let wait = o.wait;
-    let sbatch = crate::util::which("sbatch")
-        .ok_or_else(|| anyhow::anyhow!("sbatch not found: Slurm builds need a Slurm cluster"))?;
-    if let Some((job, state)) = slurm_build_state(env) {
+/// Submit `cvenv rebuild --local` for `env` as a batch job.
+pub(crate) fn submit(sched: Scheduler, env: &Env, o: &RebuildOpts) -> Result<()> {
+    let spec = sched.spec();
+    let tool = which(spec.submit).ok_or_else(|| {
+        anyhow!(
+            "{} not found: {} builds need a {} cluster",
+            spec.submit,
+            spec.label,
+            spec.label
+        )
+    })?;
+    check_can_submit(env)?;
+    env.ensure_art()?;
+    let script = env.art().join("build-job.sh");
+    let body = job_script(sched, env, &o.build, &compression_export(env, &o.build));
+    crate::util::write_atomic(&script, body.as_bytes(), Some(0o755))?;
+    let extra = match sched {
+        Scheduler::Slurm => o.slurm_args.as_deref(),
+        Scheduler::Pbs => o.pbs_args.as_deref(),
+    };
+    let args = submit_args(sched, env, extra, o.wait, &script);
+    info(&format!(
+        "submitting build of '{}': {} {}",
+        env.name,
+        spec.submit,
+        args.join(" ")
+    ));
+    run_submit(sched, env, &tool, &args, o.wait)
+}
+
+/// Fail now, not in the job: another build of the env, someone else's env, a workspace config
+/// that breaks builds.
+fn check_can_submit(env: &Env) -> Result<()> {
+    if let Some(j) = build_job(env) {
         bail!(
-            "env '{}' is already being built by Slurm job {} ({})",
+            "env '{}' is already being built by job {} ({})",
             env.name,
-            job,
-            state
+            j.id,
+            j.state
         );
     }
-    if crate::build::is_building(env) {
+    if crate::build::build_lock_held(env) {
         bail!("env '{}' is already being built", env.name);
     }
-    require_owner(env)?;
-    // fail now, not in the job
+    crate::build::require_owner(env)?;
     if env.is_pixi() {
-        check_workspace_pixi_config(env)?;
+        crate::build::check_workspace_pixi_config(env)?;
     }
-    env.ensure_art()?;
-    let exe = crate::config::exe_path();
-    let mut cmd_line = format!("{} rebuild --local --env {}", qp(&exe), q(&env.name));
-    for a in o.build.to_args() {
-        cmd_line.push(' ');
-        cmd_line.push_str(&q(&a));
-    }
-    // the job only checks that its own node reads the image: this one must too
-    let backend = crate::runtime::planned_backend(env, o.build.backend);
-    let compression = crate::compression::for_slurm_job(backend, &build_apptainer_args(env));
-    let export = match compression {
+    Ok(())
+}
+
+/// `export CVENV_COMPRESSION=gzip` for the job script when `compression` is `auto` and this
+/// node can't read zstd images: the job only checks that its own node can read the image.
+fn compression_export(env: &Env, build: &BuildOpts) -> String {
+    let backend = crate::runtime::planned_backend(env, build.backend);
+    match crate::compression::for_batch_job(backend, &crate::build::build_apptainer_args(env)) {
         Some((c, why)) => {
             info(&format!("{}: the job builds a {} image", why, c.name()));
             format!("export CVENV_COMPRESSION={}\n", c.name())
         }
         None => String::new(),
-    };
-    let script = env.art().join("build-job.sh");
-    // sbatch expands %j, %u, ... in --output: escape any '%' in the path itself
-    let log = format!(
-        "{}/build-%j.log",
-        env.art().display().to_string().replace('%', "%%")
-    );
-    let body = format!(
-        "#!/bin/bash\n\
-         #SBATCH --job-name=cvenv-build-{name}\n\
-         # generated by `cvenv rebuild --slurm`\n\
-         echo \"cvenv: building '{name}' on $(hostname) (job $SLURM_JOB_ID)\"\n\
-         {export}exec {cmd}\n",
-        name = env.name,
-        export = export,
-        cmd = cmd_line
-    );
-    crate::util::write_atomic(&script, body.as_bytes(), Some(0o755))?;
+    }
+}
 
-    // defaults < `slurm-args` config < --slurm-args
-    let mut args: Vec<String> = vec![
-        "--parsable".into(),
-        // an argument, not an #SBATCH line: no quoting issues with spaces in the path
-        format!("--output={}", log),
-    ];
-    args.extend(SLURM_DEFAULT_ARGS.iter().map(|a| a.to_string()));
-    if let Some(a) = crate::config::value("slurm-args") {
+/// The job script, which builds the env with `build` (after `export`, shell lines).
+fn job_script(sched: Scheduler, env: &Env, build: &BuildOpts, export: &str) -> String {
+    let spec = sched.spec();
+    let mut cmd = format!(
+        "{} rebuild --local --env {}",
+        qp(&config::exe_path()),
+        q(&env.name)
+    );
+    for a in build.to_args() {
+        cmd.push(' ');
+        cmd.push_str(&q(&a));
+    }
+    format!(
+        "#!/bin/bash\n\
+         {directive} cvenv-build-{name}\n\
+         # generated by `cvenv rebuild --{key}`\n\
+         echo \"cvenv: building '{name}' on $(hostname) (job ${var})\"\n\
+         {export}exec {cmd}\n",
+        directive = spec.name_directive,
+        name = env.name,
+        key = spec.key,
+        var = spec.job_var,
+    )
+}
+
+/// The submit command's arguments: how the job reports, cvenv's default resources < the args
+/// setting < `extra`, then `script`.
+fn submit_args(
+    sched: Scheduler,
+    env: &Env,
+    extra: Option<&str>,
+    wait: bool,
+    script: &Path,
+) -> Vec<String> {
+    let spec = sched.spec();
+    let mut args: Vec<String> = match sched {
+        Scheduler::Slurm => vec![
+            "--parsable".into(),
+            // sbatch expands %j, %u, ... in --output: escape any '%' in the path itself
+            format!(
+                "--output={}/{}",
+                env.art().display().to_string().replace('%', "%%"),
+                log_name("%j")
+            ),
+        ],
+        // qsub can't put the job id into -o: the job is submitted held, and its output path
+        // set once the id is known (release_pbs_job). -V exports this environment, as Slurm
+        // does; -S runs the script with bash, not the user's login shell; -k oed writes the
+        // log in place, so it can be followed while the job runs.
+        Scheduler::Pbs => [
+            "-h",
+            "-V",
+            "-S",
+            "/bin/bash",
+            "-j",
+            "oe",
+            "-k",
+            "oed",
+            "-o",
+            "/dev/null",
+        ]
+        .map(String::from)
+        .to_vec(),
+    };
+    args.extend(spec.default_args.iter().map(|a| a.to_string()));
+    if let Some(a) = config::value(spec.args_key) {
         args.extend(split_shell_words(&a));
     }
-    if let Some(a) = o.slurm_args.as_deref() {
+    if let Some(a) = extra {
         args.extend(split_shell_words(a));
     }
     if wait {
-        args.push("--wait".into());
+        args.push(spec.wait_arg.into());
     }
-    args.push(script.to_string_lossy().to_string());
+    args.push(script.to_string_lossy().into_owned());
+    args
+}
 
-    info(&format!(
-        "submitting build of '{}': sbatch {}",
-        env.name,
-        args.join(" ")
-    ));
-    let mut child = Command::new(&sbatch)
-        .args(&args)
+/// Run the submit command `tool` and record the job; returns once the job is queued, or with
+/// `wait` once it has finished.
+fn run_submit(sched: Scheduler, env: &Env, tool: &Path, args: &[String], wait: bool) -> Result<()> {
+    let mut child = Command::new(tool)
+        .args(args)
         .stdout(Stdio::piped())
         .spawn()
-        .with_context(|| format!("running {}", sbatch.display()))?;
-    // with --parsable the job id is the first line; print it before --wait blocks
+        .with_context(|| format!("running {}", tool.display()))?;
+    // the job id is the first line (sbatch --parsable: `id[;cluster]`); read it before
+    // waiting blocks. The pipe stays open until the command exits: closing it early would
+    // kill a command that prints more.
     let mut out = BufReader::new(child.stdout.take().unwrap());
     let mut first = String::new();
     out.read_line(&mut first)?;
     let job = first.trim().split(';').next().unwrap_or("").to_string();
     if !job.is_empty() {
-        let _ = fs::write(env.art().join("slurm-job"), format!("{}\n", job));
-        let logfile = env.art().join(format!("build-{}.log", job));
-        info(&format!(
-            "job {} submitted; log: {}",
-            job,
-            logfile.display()
-        ));
+        let _ = fs::write(sched.job_file(env), format!("{}\n", job));
+        let log = env.art().join(log_name(&job));
+        if sched == Scheduler::Pbs {
+            if let Err(e) = release_pbs_job(&job, &log) {
+                let _ = child.kill();
+                return Err(e);
+            }
+        }
+        info(&format!("job {} submitted; log: {}", job, log.display()));
         if wait {
             info("waiting for the job to finish (Ctrl-C stops waiting; the job keeps running)");
         } else {
             info(&format!(
                 "follow it with: tail -f {}   (`cvenv envs` shows 'building' meanwhile)",
-                logfile.display()
+                log.display()
             ));
         }
     }
     let status = child.wait()?;
     if !status.success() {
         bail!(
-            "sbatch failed ({}){}",
+            "{} failed ({}){}",
+            sched.spec().submit,
             status,
             if job.is_empty() {
                 ""
@@ -265,6 +509,38 @@ pub(crate) fn submit_slurm(env: &Env, o: &RebuildOpts) -> Result<()> {
         info(&format!("build job {} finished", job));
     }
     Ok(())
+}
+
+/// Point the held PBS job `job` at its log and release it; delete it if that fails (and say
+/// how, if that fails too).
+fn release_pbs_job(job: &str, log: &Path) -> Result<()> {
+    let run = |name: &str, args: &[&str]| -> Result<()> {
+        let out = Command::new(Scheduler::Pbs.tool(name))
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .with_context(|| format!("running {}", name))?;
+        if !out.status.success() {
+            bail!(
+                "{} failed for job {}: {}",
+                name,
+                job,
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(())
+    };
+    let log = log.to_string_lossy();
+    let Err(e) = run("qalter", &["-o", &log, job]).and_then(|_| run("qrls", &[job])) else {
+        return Ok(());
+    };
+    match run("qdel", &[job]) {
+        Ok(()) => Err(e),
+        Err(_) => Err(crate::diagnostics::hinted(
+            format!("{:#}; the job is still queued, on hold", e),
+            format!("delete it with `qdel {}`", job),
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -289,23 +565,30 @@ mod tests {
 
     #[test]
     fn installer_checks_slurm_args_with_the_same_defaults() {
-        let line = format!("SLURM_DEFAULT_ARGS=({})", SLURM_DEFAULT_ARGS.join(" "));
+        let line = format!("SLURM_DEFAULT_ARGS=({})", SLURM.default_args.join(" "));
         assert!(
             include_str!("../installation.sh").contains(&line),
             "installation.sh must define {line}"
         );
     }
 
+    fn active(state: &str, queued: bool) -> JobState {
+        JobState::Active {
+            state: state.into(),
+            queued,
+        }
+    }
+
     #[test]
     fn squeue_states() {
-        use SlurmJob::*;
+        use JobState::*;
         assert_eq!(
             classify_squeue(true, "PENDING\n", ""),
-            Active("PENDING".into())
+            active("PENDING", true)
         );
         assert_eq!(
             classify_squeue(true, "REQUEUE_HOLD\n", ""),
-            Active("REQUEUE_HOLD".into())
+            active("REQUEUE_HOLD", false)
         );
         assert_eq!(classify_squeue(true, "COMPLETED\n", ""), Done);
         assert_eq!(classify_squeue(true, "CANCELLED by 123\n", ""), Done);
@@ -319,6 +602,44 @@ mod tests {
                 false,
                 "",
                 "slurm_load_jobs error: Unable to contact slurm controller"
+            ),
+            Unknown
+        );
+    }
+
+    #[test]
+    fn qstat_states() {
+        use JobState::*;
+        let full = |s: &str| {
+            format!(
+                "Job Id: 8526878.desched1\n    Job_Name = cvenv-build-x\n    job_state = {s}\n    queue = cpudev\n"
+            )
+        };
+        assert_eq!(classify_qstat(true, &full("Q"), ""), active("QUEUED", true));
+        assert_eq!(classify_qstat(true, &full("H"), ""), active("HELD", true));
+        assert_eq!(
+            classify_qstat(true, &full("R"), ""),
+            active("RUNNING", false)
+        );
+        assert_eq!(classify_qstat(true, &full("F"), ""), Done);
+        assert_eq!(classify_qstat(true, "", ""), Unknown);
+        assert_eq!(
+            classify_qstat(
+                false,
+                "",
+                "qstat: 8526878.desched1 Job has finished, use -x or -H to obtain historical job information"
+            ),
+            Done
+        );
+        assert_eq!(
+            classify_qstat(false, "", "qstat: Unknown Job Id 1.desched1"),
+            Done
+        );
+        assert_eq!(
+            classify_qstat(
+                false,
+                "",
+                "Connection refused\nqstat: cannot connect to server"
             ),
             Unknown
         );
