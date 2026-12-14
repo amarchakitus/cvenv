@@ -5,8 +5,9 @@
 #   curl -fsSL https://raw.githubusercontent.com/amarchakitus/cvenv/main/installation.sh | bash
 #
 # Detects pixi, Apptainer, squashfuse and a job scheduler (Slurm or PBS), asks where envs
-# should live (plus, with a job scheduler, the arguments for batch build jobs, and whether to
-# set up your shell), shows the plan and installs after confirmation. Anything missing is installed into your home directory; no root needed.
+# should live (plus, with a job scheduler, the arguments for batch build jobs and whether builds
+# run as batch jobs by default, and whether to set up your shell), shows the plan and installs
+# after confirmation. Anything missing is installed into your home directory; no root needed.
 # Safe to re-run: it upgrades cvenv and keeps your settings.
 #
 # Options
@@ -412,6 +413,9 @@ if [ "$YES" = 0 ]; then
             batch_check "$BATCH_ARGS" && break
             ask_yn "Change the $SUBMIT arguments?" y || break
         done
+    fi
+    if [ -n "$SCHED" ] && [ -z "$F_MODE" ]; then
+        if ask_yn "Build envs as batch jobs by default?" "$([ "$MODE" = batch ] && echo y || echo n)"; then MODE="batch"; else MODE="local"; fi
     fi
     if [ "$MODIFY_RC" = ask ]; then
         if ask_yn "$([ "$RC_HAS_BLOCK" = 1 ] && echo Update || echo Add) cvenv in $(tildify "$RCFILE")?" y; then MODIFY_RC=yes; else MODIFY_RC=no; fi

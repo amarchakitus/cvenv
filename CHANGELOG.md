@@ -17,6 +17,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cvenv's default resource request, and warn if a build job would be rejected (Slurm:
   `sbatch --test-only`; PBS: a held test job, deleted at once); the installer asks again when
   they are rejected. `--no-check` (installer: `--no-batch-check`) skips the check.
+- With a job scheduler, the installer asks whether builds run as batch jobs by default.
 
 ### Changed
 
