@@ -111,10 +111,10 @@ pub(crate) fn command(env: &Env, args: &[String], mode: &str) -> Result<Command>
         bail!("no command given");
     }
     let cmd = argv[0].clone();
-    if !argv[0].contains('/') {
-        if let Some(p) = meta.exec_paths.get(&argv[0]) {
-            argv[0] = p.clone();
-        }
+    if !argv[0].contains('/')
+        && let Some(p) = meta.exec_paths.get(&argv[0])
+    {
+        argv[0] = p.clone();
     }
     // a command that should come from the image but resolves to a shim (e.g. the stub's
     // bin/ of a wrap-install env whose image is not mounted) would only call us again

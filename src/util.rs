@@ -103,12 +103,12 @@ fn expand_vars_with(s: &str, lookup: &impl Fn(&str) -> Option<String>) -> String
                 }
                 (chars[i + 1..j].iter().collect::<String>(), j)
             };
-            if !name.is_empty() {
-                if let Some(v) = lookup(&name) {
-                    out.push_str(&v);
-                    i = next;
-                    continue;
-                }
+            if !name.is_empty()
+                && let Some(v) = lookup(&name)
+            {
+                out.push_str(&v);
+                i = next;
+                continue;
             }
         }
         out.push(chars[i]);
@@ -639,11 +639,11 @@ fn copy_entry(
         }
     } else if ft.is_file() {
         let key = (m.dev(), m.ino());
-        if m.nlink() > 1 {
-            if let Some(first) = links.get(&key) {
-                fs::hard_link(first, dst).with_context(ctx)?;
-                return Ok(());
-            }
+        if m.nlink() > 1
+            && let Some(first) = links.get(&key)
+        {
+            fs::hard_link(first, dst).with_context(ctx)?;
+            return Ok(());
         }
         fs::copy(src, dst).with_context(ctx)?;
         if m.nlink() > 1 {

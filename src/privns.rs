@@ -107,10 +107,10 @@ fn holder_dir(systemd: bool) -> Result<PathBuf> {
     let mut key = holder_key(systemd, job.as_deref(), step.as_deref());
     // in another user namespace (a container's) the node's holders can't be joined (nor seen
     // in /proc): one of its own, started from in it
-    if foreign_user_namespace() {
-        if let Some(ns) = ns_inode("self", "user") {
-            key = format!("{}{}{}", key, USERNS_KEY, ns);
-        }
+    if foreign_user_namespace()
+        && let Some(ns) = ns_inode("self", "user")
+    {
+        key = format!("{}{}{}", key, USERNS_KEY, ns);
     }
     Ok(crate::build::build_tmp_root()?.join(format!("ns-{}-{}", hostname(), key)))
 }
@@ -418,12 +418,12 @@ fn find_or_start_holder(inside: bool) -> Result<Holder> {
     let systemd = usable_systemd().filter(|_| !foreign_user_namespace());
     // a job step whose systemd-run failed before uses its own holder: don't try (and wait for)
     // systemd again for every command of the step
-    if systemd.is_some() && crate::batch::current_job().is_some() {
-        if let Ok(dir) = holder_dir(false) {
-            if let Some((pid, ns)) = alive_to_join(&dir, Duration::from_secs(5)) {
-                return Ok(Holder { pid, ns, dir });
-            }
-        }
+    if systemd.is_some()
+        && crate::batch::current_job().is_some()
+        && let Ok(dir) = holder_dir(false)
+        && let Some((pid, ns)) = alive_to_join(&dir, Duration::from_secs(5))
+    {
+        return Ok(Holder { pid, ns, dir });
     }
     join_or_start(systemd)
 }
@@ -719,11 +719,9 @@ fn join(holder: &Holder) -> Result<()> {
     let back_by_path = cwd_path
         .as_ref()
         .is_some_and(|p| std::env::set_current_dir(p).is_ok());
-    if !back_by_path {
-        if let Some(d) = &cwd {
-            unsafe {
-                libc::fchdir(d.as_raw_fd());
-            }
+    if !back_by_path && let Some(d) = &cwd {
+        unsafe {
+            libc::fchdir(d.as_raw_fd());
         }
     }
     Ok(())
@@ -772,10 +770,10 @@ pub(crate) fn holder_mounts() -> Vec<PathBuf> {
     }
     let mut out = vec![];
     for dir in holder_dirs() {
-        if let Some((pid, _)) = alive(&dir, Duration::from_secs(5)) {
-            if let Ok(t) = fs::read_to_string(format!("/proc/{}/mountinfo", pid)) {
-                out.extend(fuse_mounts(&t));
-            }
+        if let Some((pid, _)) = alive(&dir, Duration::from_secs(5))
+            && let Ok(t) = fs::read_to_string(format!("/proc/{}/mountinfo", pid))
+        {
+            out.extend(fuse_mounts(&t));
         }
     }
     out

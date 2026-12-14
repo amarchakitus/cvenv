@@ -9,9 +9,6 @@
 //! with the host environment and working directory passed through. The shims are
 //! symlinks to this binary, which dispatches on argv[0].
 
-// The 2024 edition's let chains collapse these: done in the next commit.
-#![allow(clippy::collapsible_if)]
-
 mod batch;
 mod build;
 mod cache;

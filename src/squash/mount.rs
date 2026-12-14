@@ -85,10 +85,10 @@ fn squashfuse_ld_path(bin: &Path) -> Option<String> {
         return None;
     }
     let mut v: Vec<String> = libs.iter().map(|p| p.display().to_string()).collect();
-    if let Ok(old) = std::env::var("LD_LIBRARY_PATH") {
-        if !old.is_empty() {
-            v.push(old);
-        }
+    if let Ok(old) = std::env::var("LD_LIBRARY_PATH")
+        && !old.is_empty()
+    {
+        v.push(old);
     }
     Some(v.join(":"))
 }

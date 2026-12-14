@@ -469,10 +469,10 @@ fn pixi_run_argv(e: &Env, skip_deps: bool) -> Result<Vec<String>> {
         e.pixi_env.clone(),
     ]);
     // pixi re-checks [system-requirements] cuda; CPU-only nodes have no __cuda
-    if std::env::var_os("CONDA_OVERRIDE_CUDA").is_none() {
-        if let Some(c) = env::cuda_requirement(e) {
-            crate::util::set_var("CONDA_OVERRIDE_CUDA", c);
-        }
+    if std::env::var_os("CONDA_OVERRIDE_CUDA").is_none()
+        && let Some(c) = env::cuda_requirement(e)
+    {
+        crate::util::set_var("CONDA_OVERRIDE_CUDA", c);
     }
     // pixi may touch its repodata cache: keep it on node-local disk, not $HOME
     if std::env::var_os("PIXI_CACHE_DIR").is_none() {

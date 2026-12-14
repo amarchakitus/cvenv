@@ -44,25 +44,26 @@ pub(crate) fn cmd_move(name: &str, dest_arg: &str) -> Result<()> {
     wrap::note_replaced(&e);
     // a wrap-install tree mounted here hides its stub: release the mount first, or the stub
     // could not be re-pointed and would break once the mount goes away
-    if e.kind == Kind::WrapInstall && e.backend() == Backend::Squashfuse {
-        if let Some(ip) = e.meta().and_then(|m| m.install_path) {
-            match squash::state(&ip) {
-                squash::MountState::NotMounted => {}
-                squash::MountState::Foreign => crate::bail_hint!(
-                    "move the env once that mount is gone",
-                    "{} is mounted by another user on this node",
-                    ip.display()
-                ),
-                _ => {
-                    if !squash::unmount(&ip, false)
-                        || squash::state(&ip) != squash::MountState::NotMounted
-                    {
-                        crate::bail_hint!(
-                            "move the env once it is idle; it unmounts itself after `mount-timeout` seconds",
-                            "{} is mounted and in use",
-                            ip.display()
-                        );
-                    }
+    if e.kind == Kind::WrapInstall
+        && e.backend() == Backend::Squashfuse
+        && let Some(ip) = e.meta().and_then(|m| m.install_path)
+    {
+        match squash::state(&ip) {
+            squash::MountState::NotMounted => {}
+            squash::MountState::Foreign => crate::bail_hint!(
+                "move the env once that mount is gone",
+                "{} is mounted by another user on this node",
+                ip.display()
+            ),
+            _ => {
+                if !squash::unmount(&ip, false)
+                    || squash::state(&ip) != squash::MountState::NotMounted
+                {
+                    crate::bail_hint!(
+                        "move the env once it is idle; it unmounts itself after `mount-timeout` seconds",
+                        "{} is mounted and in use",
+                        ip.display()
+                    );
                 }
             }
         }
@@ -416,10 +417,11 @@ pub(crate) fn cmd_unregister(name: &str, delete: bool, yes: bool) -> Result<()> 
         Ok(())
     })?;
     info(&format!("unregistered '{}'", name));
-    if delete && e.kind == Kind::WrapInstall {
-        if let Some(ip) = &install_path {
-            wrap::after_delete(ip, backend);
-        }
+    if delete
+        && e.kind == Kind::WrapInstall
+        && let Some(ip) = &install_path
+    {
+        wrap::after_delete(ip, backend);
     }
     if e.is_active() {
         info("it is still active in this shell; run `cvenv deactivate`");

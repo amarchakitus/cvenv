@@ -421,17 +421,17 @@ fn site_bind_paths(app: &Path) -> Vec<PathBuf> {
     if let Some(cwd) = std::env::current_dir().ok().filter(|d| d != Path::new("/")) {
         v.push(cwd);
     }
-    if let Some(conf) = apptainer_conf(app) {
-        if let Ok(s) = fs::read_to_string(conf) {
-            for line in s.lines() {
-                let l = line.trim();
-                if let Some(rest) = l.strip_prefix("bind path") {
-                    if let Some(val) = rest.trim().strip_prefix('=') {
-                        let src = val.trim().split(':').next().unwrap_or("").to_string();
-                        if !src.is_empty() {
-                            v.push(PathBuf::from(src));
-                        }
-                    }
+    if let Some(conf) = apptainer_conf(app)
+        && let Ok(s) = fs::read_to_string(conf)
+    {
+        for line in s.lines() {
+            let l = line.trim();
+            if let Some(rest) = l.strip_prefix("bind path")
+                && let Some(val) = rest.trim().strip_prefix('=')
+            {
+                let src = val.trim().split(':').next().unwrap_or("").to_string();
+                if !src.is_empty() {
+                    v.push(PathBuf::from(src));
                 }
             }
         }
@@ -743,21 +743,23 @@ fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Container
     if let (Some(p), false) = (&cmd_path, args.is_empty()) {
         args[0] = p.clone(); // run via the host-valid path so sys.executable etc. are valid on the host
     }
-    if env.kind == Kind::WrapInstall && meta.conda && !args.is_empty() {
-        if let Some(ip) = &tree {
-            // conda envs: run the packages' activate.d scripts like `conda activate` would
-            let mut wrapped = vec![
-                "/bin/bash".to_string(),
-                "-c".into(),
-                format!(
-                    "for f in {}/etc/conda/activate.d/*.sh; do [ -f \"$f\" ] && . \"$f\"; done; exec \"$@\"",
-                    q(&ip.display().to_string())
-                ),
-                "cvenv-activate".into(),
-            ];
-            wrapped.extend(args);
-            args = wrapped;
-        }
+    if env.kind == Kind::WrapInstall
+        && meta.conda
+        && !args.is_empty()
+        && let Some(ip) = &tree
+    {
+        // conda envs: run the packages' activate.d scripts like `conda activate` would
+        let mut wrapped = vec![
+            "/bin/bash".to_string(),
+            "-c".into(),
+            format!(
+                "for f in {}/etc/conda/activate.d/*.sh; do [ -f \"$f\" ] && . \"$f\"; done; exec \"$@\"",
+                q(&ip.display().to_string())
+            ),
+            "cvenv-activate".into(),
+        ];
+        wrapped.extend(args);
+        args = wrapped;
     }
     if let Some(exe) = &unset_exe {
         let mut wrapped = vec![exe.display().to_string(), UNSET_ENV_CMD.to_string()];
@@ -801,10 +803,10 @@ fn container_command(env: &Env, args: &[String], mode: &str) -> Result<Container
     // another env's shims (active in this shell) must not stand in for this env's commands
     if let Some(other) = std::env::var_os("CVENV_SHIM_DIR").filter(|d| !d.is_empty()) {
         let other = PathBuf::from(other);
-        if crate::util::normalize(&other) != crate::util::normalize(&env.shim_dir()) {
-            if let Some(p) = penv.get("PATH").cloned() {
-                penv.insert("PATH".into(), path_without(&p, &[other]));
-            }
+        if crate::util::normalize(&other) != crate::util::normalize(&env.shim_dir())
+            && let Some(p) = penv.get("PATH").cloned()
+        {
+            penv.insert("PATH".into(), path_without(&p, &[other]));
         }
     }
     if !prepend.is_empty() {

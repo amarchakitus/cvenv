@@ -58,22 +58,22 @@ pub(crate) fn targets(e: &Env) -> (Vec<PathBuf>, Vec<PathBuf>) {
     if e.is_pixi() && !e.manifest_inside() && e.companion_of.is_none() {
         targets.push(e.manifest_dir()); // others read the manifest (settings, staleness)
     }
-    if let Some(m) = &meta {
-        if let Some(ip) = &m.install_path {
-            if is_stub(m.replaced, ip) {
-                targets.push(ip.clone()); // the stub of a replaced installation
-            }
-        }
+    if let Some(m) = &meta
+        && let Some(ip) = &m.install_path
+        && is_stub(m.replaced, ip)
+    {
+        targets.push(ip.clone()); // the stub of a replaced installation
     }
     // squashfuse: mounting needs write access to the (empty) mount point directory
     let mut mount_points = vec![];
-    if e.built() && e.backend() == Backend::Squashfuse {
-        if let Some(m) = meta {
-            if e.kind == Kind::WrapInstall {
-                mount_points.extend(m.install_path);
-            } else {
-                mount_points.extend(m.mount_dir);
-            }
+    if e.built()
+        && e.backend() == Backend::Squashfuse
+        && let Some(m) = meta
+    {
+        if e.kind == Kind::WrapInstall {
+            mount_points.extend(m.install_path);
+        } else {
+            mount_points.extend(m.mount_dir);
         }
     }
     (targets, mount_points)
@@ -548,13 +548,13 @@ pub(crate) fn reapply(e: &Env) {
         warn_not_reapplied(e);
         return;
     }
-    if let Some(spec) = e.share() {
-        if let Err(err) = apply(e, &spec, false) {
-            warn(&format!(
-                "could not re-apply the sharing of '{}': {:#}",
-                e.name, err
-            ));
-        }
+    if let Some(spec) = e.share()
+        && let Err(err) = apply(e, &spec, false)
+    {
+        warn(&format!(
+            "could not re-apply the sharing of '{}': {:#}",
+            e.name, err
+        ));
     }
 }
 
@@ -1000,10 +1000,10 @@ fn blocked_on_the_way(p: &Path, aud: &Audience, fixed: &[PathBuf]) -> Vec<PathBu
             if d == Path::new("/") || fixed.iter().any(|f| f == d) || out.iter().any(|o| o == d) {
                 continue;
             }
-            if let Ok(m) = fs::metadata(d) {
-                if !path_allows(d, &m, aud, 0o1) {
-                    out.push(d.to_path_buf());
-                }
+            if let Ok(m) = fs::metadata(d)
+                && !path_allows(d, &m, aud, 0o1)
+            {
+                out.push(d.to_path_buf());
             }
         }
     }
@@ -1238,22 +1238,20 @@ pub(crate) fn check(
         minor: false,
     });
     let squashfuse = e.backend() == Backend::Squashfuse && e.built();
-    if squashfuse {
-        if let Some(sq) = shared_sq {
-            out.push(Check {
-                what: "squashfuse",
-                problem: (!can_run_or_make(&sq, aud)).then(|| {
-                    (
-                        format!("{} can't run {}", aud.label, sq.display()),
-                        "`cvenv config set shared-install DIR` (it copies squashfuse too), or \
+    if squashfuse && let Some(sq) = shared_sq {
+        out.push(Check {
+            what: "squashfuse",
+            problem: (!can_run_or_make(&sq, aud)).then(|| {
+                (
+                    format!("{} can't run {}", aud.label, sq.display()),
+                    "`cvenv config set shared-install DIR` (it copies squashfuse too), or \
                          `cvenv config set squashfuse PATH` to one they can run"
-                            .into(),
-                    )
-                }),
-                path: sq,
-                minor: false,
-            });
-        }
+                        .into(),
+                )
+            }),
+            path: sq,
+            minor: false,
+        });
     }
     out.extend(mount_point_check(e, e, aud, MOUNT_POINT));
     // a companion's image may still be mounted where they can't reach (built under an older

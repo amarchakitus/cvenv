@@ -118,11 +118,11 @@ fn deps_view(env: &Env) -> Result<J> {
             &mut view
         };
         for ws in ["workspace", "project"] {
-            if ws == "workspace" || !pyproject {
-                if let Some(J::Object(w)) = pix.get_mut(ws) {
-                    for k in NON_DEP_WORKSPACE_KEYS {
-                        w.remove(*k);
-                    }
+            if (ws == "workspace" || !pyproject)
+                && let Some(J::Object(w)) = pix.get_mut(ws)
+            {
+                for k in NON_DEP_WORKSPACE_KEYS {
+                    w.remove(*k);
                 }
             }
         }

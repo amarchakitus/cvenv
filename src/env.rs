@@ -363,11 +363,11 @@ impl Env {
             return;
         };
         let path = self.art().join(ENV_FILE);
-        if let Some(mut ef) = read_json::<EnvFile>(&path) {
-            if ef.settings.as_ref() != Some(&now) {
-                ef.settings = Some(now);
-                let _ = write_json(&path, &ef);
-            }
+        if let Some(mut ef) = read_json::<EnvFile>(&path)
+            && ef.settings.as_ref() != Some(&now)
+        {
+            ef.settings = Some(now);
+            let _ = write_json(&path, &ef);
         }
     }
 
@@ -415,11 +415,11 @@ impl Env {
 
     pub(crate) fn set_legacy_share_probe(&self, dir: Option<PathBuf>) -> Result<()> {
         let path = self.art().join(ENV_FILE);
-        if let Some(mut ef) = Self::read_descriptor(&self.path)? {
-            if ef.legacy_share_probe != dir {
-                ef.legacy_share_probe = dir;
-                write_json(&path, &ef)?;
-            }
+        if let Some(mut ef) = Self::read_descriptor(&self.path)?
+            && ef.legacy_share_probe != dir
+        {
+            ef.legacy_share_probe = dir;
+            write_json(&path, &ef)?;
         }
         Ok(())
     }

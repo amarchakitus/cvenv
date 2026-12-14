@@ -30,10 +30,10 @@ const BREAKING_SHOWN: usize = 5;
 
 /// Base URL of the releases: `$CVENV_RELEASES_URL`, or `https://github.com/<repo>/releases`.
 fn releases_url() -> String {
-    if let Ok(u) = std::env::var("CVENV_RELEASES_URL") {
-        if !u.is_empty() {
-            return u.trim_end_matches('/').to_string();
-        }
+    if let Ok(u) = std::env::var("CVENV_RELEASES_URL")
+        && !u.is_empty()
+    {
+        return u.trim_end_matches('/').to_string();
     }
     let repo = config::value("repo").unwrap_or_else(|| DEFAULT_REPO.into());
     format!("https://github.com/{}/releases", repo.trim_matches('/'))
@@ -115,10 +115,10 @@ fn parse_version(s: &str) -> Option<Version> {
     };
     let valid_ident =
         |i: &str| !i.is_empty() && i.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    if let Some(p) = pre {
-        if !p.split('.').all(valid_ident) {
-            return None;
-        }
+    if let Some(p) = pre
+        && !p.split('.').all(valid_ident)
+    {
+        return None;
     }
     let nums = core
         .split('.')
@@ -276,22 +276,22 @@ fn latest_tag(base: &str) -> Result<String> {
         if let Some(t) = v.get("tag_name").and_then(|t| t.as_str()) {
             return Ok(t.to_string());
         }
-    } else if which("curl").is_none() {
-        if let Some(wget) = which("wget") {
-            // The headers (and wget's own "Location: ... [following]" lines) go to stderr.
-            let out = Command::new(wget)
-                .args(["--max-redirect=20", "--spider", "--server-response"])
-                .arg(format!("{}/latest", base))
-                .stdin(Stdio::null())
-                .output()?;
-            let text = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            if let Some(tag) = last_location(&text).and_then(|l| tag_from_url(&l)) {
-                return Ok(tag);
-            }
+    } else if which("curl").is_none()
+        && let Some(wget) = which("wget")
+    {
+        // The headers (and wget's own "Location: ... [following]" lines) go to stderr.
+        let out = Command::new(wget)
+            .args(["--max-redirect=20", "--spider", "--server-response"])
+            .arg(format!("{}/latest", base))
+            .stdin(Stdio::null())
+            .output()?;
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if let Some(tag) = last_location(&text).and_then(|l| tag_from_url(&l)) {
+            return Ok(tag);
         }
     }
     bail!("could not find the latest release at {}", base)
@@ -516,15 +516,17 @@ pub(crate) fn self_update(opts: UpdateOpts) -> Result<()> {
         ));
         return Ok(());
     }
-    if let Some(repo) = config::repo_dir() {
-        if repo.join("Cargo.toml").is_file() && repo.join(".git").exists() && !force {
-            crate::bail_hint!(
-                "update it with `git pull && pixi run build`, or use --force to install the release binary",
-                "{} was built from the checkout {}",
-                exe.display(),
-                repo.display()
-            );
-        }
+    if let Some(repo) = config::repo_dir()
+        && repo.join("Cargo.toml").is_file()
+        && repo.join(".git").exists()
+        && !force
+    {
+        crate::bail_hint!(
+            "update it with `git pull && pixi run build`, or use --force to install the release binary",
+            "{} was built from the checkout {}",
+            exe.display(),
+            repo.display()
+        );
     }
     let dir = exe.parent().unwrap_or(Path::new("/"));
     if !is_writable(dir) {
@@ -544,10 +546,10 @@ pub(crate) fn self_update(opts: UpdateOpts) -> Result<()> {
     let new_version = install_release(&base, &tag, triple, &exe, verify_attestation)?;
     info(&format!("installed {} at {}", new_version, exe.display()));
     // shared envs' shims run the copy: keep it at the same version
-    if let Some(s) = crate::share::update_shared_install(&exe, repo.as_deref(), squashfuse) {
-        if s.changed {
-            info(&format!("updated the shared copy {}", s.exe.display()));
-        }
+    if let Some(s) = crate::share::update_shared_install(&exe, repo.as_deref(), squashfuse)
+        && s.changed
+    {
+        info(&format!("updated the shared copy {}", s.exe.display()));
     }
     info("pixi, squashfuse and your settings are unchanged (installation.sh updates them)");
     // the new binary knows its release notes (best effort: the update itself is done)
@@ -570,10 +572,8 @@ fn breaking_changes(changelog: &str, since: &Version, until: &Version) -> Vec<(S
     let mut entry: Option<String> = None;
     for line in changelog.lines() {
         let continues = line.starts_with("  ") && !line.trim().is_empty();
-        if !continues {
-            if let (Some(v), Some(e)) = (&version, entry.take()) {
-                found.push((v.clone(), e));
-            }
+        if !continues && let (Some(v), Some(e)) = (&version, entry.take()) {
+            found.push((v.clone(), e));
         }
         if let Some(rest) = line.strip_prefix("## [") {
             let v = rest.split(']').next().unwrap_or("");

@@ -524,22 +524,22 @@ pub(crate) fn cmd_wrap_install(
         bail!("{} is not a directory", tree.display());
     }
     // `wrap-install NAME DIR --replace` after a first run without --replace: just replace
-    if opts.replace {
-        if let Some(rec) = load_registry()?.envs.get(name) {
-            let existing = Env::new(name, rec);
-            if let (Kind::WrapInstall, Some(meta)) = (existing.kind, existing.meta()) {
-                if meta.install_path.as_deref() == Some(tree.as_path()) {
-                    if !existing.is_owner() {
-                        crate::bail_hint!(
-                            "only its owner can replace it",
-                            "env '{}' belongs to another user",
-                            existing.name
-                        );
-                    }
-                    check_replace_flags(&existing, &meta, &opts, path.as_deref())?;
-                    return replace_existing(&existing, &meta, &tree);
-                }
+    if opts.replace
+        && let Some(rec) = load_registry()?.envs.get(name)
+    {
+        let existing = Env::new(name, rec);
+        if let (Kind::WrapInstall, Some(meta)) = (existing.kind, existing.meta())
+            && meta.install_path.as_deref() == Some(tree.as_path())
+        {
+            if !existing.is_owner() {
+                crate::bail_hint!(
+                    "only its owner can replace it",
+                    "env '{}' belongs to another user",
+                    existing.name
+                );
             }
+            check_replace_flags(&existing, &meta, &opts, path.as_deref())?;
+            return replace_existing(&existing, &meta, &tree);
         }
     }
     if tree.join(STUB_MARKER).exists()
@@ -774,12 +774,11 @@ fn replace_existing(env: &Env, meta: &Meta, tree: &Path) -> Result<()> {
 
 /// `unsquashfs` from the same squashfs-tools as `mksquashfs`.
 fn find_unsquashfs() -> Option<PathBuf> {
-    if let Ok(mk) = find_mksquashfs() {
-        if let Some(p) = mk.parent().map(|d| d.join("unsquashfs")) {
-            if is_executable(&p) {
-                return Some(p);
-            }
-        }
+    if let Ok(mk) = find_mksquashfs()
+        && let Some(p) = mk.parent().map(|d| d.join("unsquashfs"))
+        && is_executable(&p)
+    {
+        return Some(p);
     }
     which("unsquashfs")
 }
@@ -1083,19 +1082,18 @@ pub(crate) fn note_replaced(env: &Env) {
 
 /// Re-point a stub's bin dirs after the env directory moved.
 pub(crate) fn relink_stub(env: &Env) {
-    if let Some(meta) = env.meta() {
-        if let Some(tree) = &meta.install_path {
-            if is_stub(meta.replaced, tree) {
-                for d in &meta.bin_dirs {
-                    let link = tree.join(d);
-                    if fs::symlink_metadata(&link)
-                        .map(|m| m.file_type().is_symlink())
-                        .unwrap_or(false)
-                    {
-                        let _ = fs::remove_file(&link);
-                        let _ = std::os::unix::fs::symlink(env.shim_dir(), &link);
-                    }
-                }
+    if let Some(meta) = env.meta()
+        && let Some(tree) = &meta.install_path
+        && is_stub(meta.replaced, tree)
+    {
+        for d in &meta.bin_dirs {
+            let link = tree.join(d);
+            if fs::symlink_metadata(&link)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                let _ = fs::remove_file(&link);
+                let _ = std::os::unix::fs::symlink(env.shim_dir(), &link);
             }
         }
     }

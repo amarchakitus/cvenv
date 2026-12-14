@@ -53,10 +53,10 @@ impl Registry {
             }
             anyhow::bail!("env '{}' already exists at {}", name, r.path.display());
         }
-        if matches!(registration, Registration::Create) {
-            if let Some(n) = env_using_dir(self, path) {
-                anyhow::bail!("{} is already used by env '{}'", path.display(), n);
-            }
+        if matches!(registration, Registration::Create)
+            && let Some(n) = env_using_dir(self, path)
+        {
+            anyhow::bail!("{} is already used by env '{}'", path.display(), n);
         }
         Ok(())
     }
@@ -276,14 +276,14 @@ fn active_env(reg: &Registry) -> Option<Env> {
     let n = std::env::var("CVENV_ACTIVE")
         .ok()
         .filter(|n| !n.is_empty())?;
-    if let Ok(dir) = std::env::var("CVENV_ACTIVE_DIR") {
-        if let Ok(e) = Env::from_dir_with_registry(Path::new(&dir), reg) {
-            // its registered name (maybe an alias) or its own (env.json): a registry entry
-            // of that name may be another env
-            let own = read_json::<EnvFile>(&e.art().join(ENV_FILE)).is_some_and(|f| f.name == n);
-            if e.name == n || own {
-                return Some(e);
-            }
+    if let Ok(dir) = std::env::var("CVENV_ACTIVE_DIR")
+        && let Ok(e) = Env::from_dir_with_registry(Path::new(&dir), reg)
+    {
+        // its registered name (maybe an alias) or its own (env.json): a registry entry
+        // of that name may be another env
+        let own = read_json::<EnvFile>(&e.art().join(ENV_FILE)).is_some_and(|f| f.name == n);
+        if e.name == n || own {
+            return Some(e);
         }
     }
     if let Some(rec) = reg.envs.get(&n) {

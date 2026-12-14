@@ -496,10 +496,10 @@ pub(crate) fn build(env: &Env, opts: &BuildOpts) -> Result<()> {
     env.write_env_file()?;
     let n = write_shims(env, &meta.bins)?;
     drop_pixi_envs_link_under(env, &id_dir);
-    if let Some(old) = previous.as_ref().and_then(|m| m.mount_dir.as_ref()) {
-        if *old != mnt {
-            retire_mount(old);
-        }
+    if let Some(old) = previous.as_ref().and_then(|m| m.mount_dir.as_ref())
+        && *old != mnt
+    {
+        retire_mount(old);
     }
     remove_artifacts(env, Some(&meta));
     gc_mount_root(&mount_root());
