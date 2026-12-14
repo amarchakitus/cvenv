@@ -521,6 +521,10 @@ impl Env {
     pub(crate) fn meta_path(&self) -> PathBuf {
         self.art().join(META_NAME)
     }
+    /// The log of the last build on a node (batch builds log to `build-<jobid>.log`).
+    pub(crate) fn build_log_path(&self) -> PathBuf {
+        self.art().join("build.log")
+    }
     pub(crate) fn shim_dir(&self) -> PathBuf {
         self.art().join("bin")
     }

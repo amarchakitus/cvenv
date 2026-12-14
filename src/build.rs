@@ -605,7 +605,7 @@ pub(crate) fn build_env(env: &Env, opts: &BuildOpts) -> Result<()> {
         if e.downcast_ref::<crate::diagnostics::Hinted>().is_some() {
             return e;
         }
-        let log = written_since(&env.art().join("build.log"), started);
+        let log = written_since(&env.build_log_path(), started);
         let tmp = build_tmp_root().map_or("build-tmpdir".into(), |t| qp(&t));
         let hint = match disk_full(&e, log.as_deref()) {
             None => return e,
@@ -805,7 +805,7 @@ fn run_apptainer_build(
     let deffile = ws.work.join("cvenv.def");
     fs::write(&deffile, def)?;
     let partial = PathBuf::from(format!("{}.partial", target_image.display()));
-    let log_path = env.art().join("build.log");
+    let log_path = env.build_log_path();
     let mut args: Vec<String> = vec!["build".into(), "--force".into()];
     let user_args = build_apptainer_args(env);
     let compression = crate::compression::for_apptainer(app, &user_args);

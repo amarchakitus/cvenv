@@ -380,7 +380,7 @@ pub(crate) fn build(env: &Env, opts: &BuildOpts) -> Result<()> {
     let image_name = format!("image-{}.sqfs", id);
     let image = env.art().join(&image_name);
     let partial = PathBuf::from(format!("{}.partial", image.display()));
-    let log_path = env.art().join("build.log");
+    let log_path = env.build_log_path();
 
     info(&format!(
         "building env '{}' (pixi env '{}', squashfuse backend)",
