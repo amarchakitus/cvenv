@@ -7,6 +7,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `cvenv config set slurm-args` and the installer check the sbatch arguments, with cvenv's default
+  resource request, using `sbatch --test-only` and warn if Slurm would reject a build job; the
+  installer asks again when they are rejected. `--no-check` (installer: `--no-slurm-check`) skips
+  the check.
+
 ## [0.10.0] - 2026-12-12
 
 ### Added

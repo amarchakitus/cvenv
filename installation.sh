@@ -13,6 +13,7 @@
 #   -y, --yes             no questions: use flags, current settings and defaults
 #   --store DIR           where envs are created (default ~/.cvenv/envs)
 #   --slurm-args ARGS     sbatch arguments for build jobs, e.g. "-A myacct -p mypart"
+#   --no-slurm-check      don't test them with `sbatch --test-only` (submits nothing)
 #   --modify-rc, --no-modify-rc
 #                         add cvenv to your shell rc (default: ask; with --yes: only
 #                         update an existing cvenv block)
@@ -55,7 +56,7 @@ usage() {
 YES=0
 F_VERSION="" F_REPO="" F_URL="" F_BINARY="" F_SOURCE="" F_PREFIX="" F_STORE="" F_TMP=""
 F_MODE="" F_SLURM="" F_SLURM_SET=0 F_RC="" F_RCFILE="" F_PIXI="" F_APPT="" F_SQFS="" F_BACKEND=""
-PIXI_INSTALL=1 SQFS_INSTALL=1
+PIXI_INSTALL=1 SQFS_INSTALL=1 SLURM_CHECK=1
 need() { [ $# -ge 2 ] || { echo "option $1 needs a value (see --help)" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
     case "$1" in  # --option=VALUE -> --option VALUE (only for options that take a value)
@@ -67,6 +68,7 @@ while [ $# -gt 0 ]; do
         -y|--yes|--headless|--non-interactive) YES=1; shift ;;
         --store) need "$@"; F_STORE="$2"; shift 2 ;;
         --slurm-args) need "$@"; F_SLURM="$2"; F_SLURM_SET=1; shift 2 ;;
+        --no-slurm-check) SLURM_CHECK=0; shift ;;
         --modify-rc) F_RC=yes; shift ;;
         --no-modify-rc) F_RC=no; shift ;;
         --prefix) need "$@"; F_PREFIX="$2"; shift 2 ;;
@@ -232,12 +234,60 @@ bundled_squashfuse() {  # bundled_squashfuse DIR -> squashfuse unpacked into DIR
     done
 }
 fuse_ok() { [ -e /dev/fuse ] && { command -v fusermount3 >/dev/null || command -v fusermount >/dev/null; }; }
+# what cvenv asks for in a build job before slurm-args (SLURM_DEFAULT_ARGS in src/build.rs)
+SLURM_DEFAULT_ARGS=(--cpus-per-task=8 --mem=32G --time=02:00:00)
+split_words() {  # split_words STRING -> WORDS: the words cvenv makes of it (split_shell_words in src/util.rs)
+    local s="$1" c n cur="" in=0 i=0
+    WORDS=()
+    while [ "$i" -lt "${#s}" ]; do
+        c="${s:i:1}"; i=$((i + 1))
+        case "$c" in
+            "'") in=1
+                 while [ "$i" -lt "${#s}" ]; do c="${s:i:1}"; i=$((i + 1)); [ "$c" = "'" ] && break; cur+="$c"; done ;;
+            '"') in=1
+                 while [ "$i" -lt "${#s}" ]; do
+                     c="${s:i:1}"; i=$((i + 1))
+                     case "$c" in
+                         '"') break ;;
+                         "\\") n="${s:i:1}"
+                              case "$n" in
+                                  '"'|"\\"|'$'|'`') cur+="$n"; i=$((i + 1)) ;;
+                                  $'\n') i=$((i + 1)) ;;
+                                  *) cur+="\\" ;;
+                              esac ;;
+                         *) cur+="$c" ;;
+                     esac
+                 done ;;
+            "\\") in=1; n="${s:i:1}"; i=$((i + 1)); [ "$n" = $'\n' ] || cur+="$n" ;;
+            [[:space:]]) if [ "$in" = 1 ]; then WORDS+=("$cur"); cur=""; in=0; fi ;;
+            *) in=1; cur+="$c" ;;
+        esac
+    done
+    if [ "$in" = 1 ]; then WORDS+=("$cur"); fi
+}
+slurm_check() {  # slurm_check ARGS: does Slurm accept a build job with ARGS? (sbatch --test-only submits nothing)
+    local out rc=0
+    split_words "$1"
+    # (${WORDS[@]+...}: bash before 4.4 calls an empty array unbound under set -u)
+    out="$(timeout 30 sbatch --test-only "${SLURM_DEFAULT_ARGS[@]}" ${WORDS[@]+"${WORDS[@]}"} --wrap=true 2>&1)" || rc=$?
+    out="$(printf '%s\n' "$out" | awk 'NF { sub(/^sbatch: /, ""); sub(/^error: /, ""); printf "%s%s", (n++ ? "; " : ""), $0 }')"
+    if [ "$rc" = 0 ]; then
+        found slurm "sbatch --test-only accepts these arguments${out:+ ($out)}"
+    elif [ "$rc" = 124 ]; then
+        warn "sbatch --test-only did not answer within 30s: the sbatch arguments were not checked"
+    else
+        warn "sbatch --test-only rejects a build job with these arguments: ${out:-exit status $rc}"
+        warn "(cvenv asks for ${SLURM_DEFAULT_ARGS[*]} first; your arguments can override that, e.g. --mem=16G)"
+        return 1
+    fi
+}
 can_fetch_squashfuse() { command -v apt-get >/dev/null && command -v dpkg-deb >/dev/null && apt-cache show squashfuse >/dev/null 2>&1; }
 
 PIXI="$(detect_pixi)"
 APPT="$(detect_apptainer)"
 SQFS="$(detect_squashfuse)"
 HAS_SLURM=0; command -v sbatch >/dev/null && HAS_SLURM=1
+SLURM_CHECKED=0
 INSTALLED=""
 [ -x "$PREFIX/bin/cvenv" ] && INSTALLED="$("$PREFIX/bin/cvenv" --version 2>/dev/null || true)"
 
@@ -327,7 +377,13 @@ if [ "$YES" = 0 ]; then
     echo >"$TTY"
     [ -n "$F_STORE" ] || STORE="$(expand_path "$(ask_value "Where should envs be stored?" "$(tildify "$STORE")")")"
     if [ "$HAS_SLURM" = 1 ] && [ "$F_SLURM_SET" = 0 ]; then
-        SLURM_ARGS="$(ask_value "sbatch arguments for build jobs (e.g. -A acct -p part)" "$SLURM_ARGS")"
+        while :; do
+            SLURM_ARGS="$(ask_value "sbatch arguments for build jobs (e.g. -A acct -p part)" "$SLURM_ARGS")"
+            [ "$SLURM_CHECK" = 1 ] || break
+            SLURM_CHECKED=1
+            slurm_check "$SLURM_ARGS" && break
+            ask_yn "Change the sbatch arguments?" y || break
+        done
     fi
     if [ "$MODIFY_RC" = ask ]; then
         if ask_yn "$([ "$RC_HAS_BLOCK" = 1 ] && echo Update || echo Add) cvenv in $(tildify "$RCFILE")?" y; then MODIFY_RC=yes; else MODIFY_RC=no; fi
@@ -352,6 +408,8 @@ if [ "$HAS_SLURM" = 1 ] || [ "$MODE" = slurm ] || [ -n "$SLURM_ARGS" ]; then
     if [ "$MODE" = slurm ]; then row slurm "builds run as jobs: sbatch ${SLURM_ARGS:-(no extra arguments)}"
     else row slurm "\`cvenv rebuild --slurm\` uses: sbatch ${SLURM_ARGS:-(no extra arguments)}"; fi
 fi
+# checked here unless the question above did (a rejection only warns: the arguments are still saved)
+if [ "$HAS_SLURM" = 1 ] && [ "$SLURM_CHECK" = 1 ] && [ "$SLURM_CHECKED" = 0 ]; then slurm_check "$SLURM_ARGS" || true; fi
 case "$MODIFY_RC" in
     yes) row "shell rc" "$([ "$RC_HAS_BLOCK" = 1 ] && echo update || echo add to) $(tildify "$RCFILE")" ;;
     *) row "shell rc" "leave alone$([ -n "$OTHER_SHELL" ] && echo " (login shell $OTHER_SHELL: the integration is for bash and zsh)")" ;;
@@ -518,7 +576,10 @@ cfg() {  # cfg set|unset KEY [VALUE] - quiet unless it fails
 cfg set store "$STORE"
 mkdir -p "$STORE"
 cfg set rebuild-mode "$MODE"
-if [ -n "$SLURM_ARGS" ]; then cfg set slurm-args "$SLURM_ARGS"; else cfg unset slurm-args; fi
+if [ -z "$SLURM_ARGS" ]; then cfg unset slurm-args
+# checked above already (or skipped with --no-slurm-check); releases before the check lack --no-check
+elif "$CVENV" config set --help 2>/dev/null | grep -q -- --no-check; then cfg set --no-check slurm-args "$SLURM_ARGS"
+else cfg set slurm-args "$SLURM_ARGS"; fi
 # settings newer than the installed binary (e.g. an older release) are skipped
 supports() { "$CVENV" config get "$1" >/dev/null 2>&1; }
 if supports backend; then

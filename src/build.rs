@@ -1065,6 +1065,67 @@ pub(crate) fn rebuild(env: &Env, o: &RebuildOpts) -> Result<()> {
     Ok(())
 }
 
+/// The resources a build job asks for before `slurm-args` and `--slurm-args`, which can
+/// override them. `installation.sh` repeats them for its check of `slurm-args`.
+const SLURM_DEFAULT_ARGS: &[&str] = &["--cpus-per-task=8", "--mem=32G", "--time=02:00:00"];
+
+/// Warn if Slurm would reject a build job with `slurm_args` (`sbatch --test-only`, which
+/// submits nothing). Silent without sbatch.
+pub(crate) fn check_slurm_args(slurm_args: &str) {
+    let Some(sbatch) = crate::util::which("sbatch") else {
+        return;
+    };
+    let out = crate::util::output_within(
+        Command::new(sbatch)
+            .arg("--test-only")
+            .args(SLURM_DEFAULT_ARGS)
+            .args(split_shell_words(slurm_args))
+            .arg("--wrap=true"),
+        std::time::Duration::from_secs(30),
+    );
+    let Some(out) = out else {
+        warn("sbatch --test-only did not answer within 30s: slurm-args were not checked");
+        return;
+    };
+    let msg = sbatch_message(&out.stderr);
+    if out.status.success() {
+        let detail = if msg.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", msg)
+        };
+        info(&format!("sbatch --test-only accepts slurm-args{}", detail));
+    } else {
+        crate::diagnostics::warn_hint(
+            &format!(
+                "sbatch --test-only rejects a build job with these slurm-args: {}",
+                if msg.is_empty() {
+                    format!("sbatch {}", out.status)
+                } else {
+                    msg
+                }
+            ),
+            &format!(
+                "cvenv asks for {} first and slurm-args can override that (e.g. --mem=16G); \
+                 change them with `cvenv config set slurm-args ARGS`",
+                SLURM_DEFAULT_ARGS.join(" ")
+            ),
+        );
+    }
+}
+
+/// sbatch's messages on one line, without its `sbatch: [error: ]` prefixes.
+fn sbatch_message(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .map(|l| l.trim())
+        .map(|l| l.strip_prefix("sbatch:").unwrap_or(l).trim_start())
+        .map(|l| l.strip_prefix("error:").unwrap_or(l).trim_start())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// Submit `cvenv rebuild --local` for `env` as a Slurm batch job, with the options `o` that
 /// apply to the build itself.
 fn submit_slurm(env: &Env, o: &RebuildOpts) -> Result<()> {
@@ -1149,10 +1210,8 @@ fn submit_slurm(env: &Env, o: &RebuildOpts) -> Result<()> {
         "--parsable".into(),
         // an argument, not an #SBATCH line: no quoting issues with spaces in the path
         format!("--output={}", log),
-        "--cpus-per-task=8".into(),
-        "--mem=32G".into(),
-        "--time=02:00:00".into(),
     ];
+    args.extend(SLURM_DEFAULT_ARGS.iter().map(|a| a.to_string()));
     if let Some(a) = crate::config::value("slurm-args") {
         args.extend(split_shell_words(&a));
     }
@@ -1401,6 +1460,31 @@ mod tests {
                 e
             );
         }
+    }
+
+    #[test]
+    fn sbatch_messages_on_one_line() {
+        assert_eq!(
+            sbatch_message(
+                b"sbatch: error: invalid partition specified: x\n\
+                  sbatch: error: Batch job submission failed: Invalid partition name specified\n"
+            ),
+            "invalid partition specified: x; Batch job submission failed: Invalid partition name specified"
+        );
+        assert_eq!(
+            sbatch_message(b"sbatch: Job 7 to start at now\n"),
+            "Job 7 to start at now"
+        );
+        assert_eq!(sbatch_message(b"\n"), "");
+    }
+
+    #[test]
+    fn installer_checks_slurm_args_with_the_same_defaults() {
+        let line = format!("SLURM_DEFAULT_ARGS=({})", SLURM_DEFAULT_ARGS.join(" "));
+        assert!(
+            include_str!("../installation.sh").contains(&line),
+            "installation.sh must define {line}"
+        );
     }
 
     #[test]

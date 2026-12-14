@@ -14,7 +14,7 @@ holds `registry.json` (your envs) and `runtimes.json`, where cvenv remembers whe
 | `backend` | `auto` (default), `apptainer` or `squashfuse` |
 | `compression` | How new images are compressed: `auto` (default), `zstd`, `lz4` or `gzip` (see [Image compression](#image-compression)) |
 | `rebuild-mode` | Where `cvenv rebuild` builds by default: `local` or `slurm` |
-| `slurm-args` | sbatch arguments for Slurm builds, e.g. `-A myacct -p mypart` (shell words: `--comment="my build"` works) |
+| `slurm-args` | sbatch arguments for Slurm builds, e.g. `-A myacct -p mypart` (shell words: `--comment="my build"` works). They come after cvenv's own `--cpus-per-task=8 --mem=32G --time=02:00:00`, so they can override those. Setting them (also in the installer) asks Slurm with `sbatch --test-only`, which submits nothing, whether it would accept such a build job, and warns if not; `--no-check` (installer: `--no-slurm-check`) skips that |
 | `build-tmpdir` | Node-local scratch directory for builds (default `/tmp`) |
 | `pixi-cache` | Persistent package cache for builds, which you manage (default: one in `build-tmpdir`, see [Package cache](#package-cache)) |
 | `cache-retention` | Days before packages no build has used leave the default package cache (default 30; 0: never) |

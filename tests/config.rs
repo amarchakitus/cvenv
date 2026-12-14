@@ -210,3 +210,75 @@ echo '{"store":"/changed-store"}' > "$CVENV_CONFIG_DIR/config.json"
     );
     assert!(!list.stdout.contains("/changed-store"));
 }
+
+#[test]
+fn set_slurm_args_checks_them_with_sbatch_test_only() {
+    let ctx = TestCtx::new("config-slurm-check");
+    let log = ctx.work.join("sbatch-args.txt");
+    // accepts unless asked for the "bad" partition, like a cluster without it
+    ctx.fake_tool(
+        "sbatch",
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$@" > '{}'
+case " $* " in
+    *" -p bad "*) echo 'sbatch: error: invalid partition specified: bad' >&2
+                  echo 'sbatch: error: Batch job submission failed: Invalid partition name specified' >&2
+                  exit 1 ;;
+esac
+echo 'sbatch: Job 42 to start at 2026-12-14T10:00:00 using 8 processors on nodes n1 in partition cpu' >&2
+"#,
+            log.display()
+        ),
+    );
+
+    let ok = ctx.run(&["config", "set", "slurm-args", "-p cpu --comment='my build'"]);
+    ok.assert_ok();
+    assert!(
+        ok.stderr
+            .contains("sbatch --test-only accepts slurm-args (Job 42 to start at"),
+        "{}",
+        ok.stderr
+    );
+    // cvenv's defaults first, then the words of slurm-args (shell quoting), never a real job
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "--test-only\n--cpus-per-task=8\n--mem=32G\n--time=02:00:00\n-p\ncpu\n--comment=my build\n--wrap=true\n"
+    );
+
+    // a rejection warns, with sbatch's reasons on one line, and the value is still saved
+    let bad = ctx.run(&["config", "set", "slurm-args", "-p bad"]);
+    bad.assert_ok();
+    assert!(
+        bad.stderr.contains(
+            "cvenv: warning: sbatch --test-only rejects a build job with these slurm-args: \
+             invalid partition specified: bad; Batch job submission failed: Invalid partition \
+             name specified"
+        ),
+        "{}",
+        bad.stderr
+    );
+    assert!(bad
+        .stderr
+        .contains("cvenv: hint: cvenv asks for --cpus-per-task=8"));
+    assert_eq!(
+        ctx.run(&["config", "get", "slurm-args"]).stdout.trim(),
+        "-p bad"
+    );
+
+    // --no-check, before or after the value, doesn't run sbatch
+    std::fs::remove_file(&log).unwrap();
+    for args in [
+        ["config", "set", "slurm-args", "-p bad", "--no-check"],
+        ["config", "set", "--no-check", "slurm-args", "-p bad"],
+    ] {
+        let r = ctx.run(&args);
+        r.assert_ok();
+        assert!(!r.stderr.contains("sbatch"), "{}", r.stderr);
+        assert!(!log.exists());
+    }
+    // other keys never run it
+    ctx.run(&["config", "set", "backend", "squashfuse"])
+        .assert_ok();
+    assert!(!log.exists());
+}
