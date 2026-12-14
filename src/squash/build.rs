@@ -4,7 +4,7 @@ use super::{
     drop_pixi_envs_link_under, gc_mount_root, mount_root, pixi_home_for, remove_artifacts,
     retire_mount, state, unmount, MountState, PRIVATE_MOUNT_MODE,
 };
-use crate::build::{run_logged, BuildWorkspace, RebuildOpts, ACTIVATION_BASE_PATH};
+use crate::build::{run_logged, BuildOpts, BuildWorkspace, ACTIVATION_BASE_PATH};
 use crate::diagnostics::{info, warn, warn_hint};
 use crate::env::{compute_fingerprint, cuda_requirement, stat_sig, Backend, Env, Kind, Meta};
 use crate::runtime::{find_pixi, pixi_version, write_shims, HOST_ENV_DROP};
@@ -332,7 +332,7 @@ fn create_image(
 }
 
 /// Stage and package the workspace before switching the active image.
-pub(crate) fn build(env: &Env, opts: &RebuildOpts) -> Result<()> {
+pub(crate) fn build(env: &Env, opts: &BuildOpts) -> Result<()> {
     let pixi = find_pixi()?;
     let mksquashfs = crate::wrap::find_mksquashfs()?;
     if let Err(e) = Backend::Squashfuse.require_tool() {

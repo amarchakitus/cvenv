@@ -620,11 +620,10 @@ pub(crate) fn cmd_share(o: ShareOpts) -> Result<()> {
             e.name,
             squash::mount_root().display()
         ));
-        build::rebuild(
+        build::rebuild_here(
             &e,
-            &build::RebuildOpts {
+            &build::BuildOpts {
                 companions: true,
-                local: true,
                 ..Default::default()
             },
         )?;
