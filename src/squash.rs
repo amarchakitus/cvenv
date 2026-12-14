@@ -29,7 +29,7 @@ use crate::config;
 use crate::env::{Backend, Env, Kind, Meta};
 use crate::runtime::LAYER_DIR;
 use crate::util::{expand, home, now_iso, remove_tree, sha256_bytes};
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -41,9 +41,9 @@ pub(crate) mod mount;
 pub(crate) use build::build;
 pub(crate) use command::command;
 pub(crate) use mount::{
-    canon, ensure_mounted, find_fusermount, fuse_mounts_here, make_enterable, mount_point,
-    mounted_by, private_mounts_allowed, private_mounts_forced, state, timeout_problem, unmount,
-    MountState, PRIVATE_MOUNT_MODE,
+    MountState, PRIVATE_MOUNT_MODE, canon, ensure_mounted, find_fusermount, fuse_mounts_here,
+    make_enterable, mount_point, mounted_by, private_mounts_allowed, private_mounts_forced, state,
+    timeout_problem, unmount,
 };
 
 /// A dangling build symlink younger than this may belong to a build on another node.

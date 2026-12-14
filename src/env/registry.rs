@@ -1,10 +1,10 @@
 //! Registration, name and path lookup, and shell selection rules.
 
-use super::{default_pixi_env, is_pixi, Env, EnvFile, Kind, ART_DIR, ENV_FILE};
+use super::{ART_DIR, ENV_FILE, Env, EnvFile, Kind, default_pixi_env, is_pixi};
 use crate::config::{config_dir, registry_path};
 use crate::diagnostics::{info, warn};
 use crate::util::{is_under, lock_file, read_json, read_optional_json, realpath, write_json};
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -389,9 +389,10 @@ mod tests {
             .hint;
         assert!(hint.contains(other.to_str().unwrap()));
         assert!(hint.contains("Remove the directory only if"));
-        assert!(reg
-            .insert("ml", rec(&other), Registration::Existing)
-            .is_err());
+        assert!(
+            reg.insert("ml", rec(&other), Registration::Existing)
+                .is_err()
+        );
         let shared = reg
             .insert("second", rec(&first), Registration::Create)
             .unwrap_err();

@@ -1,6 +1,6 @@
 mod common;
 
-use common::{copy_executable, write_executable, CmdResult, SeedEnv, TestCtx, CVENV_BIN};
+use common::{CVENV_BIN, CmdResult, SeedEnv, TestCtx, copy_executable, write_executable};
 use std::fs;
 use std::path::Path;
 use std::process::Command;

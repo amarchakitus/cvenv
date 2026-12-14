@@ -3,7 +3,7 @@
 use super::Snapshot;
 use crate::env::Backend;
 use crate::util::expand;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

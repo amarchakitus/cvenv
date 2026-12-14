@@ -1,6 +1,6 @@
 mod common;
 
-use common::{CmdResult, TestCtx, CVENV_BIN};
+use common::{CVENV_BIN, CmdResult, TestCtx};
 
 #[test]
 fn top_level_help_version_and_agent_guide() {

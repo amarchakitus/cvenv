@@ -9,7 +9,7 @@
 use crate::config;
 use crate::diagnostics::{info, warn};
 use crate::util::{is_writable, sha256_file, which};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};

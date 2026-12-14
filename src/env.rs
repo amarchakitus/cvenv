@@ -13,19 +13,19 @@ mod registry;
 mod staleness;
 
 pub(crate) use manifest::{
-    cuda_requirement, find_manifest, host_platform, pyproject_has_pixi, tasks_for, toml_to_string,
-    TaskDef,
+    TaskDef, cuda_requirement, find_manifest, host_platform, pyproject_has_pixi, tasks_for,
+    toml_to_string,
 };
 pub(crate) use registry::{
-    env_for_shim_dir, load_registry, name_from_dir, new_env_dir, register, resolve_env,
-    resolve_env_in, resolve_explicit, update_registry, valid_name, Fallback, Record, Registration,
-    Registry,
+    Fallback, Record, Registration, Registry, env_for_shim_dir, load_registry, name_from_dir,
+    new_env_dir, register, resolve_env, resolve_env_in, resolve_explicit, update_registry,
+    valid_name,
 };
 pub(crate) use staleness::{
-    compute_fingerprint, image_staleness, lock_conda_packages, move_breaks, moved_from, staleness,
-    stat_sig, warn_if_stale, Staleness, BUILD_CFG_KEYS,
+    BUILD_CFG_KEYS, Staleness, compute_fingerprint, image_staleness, lock_conda_packages,
+    move_breaks, moved_from, staleness, stat_sig, warn_if_stale,
 };
-use staleness::{Fingerprint, StatSig, STAT_CACHE};
+use staleness::{Fingerprint, STAT_CACHE, StatSig};
 
 pub(crate) const ART_DIR: &str = ".cvenv";
 pub(crate) const IMAGE_NAME: &str = "image.sif";
@@ -723,9 +723,11 @@ mod tests {
             parse(r#", "share": {"group": "lab", "read_only": true}"#),
             Some(Some(ro.clone()))
         );
-        assert!(serde_json::to_string(&ro)
-            .unwrap()
-            .contains(r#""read_only":true"#));
+        assert!(
+            serde_json::to_string(&ro)
+                .unwrap()
+                .contains(r#""read_only":true"#)
+        );
         assert!(!serde_json::to_string(&spec).unwrap().contains("read_only"));
         // and back: absent stays absent, private stays null
         let ef = |share| EnvFile {
@@ -740,12 +742,16 @@ mod tests {
             settings: None,
         };
         assert!(!serde_json::to_string(&ef(None)).unwrap().contains("share"));
-        assert!(serde_json::to_string(&ef(Some(None)))
-            .unwrap()
-            .contains(r#""share":null"#));
-        assert!(serde_json::to_string(&ef(Some(Some(spec))))
-            .unwrap()
-            .contains(r#""group":"lab""#));
+        assert!(
+            serde_json::to_string(&ef(Some(None)))
+                .unwrap()
+                .contains(r#""share":null"#)
+        );
+        assert!(
+            serde_json::to_string(&ef(Some(Some(spec))))
+                .unwrap()
+                .contains(r#""group":"lab""#)
+        );
     }
 
     #[test]

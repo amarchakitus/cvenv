@@ -2,7 +2,7 @@
 
 use super::Env;
 use crate::util::absolute;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -161,7 +161,7 @@ impl TaskDef {
                 return TaskDef {
                     has_cmd: true,
                     ..Default::default()
-                }
+                };
             }
             toml::Value::Table(t) => t,
             _ => return TaskDef::default(),
@@ -385,7 +385,9 @@ mod tests {
                 .into_keys()
                 .collect()
         };
-        write("[environments]\ncuda = [\"gpu\"]\nci = { features = [\"lint\"], no-default-feature = true }\n");
+        write(
+            "[environments]\ncuda = [\"gpu\"]\nci = { features = [\"lint\"], no-default-feature = true }\n",
+        );
         assert_eq!(tasks("default"), ["top"]); // other environments' features don't count
         assert_eq!(tasks("cuda"), ["top", "train"]);
         assert_eq!(tasks("ci"), ["check"]); // no-default-feature: no top-level tasks

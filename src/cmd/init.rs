@@ -1,11 +1,11 @@
 //! `cvenv init`: creating or adopting a pixi workspace (`--import`, `--cuda`).
 
 use crate::diagnostics::{info, warn, warn_hint};
-use crate::env::{find_manifest, host_platform, Env, Kind, Record};
+use crate::env::{Env, Kind, Record, find_manifest, host_platform};
 use crate::runtime::find_pixi;
 use crate::util::{expand, is_under, now_iso, remove_tree};
 use crate::{config, env, runtime, util};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -593,9 +593,11 @@ mod tests {
         assert_eq!(with_cuda_requirement(set, "12.0"), None);
         // `cuda` in another table doesn't count
         let other = "[system-requirements]\n[feature.gpu.system-requirements]\ncuda = \"12\"\n";
-        assert!(with_cuda_requirement(other, "12.0")
-            .unwrap()
-            .contains("[system-requirements]\ncuda = \"12.0\""));
+        assert!(
+            with_cuda_requirement(other, "12.0")
+                .unwrap()
+                .contains("[system-requirements]\ncuda = \"12.0\"")
+        );
     }
 
     #[test]

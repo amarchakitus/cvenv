@@ -1,10 +1,10 @@
 //! Working with an env: `add`, `remove`, `task` (pixi pass-through), `list`, `run`, `shell`.
 
 use crate::diagnostics::info;
-use crate::env::{resolve_env, warn_if_stale, Backend, Env};
-use crate::runtime::{exec_in_container, find_pixi, IMG_PIXI};
+use crate::env::{Backend, Env, resolve_env, warn_if_stale};
+use crate::runtime::{IMG_PIXI, exec_in_container, find_pixi};
 use crate::{build, companion, env, runtime, squash};
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -354,7 +354,7 @@ fn provide_task_cache(e: &Env) -> Result<()> {
             dir.display(),
             inner.join(runtime::TASK_CACHE_DIR).display()
         ));
-        std::env::set_var("CVENV_BINDS", binds);
+        crate::util::set_var("CVENV_BINDS", binds);
     }
     Ok(())
 }
@@ -412,8 +412,8 @@ fn run_across_envs(e: &Env, nodes: &[companion::Node]) -> Result<()> {
         let target = other.as_ref().unwrap_or(e);
         for (k, v) in &user {
             match v {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
+                Some(v) => crate::util::set_var(k, v),
+                None => crate::util::remove_var(k),
             }
         }
         let mut argv = pixi_run_argv(target, true)?;
@@ -441,10 +441,10 @@ fn is_shell_string(rest: &[String]) -> bool {
 fn pixi_run_argv(e: &Env, skip_deps: bool) -> Result<Vec<String>> {
     let mut argv = if e.backend() == Backend::Squashfuse {
         // host pixi, pointed at the mounted env; --as-is: never install into the read-only image
-        std::env::set_var("PIXI_HOME", squash::task_pixi_home(e)?);
+        crate::util::set_var("PIXI_HOME", squash::task_pixi_home(e)?);
         // host settings that would override that PIXI_HOME's config
-        std::env::remove_var("PIXI_CONFIG_FILE");
-        std::env::remove_var("PIXI_NO_CONFIG");
+        crate::util::remove_var("PIXI_CONFIG_FILE");
+        crate::util::remove_var("PIXI_NO_CONFIG");
         vec![
             find_pixi()?.display().to_string(),
             "run".into(),
@@ -471,12 +471,12 @@ fn pixi_run_argv(e: &Env, skip_deps: bool) -> Result<Vec<String>> {
     // pixi re-checks [system-requirements] cuda; CPU-only nodes have no __cuda
     if std::env::var_os("CONDA_OVERRIDE_CUDA").is_none() {
         if let Some(c) = env::cuda_requirement(e) {
-            std::env::set_var("CONDA_OVERRIDE_CUDA", c);
+            crate::util::set_var("CONDA_OVERRIDE_CUDA", c);
         }
     }
     // pixi may touch its repodata cache: keep it on node-local disk, not $HOME
     if std::env::var_os("PIXI_CACHE_DIR").is_none() {
-        std::env::set_var(
+        crate::util::set_var(
             "PIXI_CACHE_DIR",
             build::build_tmp_root()?.join("pixi-run-cache"),
         );

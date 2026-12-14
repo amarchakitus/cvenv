@@ -1,10 +1,10 @@
 //! Managing env directories: `move`, `unregister`, `register`, `share`.
 
 use crate::diagnostics::{info, warn};
-use crate::env::{resolve_env, update_registry, valid_name, Backend, Env, Kind};
+use crate::env::{Backend, Env, Kind, resolve_env, update_registry, valid_name};
 use crate::util::{expand, is_under, now_iso, remove_tree};
 use crate::{build, config, env, runtime, share, squash, util, wrap};
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::fs;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};

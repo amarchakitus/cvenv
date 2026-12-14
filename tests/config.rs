@@ -9,10 +9,11 @@ fn config_set_get_unset_list_and_path_expansion() {
     // default list shows every setting and marks `store` from env
     let list = ctx.run(&["config"]);
     list.assert_ok();
-    assert!(list
-        .stdout
-        .lines()
-        .any(|l| l.starts_with("store ") && l.contains(" env CVENV_STORE ")));
+    assert!(
+        list.stdout
+            .lines()
+            .any(|l| l.starts_with("store ") && l.contains(" env CVENV_STORE "))
+    );
     assert!(list.stdout.contains("backend"));
 
     // unset key prints an empty line on non-TTY
@@ -167,14 +168,18 @@ fn config_writes_preserve_invalid_files() {
                 "{}",
                 result.stderr
             );
-            assert!(result
-                .stderr
-                .lines()
-                .any(|line| line == "cvenv: hint: repair or restore the file"));
-            assert!(!result
-                .stderr
-                .lines()
-                .any(|line| line.starts_with("cvenv: error:") && line.contains("repair")));
+            assert!(
+                result
+                    .stderr
+                    .lines()
+                    .any(|line| line == "cvenv: hint: repair or restore the file")
+            );
+            assert!(
+                !result
+                    .stderr
+                    .lines()
+                    .any(|line| line.starts_with("cvenv: error:") && line.contains("repair"))
+            );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), bad);
         }
     }
@@ -200,9 +205,11 @@ echo '{"store":"/changed-store"}' > "$CVENV_CONFIG_DIR/config.json"
         .unwrap();
     let list = CmdResult::new("config list", output);
     list.assert_ok();
-    assert!(std::fs::read_to_string(path)
-        .unwrap()
-        .contains("changed-store"));
+    assert!(
+        std::fs::read_to_string(path)
+            .unwrap()
+            .contains("changed-store")
+    );
     assert!(
         list.stdout.contains("/initial-store/.cvenv-mnt"),
         "{}",
@@ -341,9 +348,10 @@ echo 'sbatch: Job 42 to start at 2026-12-14T10:00:00 using 8 processors on nodes
         "{}",
         bad.stderr
     );
-    assert!(bad
-        .stderr
-        .contains("cvenv: hint: cvenv asks for --cpus-per-task=8"));
+    assert!(
+        bad.stderr
+            .contains("cvenv: hint: cvenv asks for --cpus-per-task=8")
+    );
     assert_eq!(
         ctx.run(&["config", "get", "slurm-args"]).stdout.trim(),
         "-p bad"

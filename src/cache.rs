@@ -19,8 +19,8 @@ use crate::config;
 use crate::diagnostics::{info, warn};
 use crate::env::Env;
 use crate::util::{
-    human_size, lock_exclusive_within, lock_shared, remove_tree, tilde, try_lock_exclusive,
-    FileLock, TryLock,
+    FileLock, TryLock, human_size, lock_exclusive_within, lock_shared, remove_tree, tilde,
+    try_lock_exclusive,
 };
 use anyhow::Result;
 use std::collections::BTreeMap;

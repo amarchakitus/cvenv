@@ -6,7 +6,7 @@ use crate::diagnostics::{info, warn, warn_hint};
 use crate::env::{Backend, Env, Kind, ShareSpec};
 use crate::squash::{self, MountState};
 use crate::util::{q, same_path, unique_tmp};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
