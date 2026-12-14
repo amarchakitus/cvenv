@@ -7,6 +7,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A guide to sharing envs within a lab group, with common issues: [docs/sharing.md](docs/sharing.md).
+
 ## [0.11.1] - 2026-12-14
 
 ### Added

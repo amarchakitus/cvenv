@@ -151,6 +151,8 @@ cvenv register /project/me/envs/myenv # as a group member, once
 cvenv share myenv --private           # undo
 ```
 
+See [sharing](docs/sharing.md) for a walk-through for lab groups, with common issues.
+
 ## Good to know
 
 - Don't `pip install` into an env; use `cvenv add --pypi PKG` and `cvenv rebuild`. cvenv warns
