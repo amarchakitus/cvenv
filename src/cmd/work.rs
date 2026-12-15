@@ -84,16 +84,10 @@ fn host_pixi(args: &[String]) -> Result<bool> {
     Ok(cmd.status()?.success())
 }
 
-pub(crate) fn cmd_add_remove(verb: &str, argv: &[String]) -> Result<()> {
-    let (name, rest) = split_env_opt(argv, false)?;
-    // anywhere before `--` (`cvenv add --pypi --help`): no spec is spelled -h
-    let help = rest
-        .iter()
-        .take_while(|a| *a != "--")
-        .any(|a| a == "-h" || a == "--help");
-    if rest.is_empty() || help {
-        print_help(&format!(
-            "{what} the env's manifest (`pixi {v} --frozen`); `cvenv rebuild` applies it\n\
+/// `cvenv add --help` / `cvenv remove --help`.
+pub(crate) fn add_remove_help(verb: &str) -> String {
+    format!(
+        "{what} the env's manifest (`pixi {v} --frozen`); `cvenv rebuild` applies it\n\
              \n\
              Usage: cvenv {v} [OPTIONS] SPEC...\n\
              \n\
@@ -107,13 +101,24 @@ pub(crate) fn cmd_add_remove(verb: &str, argv: &[String]) -> Result<()> {
                cvenv {v} numpy 'scipy>=1.11'\n  \
                cvenv {v} --pypi requests\n  \
                cvenv {v} --feature cuda pytorch-gpu\n",
-            what = if verb == "add" {
-                "Add dependencies to"
-            } else {
-                "Remove dependencies from"
-            },
-            v = verb
-        ));
+        what = if verb == "add" {
+            "Add dependencies to"
+        } else {
+            "Remove dependencies from"
+        },
+        v = verb
+    )
+}
+
+pub(crate) fn cmd_add_remove(verb: &str, argv: &[String]) -> Result<()> {
+    let (name, rest) = split_env_opt(argv, false)?;
+    // anywhere before `--` (`cvenv add --pypi --help`): no spec is spelled -h
+    let help = rest
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "-h" || a == "--help");
+    if rest.is_empty() || help {
+        print_help(&add_remove_help(verb));
         return Ok(());
     }
     let e = resolve_env(name.as_deref(), crate::env::Fallback::DirectoryOrActive)?;
@@ -174,10 +179,8 @@ pub(crate) fn cmd_task(argv: &[String]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn cmd_list(argv: &[String]) -> Result<()> {
-    if wants_help(argv) {
-        print_help(
-            "List the packages in the env's image (for wrapped envs: the commands they expose)\n\
+/// `cvenv list --help`.
+pub(crate) const LIST_HELP: &str = "List the packages in the env's image (for wrapped envs: the commands they expose)\n\
              \n\
              Usage: cvenv list [OPTIONS] [PATTERN]...\n\
              \n\
@@ -185,8 +188,11 @@ pub(crate) fn cmd_list(argv: &[String]) -> Result<()> {
                [PATTERN]...         Only entries containing one of these\n\
              \n\
              Options:\n  \
-               -n, --env NAME|PATH  The env (default: this directory's env, else the active one)\n",
-        );
+               -n, --env NAME|PATH  The env (default: this directory's env, else the active one)\n";
+
+pub(crate) fn cmd_list(argv: &[String]) -> Result<()> {
+    if wants_help(argv) {
+        print_help(LIST_HELP);
         return Ok(());
     }
     let (name, rest) = split_env_opt(argv, false)?;
@@ -222,11 +228,11 @@ pub(crate) fn cmd_list(argv: &[String]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn cmd_run(verb: &str, argv: &[String]) -> Result<()> {
+/// `cvenv run --help` / `cvenv exec --help`.
+pub(crate) fn run_help(verb: &str) -> String {
     let exec_mode = verb == "exec";
-    if wants_help(argv) {
-        print_help(&format!(
-            "{what}\n\
+    format!(
+        "{what}\n\
              \n\
              Usage: cvenv {v} [OPTIONS] [--] COMMAND [ARGS]...\n\
              \n\
@@ -239,24 +245,30 @@ pub(crate) fn cmd_run(verb: &str, argv: &[String]) -> Result<()> {
              \n\
              Examples:\n  \
                cvenv {v} python train.py --lr 1e-3\n{more}",
-            v = verb,
-            what = if exec_mode {
-                "Run a command in the env, never as a pixi task"
-            } else {
-                "Run a command, pixi task or quoted command line in the env"
-            },
-            cmd = if exec_mode {
-                "A program in the env"
-            } else {
-                "A program, a pixi task, or one quoted command line (\"a && b\"),\n                       \
+        v = verb,
+        what = if exec_mode {
+            "Run a command in the env, never as a pixi task"
+        } else {
+            "Run a command, pixi task or quoted command line in the env"
+        },
+        cmd = if exec_mode {
+            "A program in the env"
+        } else {
+            "A program, a pixi task, or one quoted command line (\"a && b\"),\n                       \
                  which pixi's task shell runs"
-            },
-            more = if exec_mode {
-                ""
-            } else {
-                "  cvenv run test\n  cvenv run \"python a.py && python b.py\"\n"
-            }
-        ));
+        },
+        more = if exec_mode {
+            ""
+        } else {
+            "  cvenv run test\n  cvenv run \"python a.py && python b.py\"\n"
+        }
+    )
+}
+
+pub(crate) fn cmd_run(verb: &str, argv: &[String]) -> Result<()> {
+    let exec_mode = verb == "exec";
+    if wants_help(argv) {
+        print_help(&run_help(verb));
         return Ok(());
     }
     // (split_env_opt already consumed a `--` separator)
@@ -485,10 +497,8 @@ fn pixi_run_argv(e: &Env, skip_deps: bool) -> Result<Vec<String>> {
     Ok(argv)
 }
 
-pub(crate) fn cmd_shell(argv: &[String]) -> Result<()> {
-    if wants_help(argv) {
-        print_help(
-            "Start an interactive bash in the env\n\
+/// `cvenv shell --help`.
+pub(crate) const SHELL_HELP: &str = "Start an interactive bash in the env\n\
              \n\
              Usage: cvenv shell [OPTIONS] [ARGS]...\n\
              \n\
@@ -496,8 +506,11 @@ pub(crate) fn cmd_shell(argv: &[String]) -> Result<()> {
                [ARGS]...            Arguments for bash\n\
              \n\
              Options:\n  \
-               -n, --env NAME|PATH  The env (default: this directory's env, else the active one)\n",
-        );
+               -n, --env NAME|PATH  The env (default: this directory's env, else the active one)\n";
+
+pub(crate) fn cmd_shell(argv: &[String]) -> Result<()> {
+    if wants_help(argv) {
+        print_help(SHELL_HELP);
         return Ok(());
     }
     let (name, rest) = split_env_opt(argv, true)?;
