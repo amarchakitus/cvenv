@@ -5,3 +5,4 @@
 /etc/install.conf
 /.pixi/
 local/
+__pycache__/
