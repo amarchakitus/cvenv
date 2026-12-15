@@ -1,12 +1,24 @@
 # cvenv
 
-Pixi environments packed into a single file, for clusters with file-count quotas.
+Pixi and conda environments packed into a single file, for HPC clusters with file-count (inode)
+quotas and shared filesystems such as Lustre, GPFS or NFS.
 
-A conda or pixi environment typically consists of 10,000–200,000 files. cvenv keeps each env as a
-normal pixi workspace (`pixi.toml` + `pixi.lock`) and installs it into one image file instead.
-Commands run from the image with your environment variables, working directory and GPUs passed
-through. Images are built either with [Apptainer](https://apptainer.org) or, where Apptainer is
-unavailable, as SquashFS images mounted without root ([backends](docs/backends.md)).
+A conda or pixi environment is 10,000–200,000 files. On a cluster, that is how you hit "Disk quota
+exceeded" on your inode quota, and why Python starts slowly: every import looks up thousands of
+files on the shared filesystem's metadata servers. cvenv keeps each env a normal pixi workspace
+(`pixi.toml` + `pixi.lock`) and installs it into one image file instead. Commands run from the
+image with your environment variables, working directory and GPUs passed through. Images are
+built either with [Apptainer](https://apptainer.org) or, where Apptainer is unavailable, as
+SquashFS images mounted without root ([backends](docs/backends.md)). No root or admin is needed.
+
+For example, an env with numpy and scipy, measured on a Lustre cluster:
+
+| | Plain pixi env | cvenv |
+|---|---|---|
+| Files on the shared filesystem | 9,662 | 36 |
+| Metadata lookups per `import numpy, scipy.linalg` | 2,540 | fewer than 240 |
+
+How it compares with conda-pack, plain Apptainer and others: [comparison](docs/comparison.md).
 
 ## Install
 
