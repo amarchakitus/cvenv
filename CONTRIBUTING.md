@@ -23,7 +23,9 @@ End-to-end runtime smoke tests: `pixi run e2e`.
 
 The documentation website is built from `docs/` (the README is its home page):
 `bash scripts/docs.sh serve` previews it while you edit, and `bash scripts/docs.sh` builds it and
-fails on broken links. Pushes to `main` publish it to GitHub Pages.
+fails on broken links. Pushes to `main` publish it to GitHub Pages. Its command-line reference,
+`docs/cli.md`, is generated from cvenv's help: a test fails when a help text changes without it,
+and `CVENV_UPDATE_CLI_DOCS=1 pixi run test cli_reference` regenerates it.
 
 `./installation.sh --from-source` builds `bin/cvenv` the same way and installs it, which is the
 easiest way to try a change on a cluster. Cargo's registry and target directories are kept on

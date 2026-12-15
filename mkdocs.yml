@@ -43,6 +43,7 @@ nav:
       - Sharing with your lab: sharing.md
       - Backends: backends.md
   - Reference:
+      - Command line: cli.md
       - Configuration: configuration.md
   - Help:
       - Troubleshooting: troubleshooting.md
