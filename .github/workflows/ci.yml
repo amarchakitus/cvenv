@@ -611,6 +611,20 @@ jobs:
             identical | behind) ;;
             *) echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main ($status)"; exit 1 ;;
           esac
+      # the release notes start with the version's changelog section (before the downloads:
+      # checking out cleans the workspace)
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+      - name: Release notes from the changelog
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          # (relative links, e.g. to docs/, point at the tagged files)
+          awk -v h="## [$v]" 'index($0, h) == 1 { on = 1; next } /^## \[/ { on = 0 } on' CHANGELOG.md |
+            sed "s#](\([^h#][^)]*\))#](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/\1)#g" \
+            > "$RUNNER_TEMP/notes.md"
+          [ -s "$RUNNER_TEMP/notes.md" ] || echo "::warning::CHANGELOG.md has no section for $v"
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -623,4 +637,5 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
+          body_path: ${{ runner.temp }}/notes.md   # then GitHub's list of merged PRs
           generate_release_notes: true
