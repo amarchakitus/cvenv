@@ -12,6 +12,8 @@
 mod batch;
 mod build;
 mod cache;
+#[cfg(test)]
+mod cli_reference;
 mod cmd;
 mod companion;
 mod compression;
