@@ -21,6 +21,10 @@ pixi run fmt      # apply rustfmt
 
 End-to-end runtime smoke tests: `pixi run e2e`.
 
+The documentation website is built from `docs/` (the README is its home page):
+`bash scripts/docs.sh serve` previews it while you edit, and `bash scripts/docs.sh` builds it and
+fails on broken links. Pushes to `main` publish it to GitHub Pages.
+
 `./installation.sh --from-source` builds `bin/cvenv` the same way and installs it, which is the
 easiest way to try a change on a cluster. Cargo's registry and target directories are kept on
 node-local scratch (`/tmp` by default, `CVENV_BUILD_TMPDIR` to change), so builds add no files to
@@ -30,10 +34,10 @@ CI runs lint, MSRV checks, unit + CLI integration tests, static release builds, 
 `scripts/e2e.sh` runtime smoke suite (both backends on x86_64 and aarch64, plus SingularityCE)
 for pull requests that touch runtime code, plus shellcheck on `installation.sh` and `scripts/*.sh`.
 All checks must pass before merging. Pull requests that only touch documentation (Markdown, `docs/`
-except `docs/AGENTS.md`, which is built into the binary) run no jobs; `installation.sh`-only and
-version-bump-only release PRs run lint only (`cargo clippy --locked` verifies `Cargo.toml` and
-`Cargo.lock` stay in sync, and the release tag runs tests and builds the binaries); `tests/`-only
-PRs skip `e2e`. Since `main` only takes up-to-date rebased pull requests, pushes to `main` only run
+except `docs/AGENTS.md`, which is built into the binary) run no jobs, apart from the docs workflow,
+which builds the website; `installation.sh`-only and version-bump-only PRs run lint only
+(`cargo clippy --locked` verifies `Cargo.toml` and `Cargo.lock` stay in sync); `tests/`-only PRs
+and changes to `CHANGELOG.md`, which is built in too (release PRs included), skip `e2e`. Since `main` only takes up-to-date rebased pull requests, pushes to `main` only run
 jobs needed to refresh caches (dependency updates or evicted caches).
 
 ## Pull requests
