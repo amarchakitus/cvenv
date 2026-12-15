@@ -186,6 +186,7 @@ enum Cmd {
     },
     /// Show the env's latest build log (`-f` follows it)
     Log {
+        /// The env (default: this directory's env, else the active one)
         #[arg(long, short = 'n')]
         env: Option<String>,
         /// Keep showing what is added to it (Ctrl-C stops)
@@ -194,6 +195,7 @@ enum Cmd {
     },
     /// Show details about an env
     Info {
+        /// The env (default: this directory's env, else the active one)
         #[arg(long, short = 'n')]
         env: Option<String>,
         /// Print JSON (sizes in bytes) instead of text
@@ -203,6 +205,7 @@ enum Cmd {
     /// Build the env's image from its manifest (here, or as a batch job)
     #[command(alias = "build")]
     Rebuild {
+        /// The env (default: this directory's env, else the active one)
         #[arg(long, short = 'n')]
         env: Option<String>,
         #[command(flatten)]
@@ -218,6 +221,7 @@ enum Cmd {
     /// Unmount an env's image and its companions on this node (alias: umount)
     #[command(alias = "umount")]
     Unmount {
+        /// The env (default: this directory's env, else the active one)
         #[arg(long, short = 'n')]
         env: Option<String>,
         /// Unmount even if in use: programs using it keep the files they have open but can't
