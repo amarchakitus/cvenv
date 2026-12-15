@@ -1,3 +1,5 @@
+<img src="docs/assets/cvenv-logo.svg" alt="" width="120" align="right">
+
 # cvenv
 
 Pixi and conda environments packed into a single file, for HPC clusters with file-count (inode)

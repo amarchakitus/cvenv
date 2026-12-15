@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- a. the lid is the C: a teal C-shaped slab caps the box, opening to the right corner -->
+  <g transform="translate(32 32) scale(1.1217) translate(-32.00 -30.74)">
+    <path fill="#009688" fill-rule="evenodd" d="M32 4 L8 17 L32 30 L52.40 18.95 L38 18.95 L32 22.20 L22.40 17 L32 11.80 L38 15.05 L52.40 15.05 Z"/>
+    <path fill="#3f51b5" fill-rule="evenodd" d="M30 55.80 L30 36.04 L23.29 32.40 L23.29 40.33 L29.78 43.85 L29.78 47.75 L23.29 44.23 L23.29 52.16 Z M14.43 50.48 L19.99 53.50 L19.99 27.50 L17.91 26.37 Z M8 25.16 L8 47 L10.92 48.58 Z M14.61 24.58 L10.74 22.49 L12.68 37.97 Z"/>
+    <path fill="#3f51b5" fill-rule="evenodd" d="M53.08 48.58 L56 47 L56 25.16 Z M44.01 53.50 L49.57 50.48 L46.09 26.37 L44.01 27.50 Z M36.64 57.49 L40.18 55.57 L36.64 43.63 Z M40.71 29.28 L37.17 31.20 L40.71 43.15 Z M53.26 22.49 L49.39 24.58 L51.33 37.97 Z"/>
+  </g>
+</svg>
