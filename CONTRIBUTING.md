@@ -73,5 +73,5 @@ jobs needed to refresh caches (dependency updates or evicted caches).
 
 CI checks that the tag is a commit of `main` and matches the version the binary reports (the
 tests ran on the pull request), then publishes static x86_64 and aarch64 binaries with sha256
-checksums as a GitHub release. `installation.sh` and `cvenv self-update` install from these
-releases.
+checksums as a GitHub release, whose notes start with the version's changelog section.
+`installation.sh` and `cvenv self-update` install from these releases.
