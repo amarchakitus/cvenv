@@ -1,23 +1,44 @@
-/* The landing banner of the home page (scripts/docs_home.py). */
-.cvenv-hero {
-  text-align: center;
-  padding: 2.5rem 0 1.5rem;
+/* The landing banner of the home page (scripts/docs_home.py): the logo beside the title, tagline
+   and buttons, kept short so the page's content starts near the top. */
+.md-typeset .cvenv-hero {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 1.5rem;
+  align-items: center;
+  padding: 0.5rem 0 0.5rem;
+  border-bottom: 1px solid var(--md-default-fg-color--lightest);
+  margin-bottom: 1.5rem;
+}
+/* (the paragraph holding the logo spans the title, tagline and buttons) */
+.md-typeset .cvenv-hero > p:first-child {
+  grid-row: span 3;
+  margin: 0;
+}
+/* the README floats its logo beside the title; the grid places it instead */
+.md-typeset .cvenv-hero img[align] {
+  float: none;
+  display: block;
+  width: 6rem;
+  margin: 0;
 }
 .md-typeset .cvenv-hero h1 {
-  font-size: 3.2rem;
+  font-size: 2.2rem;
   font-weight: 700;
   color: var(--md-default-fg-color);
-  margin: 0 0 0.6rem;
+  margin: 0;
+}
+.md-typeset .cvenv-hero h1 .headerlink {
+  display: none;
 }
 .md-typeset .cvenv-hero p {
-  font-size: 1.2rem;
-  max-width: 44rem;
-  margin: 0 auto 1.4rem;
+  font-size: 0.95rem;
+  margin: 0.3rem 0 0.6rem;
   color: var(--md-default-fg-color--light);
 }
 .md-typeset .cvenv-hero .md-button {
-  font-size: 0.8rem;
-  margin: 0.3rem;
+  font-size: 0.7rem;
+  padding: 0.4em 1.2em;
+  margin: 0 0.4rem 0 0;
 }
 /* the home page has no sidebars: keep its lines readable */
 .md-main__inner:has(.cvenv-hero) .md-content {
@@ -29,11 +50,13 @@
   color: var(--md-typeset-a-color);
   border-color: currentColor;
 }
-
-/* the README floats its logo beside the title; the banner centers it above */
-.md-typeset .cvenv-hero img[align] {
-  float: none;
-  display: block;
-  width: 7rem;
-  margin: 0 auto 1rem;
+/* narrow screens: stack the logo above the text */
+@media screen and (max-width: 30em) {
+  .md-typeset .cvenv-hero {
+    grid-template-columns: 1fr;
+  }
+  .md-typeset .cvenv-hero > p:first-child {
+    grid-row: auto;
+    margin-bottom: 0.5rem;
+  }
 }
