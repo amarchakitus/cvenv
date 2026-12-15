@@ -1,0 +1,50 @@
+# The documentation website (https://amarchakitus.github.io/cvenv/), built from docs/ by
+# `bash scripts/docs.sh` and published by .github/workflows/docs.yml.
+# Material for MkDocs is maintained until May 2027; its successor Zensical builds this same file
+# (it only needs the site directory inside the repository).
+site_name: cvenv
+site_description: >-
+  Pixi and conda environments packed into a single file, for HPC clusters with file-count (inode)
+  quotas and shared filesystems such as Lustre, GPFS or NFS.
+site_url: https://amarchakitus.github.io/cvenv/
+repo_url: https://github.com/amarchakitus/cvenv
+repo_name: amarchakitus/cvenv
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  features:
+    - content.code.copy
+    - navigation.footer
+    - search.highlight
+
+plugins:
+  - search
+
+# the home page is the README (scripts/docs_home.py)
+hooks:
+  - scripts/docs_home.py
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Configuration: configuration.md
+  - Backends: backends.md
+  - Sharing with your lab: sharing.md
+  - Troubleshooting: troubleshooting.md
+  - Comparison: comparison.md
+  - Guide for AI agents: AGENTS.md
+
+# broken links fail the build (`--strict`)
+validation:
+  omitted_files: warn
+  unrecognized_links: warn
+  anchors: warn

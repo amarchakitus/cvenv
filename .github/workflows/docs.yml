@@ -1,0 +1,52 @@
+# The documentation website (https://amarchakitus.github.io/cvenv/): pull requests that touch the
+# docs build it strictly (broken links fail), and pushes to main publish it to GitHub Pages.
+name: docs
+
+on:
+  push:
+    branches: [main]
+    paths: ["docs/**", "README.md", "mkdocs.yml", "scripts/docs.sh", "scripts/docs_home.py", ".github/workflows/docs.yml"]
+  pull_request:
+    paths: ["docs/**", "README.md", "mkdocs.yml", "scripts/docs.sh", "scripts/docs_home.py", ".github/workflows/docs.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# one publication at a time, and never cut short
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: v0.84.2
+          run-install: false
+      - run: bash scripts/docs.sh build
+        env:
+          DOCS_SITE_DIR: ${{ runner.temp }}/site
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write      # publish the site
+      id-token: write   # verify the deployment comes from this workflow
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

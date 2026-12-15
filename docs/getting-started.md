@@ -24,7 +24,7 @@ cvenv uses [pixi](https://pixi.sh) for package management, so packages come from
 conda-forge channel you already use, and PyPI packages are supported.
 
 The examples assume cvenv is installed with shell integration (the installer offers to set it
-up; see the [README](../README.md#install)).
+up; see the [README](https://github.com/amarchakitus/cvenv#install)).
 
 ## 1. Create an environment
 
@@ -219,7 +219,7 @@ cvenv rebuild                # or: cvenv rebuild --batch --wait
 
 ## Next steps
 
-- [README](../README.md): all commands, sharing envs with your group, prebuilt containers
+- [README](https://github.com/amarchakitus/cvenv#readme): all commands, sharing envs with your group, prebuilt containers
   (`cvenv wrap docker://…`).
 - [Sharing](sharing.md): set up envs your lab group can use and reproduce.
 - [Configuration](configuration.md): the store location, batch build defaults and other settings.

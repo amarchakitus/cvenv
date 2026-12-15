@@ -11,6 +11,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A comparison with other approaches, such as conda-pack and plain Apptainer images:
   [docs/comparison.md](docs/comparison.md).
+- A documentation website: https://amarchakitus.github.io/cvenv/.
 
 ## [0.11.2] - 2026-12-14
 
