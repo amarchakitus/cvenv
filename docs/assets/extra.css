@@ -1,0 +1,39 @@
+/* The landing banner of the home page (scripts/docs_home.py). */
+.cvenv-hero {
+  text-align: center;
+  padding: 2.5rem 0 1.5rem;
+}
+.md-typeset .cvenv-hero h1 {
+  font-size: 3.2rem;
+  font-weight: 700;
+  color: var(--md-default-fg-color);
+  margin: 0 0 0.6rem;
+}
+.md-typeset .cvenv-hero p {
+  font-size: 1.2rem;
+  max-width: 44rem;
+  margin: 0 auto 1.4rem;
+  color: var(--md-default-fg-color--light);
+}
+.md-typeset .cvenv-hero .md-button {
+  font-size: 0.8rem;
+  margin: 0.3rem;
+}
+/* the home page has no sidebars: keep its lines readable */
+.md-main__inner:has(.cvenv-hero) .md-content {
+  max-width: 48rem;
+  margin: 0 auto;
+}
+/* dark mode: the outline buttons in the lighter link color, for contrast */
+[data-md-color-scheme="slate"] .md-typeset .cvenv-hero .md-button:not(.md-button--primary) {
+  color: var(--md-typeset-a-color);
+  border-color: currentColor;
+}
+
+/* the README floats its logo beside the title; the banner centers it above */
+.md-typeset .cvenv-hero img[align] {
+  float: none;
+  display: block;
+  width: 7rem;
+  margin: 0 auto 1rem;
+}
