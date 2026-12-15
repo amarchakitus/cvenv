@@ -15,6 +15,7 @@ theme:
   name: material
   features:
     - content.code.copy
+    - navigation.sections
     - navigation.footer
     - search.highlight
 
@@ -35,13 +36,17 @@ markdown_extensions:
 
 nav:
   - Home: index.md
-  - Getting started: getting-started.md
-  - Configuration: configuration.md
-  - Backends: backends.md
-  - Sharing with your lab: sharing.md
-  - Troubleshooting: troubleshooting.md
-  - Comparison: comparison.md
-  - Guide for AI agents: AGENTS.md
+  - Get started:
+      - Getting started: getting-started.md
+      - How cvenv compares: comparison.md
+  - Guides:
+      - Sharing with your lab: sharing.md
+      - Backends: backends.md
+  - Reference:
+      - Configuration: configuration.md
+  - Help:
+      - Troubleshooting: troubleshooting.md
+      - Guide for AI agents: AGENTS.md
 
 # broken links fail the build (`--strict`)
 validation:
