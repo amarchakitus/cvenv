@@ -1,45 +1,38 @@
+---
+title: Getting Started
+description: Create, build, activate, and migrate conda or pixi environments into single-file HPC images on Slurm and PBS clusters in 10 minutes.
+---
+
 # Getting started
 
-This tutorial takes about ten minutes and assumes you have used conda environments before.
-It covers creating an environment, using it, bringing existing conda environments over, and
-setting up the same env on another cluster.
+This 10-minute tutorial assumes familiarity with conda environments. It covers creating, building, using, migrating, and reproducing single-file environments across HPC clusters.
 
 ## Why cvenv
 
-A conda environment is a directory tree with many files. Even a modest data-science env
-(Python, NumPy, pandas, SciPy) has about 14,000 of them, which matters on clusters that
-limit the number of files per user, and slows down shared filesystems.
+A modest conda environment (Python, NumPy, pandas, SciPy) contains ~14,000 files, which consumes cluster inode quotas and degrades shared filesystem performance.
 
-cvenv keeps what you work with, the list of packages, as a plain text manifest, and installs
-the environment into **a single image file**. Commands run from that image as if the env were
-installed normally: your files, environment variables and GPUs are all available.
+`cvenv` defines your packages in a plain-text [pixi](https://pixi.sh) manifest (`pixi.toml` + `pixi.lock`) and compiles the environment into **a single read-only image file**. Commands execute transparently with your files, environment variables, and GPUs available.
 
 | | conda | cvenv |
 |---|---|---|
-| Packages defined in | the env itself (`environment.yml` exported by hand) | `pixi.toml`, with an exact lock file `pixi.lock` |
-| Installed as | ~14,000 files | 1 image file (plus a few small helper files) |
-| Changing packages | edits the installed env in place | edits the manifest; `cvenv rebuild` makes a new image |
+| Package definition | Installed tree (manual `environment.yml` export) | `pixi.toml` + exact lock file `pixi.lock` |
+| Files on disk | ~14,000 files | 1 image file (+ small metadata/shims) |
+| Updating packages | Mutates installed tree in place | Edits manifest; `cvenv rebuild` builds a new image |
 
-cvenv uses [pixi](https://pixi.sh) for package management, so packages come from the same
-conda-forge channel you already use, and PyPI packages are supported.
-
-The examples assume cvenv is installed with shell integration (the installer offers to set it
-up; see the [README](https://github.com/amarchakitus/cvenv#install)).
+Packages come from `conda-forge` by default, with full PyPI support. The examples below assume shell integration is configured (see [Install](https://github.com/amarchakitus/cvenv#install)).
 
 ## 1. Create an environment
 
-In the directory of a project, run:
+Inside a project directory:
 
 ```bash
 cd ~/projects/analysis
 cvenv init . python=3.12 numpy
 ```
 
-This creates `pixi.toml` in the project directory (and a git repository if it isn't in one
-already) and registers an env named `analysis`, after the directory. The image will live in your
-cvenv store (`~/.cvenv/envs/analysis` by default), keeping large files out of the project.
+This creates `pixi.toml` (and a git repository if none exists) in the project directory and registers an environment named `analysis`. The built image is stored under your `cvenv` store (`~/.cvenv/envs/analysis` by default), keeping large artifacts out of the repository.
 
-For an env that isn't tied to a project, give it a name instead, like `conda create -n`:
+For a standalone environment (similar to `conda create -n`):
 
 ```bash
 cvenv init myenv python=3.12 numpy
@@ -48,11 +41,11 @@ cvenv init myenv python=3.12 numpy
 ## 2. Add packages
 
 ```bash
-cvenv add "pandas>=2" scipy      # conda packages (conda-forge)
+cvenv add "pandas>=2" scipy      # conda-forge packages
 cvenv add --pypi tqdm            # PyPI packages
 ```
 
-Package specs use conda syntax. Nothing is installed yet; `add` only edits the manifest:
+`cvenv add` uses conda version syntax and only updates the manifest:
 
 ```toml
 [dependencies]
@@ -65,7 +58,7 @@ scipy = "*"
 tqdm = "*"
 ```
 
-Commit `pixi.toml` (and later `pixi.lock`) with your code: anyone can recreate the exact env from them.
+Commit `pixi.toml` (and `pixi.lock` once built) with your code so others can reproduce the exact environment.
 
 ## 3. Build the image
 
@@ -73,19 +66,19 @@ Commit `pixi.toml` (and later `pixi.lock`) with your code: anyone can recreate t
 cvenv rebuild
 ```
 
-```
+```text
 cvenv: built 'analysis' in 11s: ~/.cvenv/envs/analysis/.cvenv/image-….sqfs (135.5M, 25 commands shimmed)
 ```
 
-For large envs, build on a compute node instead of the login node:
+For large environments, offload the build to a compute node instead of the login node:
 
 ```bash
-cvenv rebuild --batch --wait     # a batch job of the cluster's job scheduler (Slurm or PBS)
+cvenv rebuild --batch --wait     # builds via Slurm or PBS
 ```
 
-## 4. Use it
+## 4. Use the environment
 
-Activate it like a conda env:
+Activate interactively like conda:
 
 ```bash
 cvenv activate analysis
@@ -94,21 +87,19 @@ which python        # ~/.cvenv/envs/analysis/.cvenv/bin/python
 cvenv deactivate
 ```
 
-Or run single commands without activating:
+Run a single command without activating:
 
 ```bash
 cvenv run --env analysis python train.py
 ```
 
-Every command in the env also has a fixed path (a "shim") that works from anywhere, which is
-useful in batch scripts, Jupyter kernels and IDE settings:
+Or invoke a command's fixed-path shim directly (ideal for batch scripts, Jupyter kernels, and IDEs):
 
 ```bash
 ~/.cvenv/envs/analysis/.cvenv/bin/python train.py
 ```
 
-In a Slurm job (batch scripts may not load your shell setup, so use the `eval` form; with PBS,
-use `#PBS` directives and `mpiexec`):
+In a Slurm batch script (use `eval` since non-interactive jobs may not load `~/.bashrc`; on PBS, use `#PBS` directives and `mpiexec`):
 
 ```bash
 #!/bin/bash
@@ -117,55 +108,49 @@ eval "$(cvenv activate analysis)"
 srun python train.py
 ```
 
-GPUs are passed through automatically. For GPU packages, declare the CUDA version when creating
-the env: `cvenv init gpuenv --cuda 12.0 python=3.12 pytorch-gpu`.
+GPUs are passed through automatically. For CUDA packages, declare the CUDA version at initialization: `cvenv init gpuenv --cuda 12.0 python=3.12 pytorch-gpu`.
 
-## 5. Change it
+## 5. Update packages
 
-Edit dependencies at any time, then rebuild:
+Modify dependencies at any time, then rebuild:
 
 ```bash
 cvenv add matplotlib-base
 cvenv rebuild
 ```
 
-Until you rebuild, the env keeps working with the old image, and cvenv reminds you:
+The existing image continues working until rebuilt, and `cvenv` flags the environment as `stale`:
 
-```
+```text
 $ cvenv envs
   NAME      KIND          BACKEND     STATUS     SIZE  PATH
 * analysis  pixi          squashfuse  stale    135.5M  ~/.cvenv/envs/analysis
 ```
 
-Don't use `pip install` or `conda install` inside an env: the image is read-only, and the
-manifest is what defines the env. Use `cvenv add` and `cvenv add --pypi`.
+Do not run `pip install` or `conda install` inside an environment—the image is read-only. Always use `cvenv add` / `cvenv add --pypi` followed by `cvenv rebuild`.
 
-## 6. Bring existing conda environments
+## 6. Migrate existing conda environments
 
-**From an `environment.yml`**: channels, conda packages and the `pip:` section are converted
-into a `pixi.toml`:
+**From `environment.yml` or `requirements.txt`:** Converts channels, conda dependencies, and `pip:` entries into `pixi.toml`:
 
 ```bash
 cvenv init legacy --import environment.yml
 cvenv rebuild
 ```
 
-A `requirements.txt` works the same way (`--import requirements.txt --python 3.12`).
+For pip requirements files, pass `--import requirements.txt --python 3.12`.
 
-**An installed conda env, as-is**: `wrap-install` packs it into one file without
-re-solving anything, and keeps its original path working:
+**Pack an installed conda environment in place:** `wrap-install` squashes an existing directory without re-solving dependencies and preserves its original path:
 
 ```bash
 cvenv wrap-install oldenv ~/miniconda3/envs/oldenv --replace
-~/miniconda3/envs/oldenv/bin/python -c "import numpy"   # still works
-rm -rf ~/miniconda3/envs/oldenv.cvenv-orig-*            # then free the files
+~/miniconda3/envs/oldenv/bin/python -c "import numpy"   # original path still works
+rm -rf ~/miniconda3/envs/oldenv.cvenv-orig-*            # remove backup once verified
 ```
 
-In our test, a conda env with Python and NumPy went from 9,957 files to 3 at its original
-path, plus a 97 MB image. Scripts, kernels and job files that point to the old path don't need to
-change.
+In testing, a Python + NumPy conda environment shrank from 9,957 files to 3 files at its original path plus a 97 MB image, requiring no changes to existing scripts or kernels.
 
-## conda to cvenv
+## Conda to cvenv quick reference
 
 | conda | cvenv |
 |---|---|
@@ -182,45 +167,39 @@ change.
 
 ## Moving to another cluster
 
-Move the manifest, not the image. The files `pixi.toml` and `pixi.lock` describe the env exactly, so a
-rebuild on the new cluster installs the same package versions. Images are cheap to rebuild and
-specific to a cluster's setup.
+Transfer `pixi.toml` and `pixi.lock`, not the image file. Images are cluster-specific and quick to rebuild, while the lock file guarantees identical package versions.
 
-**On the new cluster, once:**
+**1. Install `cvenv` once on the target cluster:**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/amarchakitus/cvenv/main/installation.sh | bash
 ```
 
-The installer detects Apptainer or squashfuse and asks for the settings below.
-
-**For each project:**
+**2. Register and rebuild each project:**
 
 ```bash
 git clone git@github.com:me/analysis.git && cd analysis
-cvenv init .                 # registers the existing pixi.toml; nothing is re-solved
+cvenv init .                 # adopts existing pixi.toml without re-solving
 cvenv rebuild                # or: cvenv rebuild --batch --wait
 ```
 
-**Check on each new cluster:**
+**3. Verify cluster-specific settings:**
 
-| Setting | Why it matters | How |
+| Setting | Why it matters | Command / check |
 |---|---|---|
-| Store location | Images take hundreds of MB to GBs; use a filesystem with space that isn't purged (a purged image only needs a rebuild) | `cvenv config set store /project/me/envs` |
-| Account and partition/queue for batch builds | Differ between clusters | Slurm: `cvenv config set slurm-args "-A acct -p part"`; PBS: `cvenv config set pbs-args "-A acct -q queue"` |
-| Build location | Build large envs on compute nodes rather than the login node | `cvenv config set rebuild-mode batch` |
-| Build scratch | Builds need fast node-local disk; change it if `/tmp` is small or mounted `noexec` | `cvenv config set build-tmpdir /local/scratch` |
-| CPU architecture | ARM clusters (e.g. Grace Hopper) need `linux-aarch64` in the manifest; add it once and commit the updated lock | `pixi workspace platform add linux-aarch64` |
-| GPU | `[system-requirements] cuda` travels with the manifest; the new cluster's driver must support that CUDA version | `nvidia-smi` on a GPU node |
-| Data paths (Apptainer) | Only `$HOME`, `/tmp`, the current directory and the site's default bind paths are visible in the container | `binds = ["/data"]` under `[tool.cvenv]`, or `CVENV_BINDS` |
+| Store path | Place multi-GB images on non-purged project storage | `cvenv config set store /project/me/envs` |
+| Scheduler args | Accounts and partitions/queues vary by cluster | Slurm: `cvenv config set slurm-args "-A acct -p part"`<br>PBS: `cvenv config set pbs-args "-A acct -q queue"` |
+| Default build mode | Offload heavy builds from login nodes | `cvenv config set rebuild-mode batch` |
+| Build scratch | Needs fast node-local storage (if `/tmp` is small or `noexec`) | `cvenv config set build-tmpdir /local/scratch` |
+| CPU architecture | ARM clusters (e.g. Grace Hopper) require `linux-aarch64` in the manifest | `pixi workspace platform add linux-aarch64` |
+| GPU / CUDA | Target GPU driver must support `[system-requirements] cuda` | `nvidia-smi` on a GPU node |
+| Bind paths (Apptainer) | Only `$HOME`, `/tmp`, cwd, and site binds are mounted by default | `binds = ["/data"]` under `[tool.cvenv]` or `CVENV_BINDS` |
 
-`cvenv config` shows every setting and where its value comes from; see
-[configuration](configuration.md) for the full list.
+Run `cvenv config` to inspect active settings and their sources; see [Configuration](configuration.md) for details.
 
 ## Next steps
 
-- [README](https://github.com/amarchakitus/cvenv#readme): all commands, sharing envs with your group, prebuilt containers
-  (`cvenv wrap docker://…`).
-- [Sharing](sharing.md): set up envs your lab group can use and reproduce.
-- [Configuration](configuration.md): the store location, batch build defaults and other settings.
-- [Backends](backends.md): how images are built and run (Apptainer or squashfuse).
+- [README](https://github.com/amarchakitus/cvenv#readme): command summary, container wrapping (`cvenv wrap`), and common workflows.
+- [Sharing with your lab](sharing.md): share read-only environments across a Linux group.
+- [Configuration](configuration.md): scheduler defaults, image compression, caching, and `[tool.cvenv]` options.
+- [Backends](backends.md): Apptainer, SingularityCE, and `squashfuse` internals.
