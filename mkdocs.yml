@@ -4,8 +4,8 @@
 # (it only needs the site directory inside the repository).
 site_name: cvenv
 site_description: >-
-  Pixi and conda environments packed into a single file, for HPC clusters with file-count (inode)
-  quotas and shared filesystems such as Lustre, GPFS or NFS.
+  Single-file conda and pixi environments for HPC clusters. Avoid inode quotas and slow Lustre,
+  GPFS, or NFS imports using Apptainer or SquashFS—no root required.
 site_url: https://amarchakitus.github.io/cvenv/
 repo_url: https://github.com/amarchakitus/cvenv
 repo_name: amarchakitus/cvenv
