@@ -1,26 +1,36 @@
-<img src="docs/assets/cvenv-logo.svg" alt="" width="120" align="right">
+<img src="docs/assets/cvenv-logo.svg" alt="cvenv logo" width="120" align="right">
 
 # cvenv
 
-Pixi and conda environments packed into a single file, for HPC clusters with file-count (inode)
-quotas and shared filesystems such as Lustre, GPFS or NFS.
+Single-file conda and pixi environments for HPC clusters with inode quotas and shared filesystems (Lustre, GPFS, NFS)—no root required.
 
-A conda or pixi environment is 10,000–200,000 files. On a cluster, that is how you hit "Disk quota
-exceeded" on your inode quota, and why Python starts slowly: every import looks up thousands of
-files on the shared filesystem's metadata servers. cvenv keeps each env a normal pixi workspace
-(`pixi.toml` + `pixi.lock`) and installs it into one image file instead. Commands run from the
-image with your environment variables, working directory and GPUs passed through. Images are
-built either with [Apptainer](https://apptainer.org) or, where Apptainer is unavailable, as
-SquashFS images mounted without root ([backends](docs/backends.md)). No root or admin is needed.
+<!-- badges:start -->
+[![CI](https://github.com/amarchakitus/cvenv/actions/workflows/ci.yml/badge.svg)](https://github.com/amarchakitus/cvenv/actions/workflows/ci.yml)
+[![Docs](https://img.shields.io/badge/docs-amarchakitus.github.io-indigo)](https://amarchakitus.github.io/cvenv/)
+[![Release](https://img.shields.io/github/v/release/amarchakitus/cvenv)](https://github.com/amarchakitus/cvenv/releases)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/amarchakitus/cvenv/blob/main/LICENSE)
+<!-- badges:end -->
 
-For example, an env with numpy and scipy, measured on a Lustre cluster:
+A standard conda or pixi environment contains 10,000–200,000 files. On HPC clusters, this rapidly exhausts file-count (inode) quotas and slows Python startup as every import queries shared filesystem metadata servers.
 
-| | Plain pixi env | cvenv |
+`cvenv` manages each environment as a standard [pixi](https://pixi.sh) workspace (`pixi.toml` + `pixi.lock`) and compiles it into a single read-only image file—either an [Apptainer](https://apptainer.org) (`.sif`) container or a rootless SquashFS image mounted via `squashfuse` ([backends](docs/backends.md)). Commands execute with your working directory, environment variables, and GPUs passed through transparently.
+
+Measured on a Lustre cluster for a `numpy` + `scipy` environment:
+
+| Metric | Plain pixi environment | cvenv |
 |---|---|---|
-| Files on the shared filesystem | 9,662 | 36 |
-| Metadata lookups per `import numpy, scipy.linalg` | 2,540 | fewer than 240 |
+| Files on shared filesystem | 9,662 | 36 |
+| Metadata lookups per `import numpy, scipy.linalg` | 2,540 | < 240 |
 
-How it compares with conda-pack, plain Apptainer and others: [comparison](docs/comparison.md).
+See [How cvenv compares](docs/comparison.md) for trade-offs against `conda-pack`, manual Apptainer/SquashFS images, and site container runtimes.
+
+## Key features
+
+- **Single-file environments:** Eliminates inode sprawl and metadata bottlenecks using Apptainer, SingularityCE, or rootless `squashfuse` with zstd compression.
+- **Reproducible by default:** Environments are defined by `pixi.toml` and `pixi.lock` (conda-forge and PyPI), with automatic staleness detection and atomic rebuilds.
+- **Cluster-native builds:** Offload large builds to Slurm or PBS compute nodes (`--batch`), accelerate updates with `--incremental`, and reuse a node-local package cache.
+- **Drop-in execution:** Run via `cvenv activate`, `cvenv run`, or fixed-path shims (`<env>/.cvenv/bin/python`) suitable for batch scripts, Jupyter kernels, and IDEs, with automatic CUDA/ROCm passthrough.
+- **Lab sharing & migration:** Share read-only environments across Linux groups (`cvenv share`), import `environment.yml`/`requirements.txt`, wrap OCI/SIF images (`cvenv wrap`), or pack existing conda trees in place (`cvenv wrap-install`).
 
 ## Install
 
@@ -28,31 +38,19 @@ How it compares with conda-pack, plain Apptainer and others: [comparison](docs/c
 curl -fsSL https://raw.githubusercontent.com/amarchakitus/cvenv/main/installation.sh | bash
 ```
 
-or from a checkout: `git clone https://github.com/amarchakitus/cvenv && cd cvenv && ./installation.sh`.
+Or from a local checkout: `git clone https://github.com/amarchakitus/cvenv && cd cvenv && ./installation.sh`.
 
-Requires Linux with Apptainer, or with FUSE for the squashfuse backend. The installer detects
-what's available, asks where envs should be stored (plus, with a job scheduler such as Slurm or PBS, the
-arguments for batch build jobs and whether builds run as batch jobs by default, and whether to set
-up your shell), and installs pixi into your home directory if it is missing, and
-squashfuse on Debian/Ubuntu (elsewhere, without Apptainer: `pixi global install squashfuse`).
-The shell setup (`cvenv activate`) is for bash and zsh; `cvenv run` and the shims work from
-any shell.
+**Requirements:** Linux (`x86_64` or `aarch64`) with Apptainer/SingularityCE, or FUSE for the `squashfuse` backend. The installer detects available backends and schedulers (Slurm/PBS), configures your store directory and shell integration (bash/zsh; `cvenv run` and shims work in any shell), and installs `pixi` (plus `squashfuse` on Debian/Ubuntu; elsewhere without Apptainer, run `pixi global install squashfuse`).
 
-For a non-interactive install:
+For unattended installation:
 
 ```bash
 ./installation.sh --yes --store /project/me/envs --batch-args "-A myacct -p mypart" --modify-rc
 ```
 
-`--batch-args` takes your job scheduler's arguments: sbatch's on Slurm, qsub's on PBS (e.g.
-`-A myacct -q myqueue`).
+`--batch-args` accepts native scheduler flags (`sbatch` on Slurm, `qsub` on PBS such as `-A myacct -q myqueue`). Run `./installation.sh --help` for all options.
 
-Update with `cvenv self-update`. Re-running the installer also works and refreshes pixi and
-squashfuse; your settings are kept either way. Both list the breaking changes since the version
-you had, if any, with a link to the changelog. See `./installation.sh --help` for all options.
-
-Release binaries (after v0.5.0) carry signed build provenance. To check that a binary
-downloaded from the releases page was built by this repository's CI:
+**Updating & verification:** Update in place with `cvenv self-update` (or re-run `installation.sh` to also refresh `pixi` and `squashfuse`); both preserve your settings and report any breaking changes. Release binaries (after v0.5.0) include signed SLSA build provenance:
 
 ```bash
 gh attestation verify cvenv-x86_64-unknown-linux-gnu --repo amarchakitus/cvenv
@@ -60,75 +58,69 @@ gh attestation verify cvenv-x86_64-unknown-linux-gnu --repo amarchakitus/cvenv
 
 ## Quick start
 
-New to cvenv? Start with the [tutorial](docs/getting-started.md).
+New to `cvenv`? Follow the 10-minute [Getting Started tutorial](docs/getting-started.md).
 
 ```bash
-cvenv init myenv python=3.12 numpy        # creates <store>/myenv/pixi.toml
+cvenv init myenv python=3.12 numpy        # create <store>/myenv/pixi.toml
 cvenv activate myenv
-cvenv add scipy "pandas>=2"               # edits pixi.toml only
+cvenv add scipy "pandas>=2"               # update pixi.toml
 cvenv add --pypi wandb
-cvenv rebuild                             # builds the image
-python script.py                          # runs from the image
+cvenv rebuild                             # build the single-file image
+python script.py                          # execute from the image
 cvenv deactivate
 ```
 
-For a GPU env, declare the CUDA version: `cvenv init gpuenv --cuda 12.0 python=3.12 pytorch-gpu`.
-
-For a project, run `cvenv init .` in its directory (like `uv init .`). This creates `pixi.toml`
-and a git repository there (`--vcs none` to skip), names the env after the directory (`--name`
-to change), and keeps its images in `<store>/NAME`, away from the project.
+- **GPU environments:** Declare the target CUDA version at creation: `cvenv init gpuenv --cuda 12.0 python=3.12 pytorch-gpu`.
+- **Project environments:** Run `cvenv init .` inside a project directory to create `pixi.toml` (and a git repo unless `--vcs none`), name the environment after the directory (`--name` overrides), and keep image files out of the repo under `<store>/NAME`.
 
 ## Commands
 
-| Command | Description |
+| Command | Purpose |
 |---|---|
-| `cvenv init NAME [PKG…]` | Creates an env in `<store>/NAME` (`--path DIR`, `--cuda VER`, `-c CHANNEL`) |
-| `cvenv init DIR [PKG…]` | Creates (or adopts) `pixi.toml` in a project directory such as `.`, plus a git repo; images go to `<store>/NAME` |
-| `cvenv init NAME --import FILE` | Creates an env from `environment.yml` or `requirements.txt` |
-| `cvenv init NAME --manifest PATH` | Registers an existing `pixi.toml` or `pyproject.toml` |
-| `cvenv wrap NAME IMAGE` | Uses an existing container: `.sif`, `docker://…`, `oras://…` |
-| `cvenv wrap-install NAME DIR` | Packs an existing installation, such as a conda env, into one file |
-| `cvenv activate [NAME]`, `cvenv deactivate` | Puts the env's commands on `PATH`, or removes them |
-| `cvenv add …`, `cvenv remove …` | Changes dependencies (pixi syntax); takes effect on rebuild |
-| `cvenv rebuild` | Builds the image (`--batch`, `--incremental`, `--update`, `--backend`, `--companions`; `--cancel` stops a batch build) |
-| `cvenv run CMD…` | Runs a command, a pixi task or a quoted command line (`"a && b"`) in the env |
-| `cvenv shell` | Starts an interactive shell in the env |
-| `cvenv envs` | Lists envs and their status (`--json` for scripts) |
-| `cvenv info`, `cvenv list [PATTERN]` | Shows env details (`--json` for scripts), or installed packages |
-| `cvenv log [-f]` | Shows the env's latest build log, local or batch (`-f` follows it) |
-| `cvenv task …` | Manages pixi tasks |
-| `cvenv move NAME DEST` | Moves an env to another directory |
-| `cvenv share NAME`, `cvenv register PATH` | Shares an env with your group after checking they can use it (`--check` only checks, `--private` undoes it), or adds a shared one |
-| `cvenv unregister NAME [--delete]` | Forgets an env, optionally deleting its files |
-| `cvenv unmount [--env NAME] [--lazy]` | Unmounts an env's image on this node, if nothing uses it (squashfuse) |
-| `cvenv config [get\|set\|unset KEY [VALUE]]` | Shows or changes settings |
-| `cvenv cache dir\|size\|prune\|clean` | Shows, prunes or empties the package cache of builds |
-| `cvenv self-update` | Updates cvenv to the latest release (`--check`, `--version VER`, `--verify-attestation`) |
+| `cvenv init NAME [PKG…]` | Create an environment in `<store>/NAME` (`--path`, `--cuda`, `-c`) |
+| `cvenv init DIR [PKG…]` | Initialize or adopt `pixi.toml` in a project directory (e.g. `.`); store images in `<store>/NAME` |
+| `cvenv init NAME --import FILE` | Import dependencies from `environment.yml` or `requirements.txt` |
+| `cvenv init NAME --manifest PATH` | Register an existing `pixi.toml` or `pyproject.toml` |
+| `cvenv wrap NAME IMAGE` | Wrap an existing container (`.sif`, `docker://…`, `oras://…`) |
+| `cvenv wrap-install NAME DIR` | Pack an existing directory (e.g. conda env) into a single image |
+| `cvenv activate [NAME]` / `deactivate` | Add or remove the environment's shims on `PATH` |
+| `cvenv add …` / `remove …` | Edit manifest dependencies (pixi syntax); apply with `rebuild` |
+| `cvenv rebuild` | Build the image (`--batch`, `--incremental`, `--update`, `--backend`, `--companions`, `--cancel`) |
+| `cvenv run CMD…` | Run a command, pixi task, or quoted command string in the environment |
+| `cvenv shell` | Start an interactive shell inside the environment |
+| `cvenv envs` | List registered environments and build status (`--json`) |
+| `cvenv info` / `list [PATTERN]` | Show environment metadata (`--json`) or installed packages |
+| `cvenv log [-f]` | View or follow (`-f`) the latest local or batch build log |
+| `cvenv task …` | Manage pixi tasks |
+| `cvenv move NAME DEST` | Relocate an environment directory |
+| `cvenv share NAME` / `register PATH` | Share an environment read-only with your group (`--check`, `--private`) or register a shared one |
+| `cvenv unregister NAME [--delete]` | Remove an environment from the registry, optionally deleting its files |
+| `cvenv unmount [--env NAME] [--lazy]` | Unmount a `squashfuse` image on the current node |
+| `cvenv config [get\|set\|unset KEY [VAL]]` | Inspect or modify settings |
+| `cvenv cache dir\|size\|prune\|clean` | Manage the node-local build package cache |
+| `cvenv self-update` | Update `cvenv` (`--check`, `--version`, `--verify-attestation`) |
 
-Commands act on the env given by `--env NAME` (or `--env /path/to/env`), otherwise on the env
-whose directory you are in, otherwise on the active env. Every command and option is in the
-[command line reference](docs/cli.md); `cvenv agent-guide` prints a usage guide for AI coding
-agents.
+Commands target `--env NAME|PATH`, then the current directory's environment, then the active environment. See the [CLI reference](docs/cli.md) for all flags, or run `cvenv agent-guide` for the AI coding agent guide.
 
-## Common tasks
+## Common workflows
 
-**Build large envs on a compute node**
+**Build large environments on a compute node**
 
 ```bash
-cvenv config set slurm-args "-A myacct -p mypart"   # once; on PBS: pbs-args "-A myacct -q myqueue"
-cvenv rebuild --batch --wait                        # as a batch job of the cluster's scheduler
-cvenv log -f                                        # follow its log (in another shell, or without --wait)
-cvenv rebuild --cancel                              # if you change your mind
-cvenv config set rebuild-mode batch                 # optional: always build as a batch job
+cvenv config set slurm-args "-A myacct -p mypart"   # PBS: pbs-args "-A myacct -q myqueue"
+cvenv rebuild --batch --wait                        # submit and wait for completion
+cvenv log -f                                        # stream the build log
+cvenv rebuild --cancel                              # cancel a queued or running build
+cvenv config set rebuild-mode batch                 # optional: default to batch builds
 ```
 
-**Rebuild faster after a small change**
+**Fast incremental rebuilds**
 
 ```bash
 cvenv rebuild --incremental
 ```
 
-**Use an env in a batch job**
+**Use in Slurm or PBS batch jobs**
 
 ```bash
 #!/bin/bash
@@ -137,68 +129,63 @@ eval "$(cvenv activate myenv)"
 srun python train.py
 ```
 
-With PBS, `#PBS` directives instead (`#PBS -l select=1:ngpus=1`) and `mpiexec` instead of `srun`.
-Alternatively, call a command directly through its shim: `<env>/.cvenv/bin/python train.py`.
+For PBS, use `#PBS` directives (e.g. `#PBS -l select=1:ngpus=1`) and `mpiexec`. You can also invoke shims directly without activating: `<env>/.cvenv/bin/python train.py`.
 
-**Use an existing container**
+**Wrap an existing container image**
 
 ```bash
 cvenv wrap ngc docker://nvcr.io/nvidia/pytorch:24.10-py3
 cvenv run --env ngc python train.py
 ```
 
-**Shrink an existing conda env**
+**Pack an existing conda environment in place**
 
 ```bash
 cvenv wrap-install oldenv /project/me/envs/oldenv --replace
-cvenv run --env oldenv python -c "import numpy"   # check that it works
-rm -rf /project/me/envs/oldenv.cvenv-orig-*      # then delete the original files
+cvenv run --env oldenv python -c "import numpy"     # verify the packed image
+rm -rf /project/me/envs/oldenv.cvenv-orig-*         # remove backup once verified
 ```
 
-The original path (`/project/me/envs/oldenv/bin/python`) keeps working. To try the env first,
-leave out `--replace` and add it in a second run. That run refuses if packages were installed or
-removed in the meantime (it checks the package metadata and bin directories, not every file):
-re-squash with `cvenv rebuild --env oldenv` first.
+Existing paths (`/project/me/envs/oldenv/bin/python`) continue working transparently. Omit `--replace` to test first, then re-run with `--replace` (re-squash via `cvenv rebuild` first if packages changed in between).
 
-**Share an env with your group**
+**Share an environment with your group**
 
 ```bash
-cvenv share myenv --check             # could your group use it? (changes nothing)
-cvenv share myenv                     # as the owner: read-only for them, re-applied after rebuilds
-cvenv register /project/me/envs/myenv # as a group member, once
-cvenv share myenv --private           # undo
+cvenv share myenv --check             # verify group accessibility (dry run)
+cvenv share myenv                     # grant read-only access (re-applied on rebuild)
+cvenv register /project/me/envs/myenv # run once by group members
+cvenv share myenv --private           # revoke group access
 ```
 
-See [sharing](docs/sharing.md) for a walk-through for lab groups, with common issues.
+See [Sharing with your lab](docs/sharing.md) for a full group setup guide.
 
-## Good to know
+## Operational notes
 
-- Don't `pip install` into an env; use `cvenv add --pypi PKG` and `cvenv rebuild`. cvenv warns
-  when an env's manifest has changed since its last build.
-- With the squashfuse backend, each user's mounts are private to them where the node allows it
-  (unprivileged user namespaces), so several users can use a shared env on one node at once.
-  Elsewhere mounts belong to one user on one node. See [backends](docs/backends.md#mounting).
-- pixi tasks work as with `pixi run`, including dependencies on tasks of other pixi
-  environments: an image holds one pixi environment, so `cvenv rebuild` also builds one for
-  each other environment the tasks use (in `<env>/.cvenv/companions/`). Dependency changes
-  in other environments of the manifest don't make it stale; `cvenv rebuild --companions`
-  (or `--no-cache`) rebuilds them all. Moving an env with tasks
-  rebuilds it, because pixi finds installed envs by the manifest's path.
-- Settings, per-env options and environment variables are documented in
-  [configuration](docs/configuration.md).
+- **Read-only images:** Do not run `pip install` inside an environment; add dependencies with `cvenv add --pypi PKG` and run `cvenv rebuild`. `cvenv` warns whenever the manifest diverges from the built image.
+- **Concurrent `squashfuse` mounts:** Where unprivileged user namespaces are enabled, mounts are private per user, allowing multiple users to share an environment on the same node simultaneously; otherwise mounts are node-shared per user. See [Backends: Mounting](docs/backends.md#mounting).
+- **Multi-environment pixi tasks:** Tasks referencing other pixi environments automatically build companion images under `<env>/.cvenv/companions/`. Run `cvenv rebuild --companions` (or `--no-cache`) to force rebuilding all companions; `cvenv move` rebuilds task-bearing environments automatically.
+- **Configuration:** Global settings, `[tool.cvenv]` manifest options, compression, and environment variables are documented in [Configuration](docs/configuration.md).
+
+## Documentation
+
+- [Getting started](docs/getting-started.md) — 10-minute tutorial and conda-to-cvenv cheat sheet
+- [How cvenv compares](docs/comparison.md) — Comparison with conda, `conda-pack`, Apptainer, and SquashFS
+- [Backends](docs/backends.md) — Apptainer, SingularityCE, and `squashfuse` architecture and limits
+- [Sharing with your lab](docs/sharing.md) — Group permissions, ACLs, and reproducible lock files
+- [Configuration](docs/configuration.md) — Settings, batch schedulers, compression, caching, and env vars
+- [Command line reference](docs/cli.md) — Complete flag reference for every subcommand
+- [Troubleshooting](docs/troubleshooting.md) — Solutions for CUDA, leaking env vars, binds, and mounts
+- [Guide for AI agents](docs/AGENTS.md) — Compact operational guide (`cvenv agent-guide`)
 
 ## Development
 
 ```bash
-./installation.sh --from-source   # build bin/cvenv with pixi and install it
-pixi run build                    # rebuild bin/cvenv
-pixi run test
+./installation.sh --from-source   # build bin/cvenv via pixi and install
+pixi run build                    # compile static release binary (bin/cvenv)
+pixi run test                     # run unit and CLI integration tests
 ```
 
-Pushing a `v*` tag publishes static x86_64 and aarch64 binaries through
-`.github/workflows/ci.yml`; the tag must match the version in `Cargo.toml`.
-
-See [CONTRIBUTING.md](https://github.com/amarchakitus/cvenv/blob/main/CONTRIBUTING.md) for contributing and [CHANGELOG.md](https://github.com/amarchakitus/cvenv/blob/main/CHANGELOG.md) for release notes.
+Pushing a `v*` tag matching `Cargo.toml` builds and publishes static `x86_64` and `aarch64` binaries via `.github/workflows/ci.yml`. See [CONTRIBUTING.md](https://github.com/amarchakitus/cvenv/blob/main/CONTRIBUTING.md) and [CHANGELOG.md](https://github.com/amarchakitus/cvenv/blob/main/CHANGELOG.md).
 
 ## License
 
