@@ -1,259 +1,190 @@
+---
+title: Troubleshooting HPC Environment Issues
+description: "Fix cvenv and HPC issues: CUDA mismatches, leaking host env vars, Apptainer bind paths, Slurm/PBS build failures, and squashfuse mounts."
+---
+
 # Troubleshooting
 
 ## First checks
 
 ```bash
 cvenv info --env NAME                   # status, backend, staleness reasons
-cvenv list --env NAME PKG               # installed version and the index/channel it came from
-cvenv run --env NAME env | sort         # environment variables as seen inside the env
-CVENV_DEBUG=1 cvenv run --env NAME CMD  # the exact container/mount command
-cvenv log --env NAME                    # latest build log, local or batch (-f follows it); the files are
-                                        # <env>/.cvenv/build.log and build-<jobid>.log (newest 5 kept)
+cvenv list --env NAME PKG               # installed version and channel/index
+cvenv run --env NAME env | sort         # environment variables inside the env
+CVENV_DEBUG=1 cvenv run --env NAME CMD  # exact Apptainer or squashfuse invocation
+cvenv log --env NAME                    # latest local or batch build log (-f to follow; newest 5 kept)
 ```
 
-Errors are often followed by a `cvenv: hint:` line with the fix. Use `cvenv --help` for a
-command overview and `cvenv help COMMAND` for the full options.
+Most errors include a `cvenv: hint:` line with the direct fix. Use `cvenv --help` or `cvenv help COMMAND` for option details.
 
-## Damaged configuration, registry or environment descriptor
+## Damaged configuration, registry, or environment descriptor
 
-If cvenv reports invalid JSON or expects a JSON object, make a copy of the named file before
-editing it. Repair it or restore a known good backup, then retry the command. Deleting a file
-can lose settings, registrations or the identity and sharing details in `.cvenv/env.json`.
-A shim can still find a shared env from its descriptor, but checking companion images needs
-the personal registry to determine which envs run the tasks.
+If `cvenv` reports invalid JSON, back up the reported file before editing, repair it or restore a known-good copy, and retry. Avoid deleting `config.json`, `registry.json`, or `.cvenv/env.json`, which store settings, registrations, and sharing metadata. Shims can still resolve a shared environment via its descriptor, though companion-image checks require a valid personal registry.
 
-## Another process registered the env during creation
+## Registration race during creation
 
-If `init`, `wrap` or `wrap-install` loses a registration race, files may remain in the directory
-shown in the hint. Check `cvenv envs` and inspect the directory. Keep it if a registered env
-uses it. Otherwise remove only the files created by the failed command, taking care to
-preserve any existing project files.
+If `init`, `wrap`, or `wrap-install` loses a concurrent registration race, leftover files may remain in the hinted directory. Check `cvenv envs` first; keep the directory if a registered environment owns it, otherwise remove only files created by the failed command while preserving existing project files.
 
 ## Where the fixes go
 
-Fixes below edit the env's **manifest**: the file shown as `manifest` by `cvenv info --env NAME`.
+Manifest fixes below apply to the file reported as `manifest` by `cvenv info --env NAME`:
 
-| Manifest | cvenv settings | pixi settings (`dependencies`, `pypi-options`, ...) |
+| Manifest | cvenv settings | pixi settings (`dependencies`, `pypi-options`, …) |
 |---|---|---|
-| `pixi.toml` | `[tool.cvenv]` | top level, e.g. `[pypi-options]` |
-| `pyproject.toml` | `[tool.cvenv]` | under `tool.pixi`, e.g. `[tool.pixi.pypi-options]` |
-| `<env>/cvenv.toml` (wrapped envs) | top level, no `[tool.cvenv]` header | n/a |
+| `pixi.toml` | `[tool.cvenv]` | Top level (e.g. `[pypi-options]`) |
+| `pyproject.toml` | `[tool.cvenv]` | Under `tool.pixi` (e.g. `[tool.pixi.pypi-options]`) |
+| `<env>/cvenv.toml` (wrapped) | Top level (no header) | N/A |
 
-Changes to `[tool.cvenv]` `env`, `unset-env`, `binds`, `gpu` and `apptainer-args` apply on the next command.
-Package changes, `base-image` and `post-commands` need `cvenv rebuild --env NAME`.
+Runtime options (`env`, `unset-env`, `binds`, `gpu`, `apptainer-args`) take effect immediately. Package changes, `base-image`, and `post-commands` require `cvenv rebuild --env NAME`.
 
 ## Host settings leaking into the env
 
-**Symptom:** a tool fails with a path that doesn't exist, often under `/software`, a module tree or
-a conda install, e.g. `No such file or directory: '/software/.../x86_64-conda-linux-gnu-cc'`.
+**Symptom:** Tools fail referencing non-existent host paths under `/software`, module trees, or a conda base install (e.g. `No such file or directory: '/software/.../x86_64-conda-linux-gnu-cc'`).
 
-**Cause:** host environment variables pass through. Ones set by `module load` or a conda base env
-in `~/.bashrc` (`CC`, `CXX`, `CFLAGS`, `LD_LIBRARY_PATH`, `CUDA_HOME`, `PYTHONPATH`, ...) point at
-host software that the env can't use or can't see.
+**Cause:** Host environment variables from `module load` or `~/.bashrc` (`CC`, `CXX`, `CFLAGS`, `LD_LIBRARY_PATH`, `CUDA_HOME`, `PYTHONPATH`) pass through into the environment.
 
-**Fix:** override the variable in the env's manifest (see [Where the fixes go](#where-the-fixes-go)),
-e.g. in `pixi.toml`:
+**Fix:** Override or unset them in the manifest ([Where the fixes go](#where-the-fixes-go)):
 
 ```toml
 [tool.cvenv]
 env = { CC = "gcc", CUDA_HOME = "" }
-unset-env = ["LD_LIBRARY_PATH"]   # removed, not set to ""
+unset-env = ["LD_LIBRARY_PATH"]   # strips host value without setting ""
 ```
 
-No rebuild is needed. `unset-env` suits variables like `LD_LIBRARY_PATH`, where a host value
-breaks the env's CUDA or other libraries. It takes out the host's value only: with Apptainer,
-the entries Apptainer adds (the GPU driver libraries of `--nv`/`--rocm`) and the image's own
-stay. For a single command instead: `env -u VAR cvenv run --env NAME ...`.
+No rebuild is required. `unset-env` removes only the host value while preserving Apptainer's `--nv`/`--rocm` driver libraries and image-internal paths. For a one-off override: `env -u VAR cvenv run --env NAME ...`.
 
-## A tool the env needs at runtime is missing
+## Missing runtime build tool or compiler
 
-**Symptom:** JIT compilation, torch.compile, Triton, C/C++ extensions or build steps fail with
-`cc: not found`, `git: not found`, missing `nvcc` or missing headers.
+**Symptom:** JIT compilation, `torch.compile`, Triton, or C/C++ extensions fail with `cc: not found`, `git: not found`, missing `nvcc`, or missing headers.
 
-**Cause:** the image only contains what the manifest lists. The host's compilers and tools aren't
-in the env (apptainer), and the host's versions may not match it anyway.
+**Cause:** Apptainer images contain only packages declared in the manifest; host compilers are excluded (and often ABI-incompatible).
 
-**Fix:** add the tool from conda-forge and rebuild, e.g. `gcc`, `gxx`, `make`, `git`,
-`cuda-nvcc`. Point the build variable at it if the host sets one (see above).
+**Fix:** Add the required conda-forge packages (e.g. `gcc`, `gxx`, `make`, `git`, `cuda-nvcc`) and rebuild. Override conflicting host variables as shown above.
 
-## `ModuleNotFoundError` for a dependency of an installed package
+## `ModuleNotFoundError` for an optional dependency
 
-**Cause:** an optional dependency isn't installed, e.g. one that a package extra should provide, or
-an import that is only made on some code paths.
+**Cause:** An optional extra or conditional runtime dependency is not listed in the manifest.
 
-**Fix:** add the missing package directly (`cvenv add --env NAME --pypi PKG`, or the conda-forge
-name), batch the additions, then `cvenv rebuild --env NAME --incremental`.
+**Fix:** Batch-add the missing packages (`cvenv add --env NAME --pypi PKG` or the conda-forge package), then run `cvenv rebuild --env NAME --incremental`.
 
-## Your own code isn't importable
+## Project source code is not importable
 
-**Cause:** the project's source tree isn't installed in the image.
+**Cause:** Your local source tree is not installed in the image.
 
-**Fix:** set `PYTHONPATH=/path/to/project/src` in the job script, or in the manifest under
-`[tool.cvenv] env`.
-An editable path dependency also works, but records the path at build time: rebuild after moving
-the project.
+**Fix:** Set `PYTHONPATH=/path/to/project/src` in your job script or `[tool.cvenv] env`. Editable path dependencies also work, but bake in the build-time path—rebuild if you move the project.
 
 ## File not found inside the env (apptainer)
 
-**Cause:** only `$HOME`, `/tmp`, the cwd, the manifest directory and the site's bind paths are
-visible.
+**Cause:** Apptainer exposes only `$HOME`, `/tmp`, cwd, the manifest directory, and site default binds. (`squashfuse` sees all host paths.)
 
-**Fix:** `CVENV_BINDS=/data,/other cvenv run ...` for one command, or `binds = ["/data"]` under
-`[tool.cvenv]` in the manifest.
-squashfuse envs see all host paths.
+**Fix:** Pass `CVENV_BINDS=/data,/other cvenv run ...` for a single command, or persist `binds = ["/data"]` under `[tool.cvenv]`.
 
-## GPU not usable or wrong CUDA build
+## GPU unavailable or wrong CUDA build
 
-**Symptom:** `torch.cuda.is_available()` is `False`, `CUDA driver version is insufficient`,
-`no kernel image is available`, or a build of PyTorch, JAX, etc. for the wrong CUDA.
+**Symptom:** `torch.cuda.is_available()` returns `False`, `CUDA driver version is insufficient`, `no kernel image is available`, or a CPU-only / wrong-CUDA build was installed.
 
-**Cause:** the package was built for a newer CUDA than the node's driver supports, or the
-CPU-only build was installed.
+**Cause:** Package CUDA version exceeds the compute node's driver, or CPU wheels were resolved.
 
 **Fix:**
-- Check what the GPU nodes support: `nvidia-smi` on a GPU node ("CUDA Version" is the maximum).
-  Login and build nodes can have different drivers, or no GPU at all.
-- Create the env with `--cuda` at or below that version (`[system-requirements] cuda`).
-- Pin a build for that CUDA: conda-forge `cuda-version = "12.6.*"`, or PyPI wheels from the
-  matching index (e.g. `https://download.pytorch.org/whl/cu126`).
-- Verify with `cvenv list --env NAME cuda_runtime`: its version is the CUDA the wheels were built for.
-- Run GPU checks inside a GPU allocation.
 
-## PyPI packages come from the wrong index or don't resolve
+- Check maximum supported CUDA via `nvidia-smi` on a **GPU node** (login/build nodes often differ).
+- Set `--cuda` at or below that version (`[system-requirements] cuda`).
+- Pin matching builds: conda-forge `cuda-version = "12.6.*"`, or wheels from the matching PyTorch index (e.g. `https://download.pytorch.org/whl/cu126`).
+- Verify with `cvenv list --env NAME cuda_runtime` and run GPU checks inside a GPU allocation.
 
-**Symptom:** a package installs from PyPI instead of its pinned `index`, or resolving fails with
-`only <old version> is available` for a common package.
+## PyPI packages resolve from the wrong index
 
-**Cause:**
-- `[pypi-options.dependency-overrides]` replace the requirement without its per-package `index`.
-- By default each package comes from the first index that has it. Mirrors such as the PyTorch index
-  carry old copies of common packages.
+**Symptom:** A package installs from public PyPI instead of its pinned index, or resolution fails with `only <old version> is available`.
 
-**Fix:** in the manifest (`[tool.pixi.pypi-options]` in a `pyproject.toml`), then rebuild:
+**Cause:** `[pypi-options.dependency-overrides]` drop per-package `index` pins, and default index priority pulls packages from the first matching mirror (such as PyTorch's index, which hosts older copies of common dependencies).
+
+**Fix:** Configure `[pypi-options]` (or `[tool.pixi.pypi-options]` in `pyproject.toml`), rebuild, and verify the source column in `cvenv list --env NAME PKG`:
 
 ```toml
 [pypi-options]
 extra-index-urls = ["https://download.pytorch.org/whl/cu126"]
-index-strategy = "unsafe-best-match"      # best version across indexes; only with trusted indexes
+index-strategy = "unsafe-best-match"      # only with trusted indexes
 
 [pypi-options.dependency-overrides]
 torch = "==2.14.1+cu126"                  # local version tag pins the variant
 ```
 
-Check the source column of `cvenv list --env NAME PKG` after the rebuild.
-
 ## Version conflicts with upstream pins
 
-**Symptom:** the solver refuses a version you need, e.g. `requires torch<2.12`.
+**Symptom:** The solver rejects a required version (e.g. `requires torch<2.12`).
 
-**Fix:** force it with `[pypi-options.dependency-overrides]` in the manifest (PyPI), then
-rebuild. On the conda side, relax or remove your own pins first. Overrides bypass the upstream
-authors' tested range; test before long runs.
+**Fix:** Override PyPI constraints via `[pypi-options.dependency-overrides]` and rebuild, or relax your own conda pins. Validate thoroughly before long runs since overrides bypass upstream version bounds.
 
-## `cvenv init` picked up the wrong manifest
+## `cvenv init` adopted the wrong manifest
 
-**Symptom:** after `cvenv init .`, the env uses an existing manifest instead of a new
-`pixi.toml`.
+**Symptom:** `cvenv init .` uses an existing manifest instead of creating a new `pixi.toml`.
 
-**Cause:** an existing `pixi.toml`, or a `pyproject.toml` with a `[tool.pixi]` table, is adopted
-as the manifest. (A plain `pyproject.toml` without `[tool.pixi]` is not: cvenv creates
-`pixi.toml` next to it.)
+**Cause:** `cvenv init .` automatically adopts an existing `pixi.toml` or a `pyproject.toml` containing `[tool.pixi]` (plain `pyproject.toml` files without `[tool.pixi]` are ignored).
 
-**Fix:** write a separate `pixi.toml` and register it explicitly:
+**Fix:** Create a dedicated `pixi.toml` and register it explicitly:
 
 ```bash
-cvenv unregister NAME                     # forget the env; deletes nothing without --delete
+cvenv unregister NAME                     # keeps files unless --delete is passed
 cvenv init NAME --manifest /path/to/project/pixi.toml
 ```
 
 ## "belongs to another user; only its owner can rebuild it"
 
-**Cause:** only the owner of an env (of its `.cvenv/` directory) can rebuild, move, delete or
-share it, even if others can write to it: a build points the env's commands at the builder's
-own cvenv and, on squashfuse, mounts it under the builder's mount root, which would break it for
-everyone else.
+**Cause:** Rebuilding rewrites shims and `squashfuse` mount points to the builder's paths, which would break the environment for everyone else.
 
-**Fix:** ask the owner, or make your own copy: `cvenv init NAME --manifest /path/to/pixi.toml`.
+**Fix:** Ask the owner to rebuild, or create your own copy: `cvenv init NAME --manifest /path/to/pixi.toml`.
 
 ## Build fails or is killed
 
 | Symptom | Fix |
 |---|---|
-| Solver error | read the end of the build log; fix the package name or version spec, or relax pins |
-| Network errors | the build node has no internet; build on a partition or queue that has it (`slurm-args`, `pbs-args`) |
-| Killed / out of memory / very slow on a login node | `cvenv rebuild --env NAME --batch --wait` |
-| `sbatch failed` / account errors | `cvenv config get slurm-args`; pass `--batch-args "-A ACCT -p PART"`, or `cvenv config set slurm-args "-A ACCT -p PART"`, which checks them |
-| `qsub failed` / account or queue errors | `cvenv config get pbs-args`; pass `--batch-args "-A ACCT -q QUEUE"`, or `cvenv config set pbs-args "-A ACCT -q QUEUE"`, which checks them |
-| PBS build log ends with `=>> PBS: job killed: walltime ... exceeded` (or a memory limit) | ask for more: `--batch-args "-l walltime=04:00:00"`, or `-l select=1:ncpus=8:mem=64gb` |
-| `invalid \`rebuild-mode\` setting 'slurm'` | the value is `batch` now: `cvenv config set rebuild-mode batch` |
-| Change not picked up | `cvenv info` shows `stale`: rebuild after every manifest edit |
-| `No space left on device`, or "only ... free in /tmp/cvenv-USER" | builds unpack into `build-tmpdir` (default `/tmp`), which also holds the package cache: `cvenv cache prune` (or `clean`) frees space there, or `cvenv config set build-tmpdir DIR` builds in another node-local directory |
-| `Disk quota exceeded` | you are over a quota where the env lives or in `build-tmpdir`: free space there, or `cvenv move` the env to a filesystem with room |
-| "can't create the scratch directory" | the node has no writable `/tmp`: `cvenv config set build-tmpdir DIR` with a node-local directory (not shared storage: squashfuse mounts keep their locks there) |
+| Solver error | Inspect the end of `cvenv log --env NAME`; fix package names or relax version pins |
+| Network errors | Build node lacks internet; target a partition/queue with network access (`slurm-args`, `pbs-args`) |
+| Killed / OOM / slow on login node | Build on a compute node: `cvenv rebuild --env NAME --batch --wait` |
+| `sbatch` / `qsub` account or queue errors | Check `cvenv config get slurm-args` (or `pbs-args`) and update with `cvenv config set ...` or `--batch-args` |
+| PBS walltime or memory limit exceeded | Increase resources: `--batch-args "-l walltime=04:00:00 -l select=1:ncpus=8:mem=64gb"` |
+| `invalid 'rebuild-mode' setting 'slurm'` | Update to `batch`: `cvenv config set rebuild-mode batch` |
+| Manifest edit not reflected | `cvenv info` shows `stale`; run `cvenv rebuild` |
+| `No space left on device` in `build-tmpdir` | Run `cvenv cache prune` (or `clean`), or point `build-tmpdir` at larger node-local scratch |
+| `Disk quota exceeded` | Free space or move the environment with `cvenv move` |
+| Cannot create scratch directory | Node lacks writable `/tmp`; set `build-tmpdir` to another **node-local** directory (not shared storage) |
 
-A failed build leaves the previous image in place.
+Failed builds always leave the previous working image intact.
 
-## Caches fill your home directory or aren't writable
+## Caches fill `$HOME` or fail with `Permission denied`
 
-**Symptom:** file-count quota errors, or `Permission denied` under `~/.cache`, `~/.triton` and
-similar.
+**Cause:** Runtime libraries (Triton, TorchInductor, Hugging Face, Numba, Matplotlib) default to writing caches under `$HOME`.
 
-**Cause:** tools in the env write caches (Triton, torch inductor, Hugging Face, numba, matplotlib)
-to their default locations in `$HOME`.
-
-**Fix:** point them at project or scratch space, e.g. `XDG_CACHE_HOME`, `TRITON_CACHE_DIR`,
-`TORCHINDUCTOR_CACHE_DIR`, `HF_HOME`, `NUMBA_CACHE_DIR`, `MPLCONFIGDIR`, under
-`[tool.cvenv] env` in the manifest or in the job script.
+**Fix:** Redirect `XDG_CACHE_HOME`, `TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR`, `HF_HOME`, `NUMBA_CACHE_DIR`, and `MPLCONFIGDIR` to scratch or project storage via `[tool.cvenv] env` or your job script.
 
 ## Colleagues can't run a shared env
 
-**Symptom:** for others, the shims or `cvenv activate` fail with `Permission denied` or
-`No such file or directory`, or the mount fails.
+**Symptom:** Group members hit `Permission denied`, `No such file or directory`, or mount failures via shims or `cvenv activate`.
 
-**Cause:** the shims run the owner's cvenv binary and mount at the owner's `mount-root`; in a home
-directory others can't enter, neither is reachable. `cvenv share` warns about this.
+**Cause:** Shims invoke the owner's `cvenv` binary and mount under the owner's `mount-root`; if either sits in a private `$HOME`, group members cannot enter it.
 
-**Fix:** as the owner, `cvenv config set shared-install DIR` (a directory they can read) and
-`cvenv share NAME` again. If the mount point is in the private directory too, also
-`cvenv config set mount-root DIR` (a directory they can enter) and `cvenv rebuild --env NAME`.
-Others with their own cvenv can also use `cvenv run --env PATH CMD`, which runs their binary
-(but mounts at the same mount point).
+**Fix:** As owner, run `cvenv config set shared-install DIR` (group-readable) and re-run `cvenv share NAME`. If the mount point is also private, set `mount-root` to an enterable directory and run `cvenv share NAME --rebuild`. Colleagues with their own `cvenv` can also invoke `cvenv run --env PATH CMD` (which still requires access to the mount point).
 
 ## "is mounted by USER on this node"
 
-**Cause:** private mounts don't work on this node (see [backends](backends.md#mounting)), and
-shared FUSE mounts belong to the user who made them: USER has this shared squashfuse env mounted
-on this node. A mount left by their killed squashfuse stays theirs until they run a cvenv
-command of the env on that node, or root clears it.
+**Cause:** Private mounts are unavailable on this node ([Backends](backends.md#mounting)), and shared FUSE mounts belong to the mounting user.
 
-**Fix:** use another node, wait until the mount is idle and goes away, or ask USER to run
-`cvenv unmount --env PATH` there once nothing of theirs uses it. See
-[backends](backends.md#limitations).
+**Fix:** Use another node, wait for `mount-timeout` to expire, or ask `USER` to run `cvenv unmount --env PATH` once idle. See [Backends: Limitations](backends.md#limitations).
 
 ## "FUSE on this node can't mount over ... (a wrap-install stub)"
 
-**Cause:** the squashfuse is built for FUSE 3, but the node only has FUSE 2's `fusermount`, which
-refuses non-empty mount points.
+**Cause:** `squashfuse` was compiled against FUSE 3, but the node provides only FUSE 2's `fusermount`, which rejects non-empty mount points.
 
-**Fix:** install FUSE 3 (`fusermount3`) on the nodes, or use a squashfuse built for FUSE 2
-(`cvenv config set squashfuse PATH`; cvenv passes it `-o nonempty`). Until then, keep the
-original tree (`wrap-install` without `--replace`).
+**Fix:** Install FUSE 3 (`fusermount3`) or point `cvenv config set squashfuse PATH` at a FUSE 2 build (cvenv passes `-o nonempty`). Until resolved, run `wrap-install` without `--replace`.
 
 ## Apptainer builds fail without user namespaces
 
-Also on SingularityCE, which builds as a non-root user only with `--fakeroot`
-("--remote, --fakeroot, or the proot command are required").
+**Cause:** Unprivileged user namespaces are disabled, or the cluster runs SingularityCE (`"--remote, --fakeroot, or the proot command are required"`).
 
-**Fix:** `cvenv config set build-apptainer-args --fakeroot`, or per env
-`build-apptainer-args = ["--fakeroot"]` under `[tool.cvenv]`.
+**Fix:** Enable fakeroot globally (`cvenv config set build-apptainer-args --fakeroot`) or per environment (`build-apptainer-args = ["--fakeroot"]` under `[tool.cvenv]`).
 
 ## Leftover processes after Ctrl-C or a dropped session
 
-**Symptom:** a command keeps running (e.g. still writing output) after you stopped it.
+**Cause:** Containerized child processes can outlive `cvenv run` and reparent to PID 1.
 
-**Cause:** the process inside the container can outlive the `cvenv run` that started it, ending up
-with parent PID 1.
-
-**Fix:** `ps -u $USER -o pid,ppid,etime,args | grep CMD`, then `kill PID`. Run long tasks
-(downloads, training) as batch jobs, not on login nodes: they are often faster there, and they
-stop cleanly with `scancel` (Slurm) or `qdel` (PBS).
+**Fix:** Locate and stop them with `ps -u $USER -o pid,ppid,etime,args | grep CMD` and `kill PID`. Run long jobs via Slurm (`scancel`) or PBS (`qdel`) rather than on login nodes.

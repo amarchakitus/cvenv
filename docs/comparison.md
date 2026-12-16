@@ -1,37 +1,33 @@
+---
+title: "Comparison: Conda, conda-pack, Apptainer, and SquashFS"
+description: Compare cvenv against plain conda/pixi, Python venv, conda-pack, manual Apptainer/SquashFS images, container runtimes, and Lmod/Spack on HPC clusters.
+---
+
 # How cvenv compares
 
-cvenv solves one problem: running conda and pixi environments on clusters with file-count (inode)
-quotas and shared filesystems, without root. Other approaches, and how they relate:
+`cvenv` packages conda and pixi environments into single-file images for HPC clusters with inode quotas and shared filesystems—without requiring root privileges.
 
-| Approach | Files on the shared filesystem | Needs | Notes |
+| Approach | Shared-filesystem files | Requirements | Trade-offs |
 |---|---|---|---|
-| conda or pixi env on the shared filesystem | 10,000–200,000 per env | nothing | Counts against inode quotas; every import looks up thousands of files on the metadata servers |
-| Python venv + pip | thousands per env | nothing | The same problem, for Python packages only |
-| conda-pack | one archive while stored, all files again once unpacked | nothing | Made for moving envs between machines; unpacking to node-local disk in each job works, at the cost of time per job |
-| Your own Apptainer (Singularity) image | one | Apptainer | You write and maintain the definition file and keep it in step with your packages |
-| A SquashFS image you mount with squashfuse | one | FUSE | conda packages record their install path, so the env must be installed at the path it is mounted at |
-| Site container runtimes (Shifter, Sarus, podman-hpc, Charliecloud) | one image | the site installing them | Site-specific; you build container images elsewhere |
-| Modules (Lmod) and Spack stacks | managed by admins | admins | Software your center provides; cvenv is for your own environments and works alongside them |
+| Plain conda or pixi env | 10,000–200,000 per env | None | Exhausts inode quotas; Python imports generate thousands of metadata server lookups |
+| Python `venv` + `pip` | Thousands per env | None | Same inode and metadata bottleneck; Python packages only |
+| `conda-pack` | 1 archive stored; full tree unpacked | None | Built for transferring envs; unpacking to local scratch adds startup overhead to every job |
+| Manual Apptainer / Singularity image | 1 | Apptainer | Requires authoring and maintaining definition files in sync with dependencies |
+| Manual SquashFS + `squashfuse` | 1 | FUSE | Conda embeds install prefixes, so images must be built at their exact mount path |
+| Site runtimes (Shifter, Sarus, podman-hpc, Charliecloud) | 1 | Admin-installed runtime | Site-specific; images must typically be built externally |
+| Lmod modules & Spack stacks | Admin-managed | Admins | Best for center-wide software; `cvenv` complements them for user-managed environments |
 
-cvenv builds the Apptainer or SquashFS image for you, from a normal pixi workspace, and adds what
-doing it by hand lacks:
+`cvenv` automates image builds from standard pixi workspaces and adds essential HPC workflows:
 
-- **Exact reproducibility:** the env is `pixi.toml` + `pixi.lock`; anyone can rebuild the same
-  packages, and cvenv warns when the manifest has changed since the last build.
-- **Commands at fixed paths:** shims such as `<env>/.cvenv/bin/python` work in batch scripts,
-  Jupyter kernels and IDE settings, with GPUs passed through.
-- **No root, and no Apptainer needed:** where Apptainer is missing, images are SquashFS mounted
-  with squashfuse, privately per user where the node allows it.
-- **Builds on compute nodes:** `cvenv rebuild --batch` builds as a Slurm or PBS job.
-- **Sharing with your group:** `cvenv share` checks that colleagues can use an env before
-  opening it to them ([sharing](sharing.md)).
-- **Existing images and installations:** `cvenv wrap docker://…` uses container images, and
-  `cvenv wrap-install` packs an existing conda env into one file.
+- **Reproducibility:** Tracked via `pixi.toml` and `pixi.lock`, with automatic staleness detection when manifests change.
+- **Fixed-path shims:** Executables such as `<env>/.cvenv/bin/python` work seamlessly in batch jobs, Jupyter kernels, and IDEs, with automatic GPU passthrough.
+- **Rootless & flexible backends:** Uses Apptainer/SingularityCE where available, and falls back to `squashfuse` (with private per-user mount namespaces where supported).
+- **Compute-node builds:** `cvenv rebuild --batch` submits builds directly to Slurm or PBS.
+- **Verified group sharing:** `cvenv share` validates directory, mount-point, and binary accessibility before exposing read-only images ([Sharing](sharing.md)).
+- **Existing assets:** `cvenv wrap docker://…` wraps OCI/SIF images; `cvenv wrap-install` packs existing conda trees into a single file.
 
 ## When not to use cvenv
 
-- **A laptop or workstation with a local disk:** file counts cost nothing there; use pixi directly
-  (with the same `pixi.toml`, so the env also builds with cvenv on the cluster).
-- **Docker or Kubernetes deployments:** container images already ship one immutable env; install
-  the pixi env in the image.
-- **macOS and Windows:** cvenv needs Linux (FUSE or Apptainer).
+- **Local laptops or workstations:** Local SSDs do not suffer from shared-filesystem inode quotas or metadata latency—use `pixi` directly with the same `pixi.toml` you build on the cluster.
+- **Docker or Kubernetes deployments:** Container images are already immutable single artifacts; install the `pixi` environment directly in the image.
+- **macOS and Windows:** `cvenv` targets Linux HPC environments (Apptainer or FUSE).

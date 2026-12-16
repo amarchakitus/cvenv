@@ -1,124 +1,75 @@
+---
+title: "Backends: Apptainer, SingularityCE, and squashfuse"
+description: How cvenv builds and mounts single-file environments using Apptainer, SingularityCE, or rootless FUSE SquashFS (squashfuse) with private mount namespaces.
+---
+
 # Backends
 
-cvenv stores each env as one image file and supports two ways of building and running it.
+`cvenv` compiles each environment into a single image file using one of two execution backends:
 
-|   | apptainer | squashfuse |
+| | `apptainer` | `squashfuse` |
 |---|---|---|
-| Image | `.cvenv/image.sif` | `.cvenv/image-<build>.sqfs` |
-| Requires | Apptainer (or Singularity) | FUSE and squashfuse; no root, no user namespaces |
-| Commands run | in a container (OS from the base image) | on the host (host OS, all host paths) |
-| Host commands (`sbatch`, `module`, …) | not available | available |
-| Start-up cost | about 0.5 s per command | about 20 ms once mounted; mounting takes under 1 s |
-| GPUs | `--nv` / `--rocm` added automatically | host drivers used directly |
-| `cvenv wrap` (existing containers) | supported | not supported |
+| Image file | `.cvenv/image.sif` | `.cvenv/image-<build>.sqfs` |
+| Requirements | Apptainer or SingularityCE | FUSE + `squashfuse` (no root or user namespaces required) |
+| Execution model | Containerized (OS from base image) | Native on host (host OS and all host paths) |
+| Host tools (`sbatch`, `module`, …) | Unavailable inside container | Available |
+| Startup latency | ~0.5 s per command | ~20 ms once mounted (< 1 s initial mount) |
+| GPUs | Automatic `--nv` / `--rocm` | Host drivers used directly |
+| `cvenv wrap` (OCI / `.sif`) | Supported | Not supported |
 
-`backend = auto` (the default) uses Apptainer when it is installed and squashfuse otherwise.
-Choose explicitly per build with `cvenv rebuild --backend apptainer|squashfuse`, or set a default
-with `cvenv config set backend ...`. An env keeps its backend on later rebuilds unless told
-otherwise.
+By default (`backend = auto`), `cvenv` selects Apptainer when installed and `squashfuse` otherwise. Override per build with `cvenv rebuild --backend apptainer|squashfuse` or globally with `cvenv config set backend ...`. Environments retain their backend across subsequent rebuilds unless overridden.
 
 ## Apptainer
 
-Commands run inside the container with your environment variables, working directory and GPUs
-passed through. Visible paths are `$HOME`, `/tmp`, the current directory and the site's default
-bind paths (for example `/project` and `/scratch`). Add more with `CVENV_BINDS=/a,/b` or
-`binds = [...]` under `[tool.cvenv]`.
+Commands run inside the container with host environment variables, working directory, and GPUs passed through. Visible host paths include `$HOME`, `/tmp`, the current working directory, the manifest directory, and site defaults from `apptainer.conf` (e.g. `/project`, `/scratch`). Expose additional paths via `CVENV_BINDS=/a,/b` or `[tool.cvenv] binds = [...]`.
 
-SingularityCE works the same way, but builds as a non-root user only with `--fakeroot`
-(`cvenv config set build-apptainer-args --fakeroot`), which needs a subordinate ID range for
-the user (`/etc/subuid`).
+SingularityCE uses the same code path, but unprivileged builds require `--fakeroot` (`cvenv config set build-apptainer-args --fakeroot`) and a configured `/etc/subuid` range.
 
 ## squashfuse
 
 ### Building
 
-pixi installs the env through its future mount point, which during the build is a symlink to
-node-local scratch. Every path recorded in the env points at the mount point, while the files
-themselves land in scratch; the tree is then squashed into a single image file. The env's files
-never touch the shared filesystem.
+During a build, `pixi` installs packages through the environment's future mount path, temporarily symlinked to node-local scratch (`build-tmpdir`). Embedded package prefixes therefore reference the final mount point, while the files are written only to local scratch and squashed into a single image—never touching the shared filesystem.
 
 ### Mounting
 
-The shims and `cvenv run` mount the image on demand, once per node and user.
+Shims and `cvenv run` mount images on demand, once per user and node.
 
-**Private mounts** (`mount-mode = auto`, the default, where the node allows them): each user's
-images are mounted in a private namespace of theirs on the node, which all their cvenv commands
-there join. Nobody else sees those mounts, so several users can use the same shared env on one
-node at once, and the mount point only has to be enterable for them. All of a user's processes
-on the node share one mount of each image (the tasks of a multi-rank job read the same cached
-libraries). Mounts made on the node later (automounted directories, ...) still appear in the
-namespace. A small `cvenv __mount-ns` process holds the namespace: it unmounts an image once no
-process there has used it for `mount-timeout` seconds (default 600; 0: never), and quits once
-nothing uses the namespace. When your systemd user instance runs on the node (in the same mount
-namespace as the job: not where Slurm gives each job its own `/tmp`) it is started through
-`systemd-run --user`, so it outlives the batch job that started it; otherwise each PBS job or
-Slurm job step gets its own. cvenv commands run in another user namespace (a container's, a sandbox's)
-get one of their own, started from inside it.
+**Private mounts (`mount-mode = auto`, default where supported)**
 
-Private mounts need unprivileged user namespaces and a squashfuse built for FUSE 3. Where they
-don't work, cvenv uses shared mounts instead (`CVENV_DEBUG=1` says why). Inside a private
-namespace:
+Each user's images are mounted inside a private user/mount namespace on the node, shared across all of that user's `cvenv` commands (so multi-rank jobs read one cached mount). Other users cannot see these mounts, allowing multiple users to run the same shared environment concurrently on one node while requiring only traverse (`+x`) access to the mount point. Later host mounts (e.g. automounts) remain visible.
 
-- On clusters that hide other users' processes (`/proc` mounted with `hidepid`), commands only
-  see the processes in their own namespace: `ps` or `top` in `cvenv shell` don't show the rest
-  of your processes on the node.
-- Programs that need root privileges (`sudo`, setuid programs) don't work, and files of other
-  users show as owned by `nobody`. Your own files and group permissions work as usual, but a
-  file can only be given your primary group there: `chgrp` (or `rsync -a`, `cp -p`) to another
-  group fails, and every other group shows as `nogroup`. Run those outside cvenv commands, and
-  `cvenv share` too: it refuses to run inside one (or in any user namespace that doesn't map
-  all your groups), and a rebuild run inside one doesn't re-apply the env's sharing (it says
-  so).
-- A path into the mount point works only for processes started by a cvenv command (and their
-  children): use the shim (`<env>/.cvenv/bin/python`) in a Jupyter kernel spec or a job script.
+A lightweight `cvenv __mount-ns` holder manages the namespace, unmounts images idle for `mount-timeout` seconds (default `600`; `0` disables), and exits when unused. Where a user `systemd` instance runs in the same mount namespace, the holder launches via `systemd-run --user` to outlive individual jobs; otherwise each Slurm job step, PBS job, or nested container gets its own holder.
 
-Set `mount-mode = systemd` or `direct` to use shared mounts only. `cvenv unmount --env NAME`
-releases an env's image on this node, private or shared, if nothing uses it (`--lazy`: even if
-something does; programs using it keep the files they have open, but can't open others there).
+Private mounts require unprivileged user namespaces and FUSE 3 `squashfuse`; otherwise `cvenv` falls back to shared mounts (`CVENV_DEBUG=1` explains why). Inside a private namespace:
 
-**Shared mounts** are visible to every process on the node, but belong to the user who made
-them. A mount that has been unused for `mount-timeout` seconds unmounts itself; it never does so
-while files are open. Stale mounts, such as those left by killed jobs, are detected and cleaned
-up automatically. Under Slurm or PBS, all of a job's processes are killed when it ends, which would
-break other jobs on the same node that share the mount. When your systemd user instance runs on
-the node, cvenv therefore mounts through `systemd-run --user`, so the mount outlives the job;
-`mount-mode = direct` mounts from the job itself instead. wrap-install envs always use shared
-mounts: their image is mounted over the original tree, which programs outside cvenv may read.
+- On nodes mounting `/proc` with `hidepid`, `ps`/`top` only display processes inside the namespace.
+- Setuid tools (`sudo`) do not work; files owned by other users appear as `nobody`, and non-primary groups appear as `nogroup`. Operations that change group ownership (`chgrp`, `rsync -a`, `cp -p`) or `cvenv share` must run outside a `cvenv` command (rebuilds inside a private namespace skip re-applying sharing and warn).
+- Direct paths into the mount point are valid only within processes launched by `cvenv`. Always reference shims (`<env>/.cvenv/bin/python`) in job scripts and Jupyter kernel specs.
+
+Use `mount-mode = systemd` or `direct` to force shared mounts. Run `cvenv unmount --env NAME` to release an unused mount (`--lazy` detaches even while open; running processes keep open descriptors but cannot open new files).
+
+**Shared mounts**
+
+Visible to all processes on the node, but owned by the mounting user. Idle mounts expire after `mount-timeout` seconds (never while files are open), and stale mounts from killed jobs are cleaned up automatically. Where a user `systemd` instance is available, `cvenv` mounts via `systemd-run --user` so mounts survive Slurm/PBS job teardown; `mount-mode = direct` mounts inside the job instead. `wrap-install` environments always use shared mounts so external tools reading the original path can access them.
 
 ### Rebuilds and running jobs
 
-A rebuild writes a new image with a new mount point and deletes the old image file at once.
-Commands already running from the old image keep working (squashfuse keeps the file open), and
-every command started after the rebuild uses the new image. A program that runs something by
-its full path in the old mount point (instead of through a shim) fails once that mount is gone.
+Rebuilds create a new image with a new mount point and immediately remove the old image file. Running processes keep executing against the open file descriptor held by `squashfuse`, while new commands use the updated image. Processes that launch subcommands via raw mount-point paths (rather than shims) will fail once the old mount expires.
 
 ### Mount points
 
-Mount points live under `mount-root` (default `<store>/.cvenv-mnt/<env-id>/<build>/`), outside
-the env directory. As a result:
+Mount points reside outside the environment directory under `mount-root` (default `<store>/.cvenv-mnt/<env-id>/<build>/`):
 
-- `cvenv move` never touches a mounted directory, and moved envs keep working without a rebuild
-  (except pixi tasks: `cvenv move` rebuilds an env that has them).
-- After a rebuild or `cvenv unregister --delete`, the old mount point is kept for
-  `mount-retention` days (default 14), because jobs on other nodes may still use it. It is then
-  removed if it is empty and not mounted on the node doing the cleanup.
+- `cvenv move` never disturbs active mounts, and moved environments continue working without rebuilding (except environments with pixi tasks, which `cvenv move` rebuilds automatically).
+- Retired mount directories from rebuilds or `cvenv unregister --delete` are retained for `mount-retention` days (default `14`) to protect jobs on other nodes, then pruned once empty and unmounted.
 
-Removing or renaming a directory that is mounted on another node leaves a dead mount entry on that
-node that only root can clear, so never delete anything under the mount root by hand.
+Never delete or rename directories under `mount-root` manually—removing a path mounted on another node leaves a stale mount only root can clear.
 
 ### Limitations
 
-- With shared mounts (private ones unavailable), FUSE mounts belong to the user who made them:
-  two users can't use the same shared env on one node at the same time (the second gets
-  "mounted by another user"). A mount left by a killed squashfuse stays its owner's until they
-  use the env on that node again, or root clears it.
-- A replaced wrap-install tree is mounted over its stub, a non-empty directory. That needs FUSE 3
-  (`fusermount3`), or a squashfuse built for FUSE 2 (cvenv passes `-o nonempty`). Otherwise
-  `wrap-install --replace` refuses and restores the original tree.
-- squashfuse without `-o timeout=` (older versions) never unmounts idle images; `cvenv info`
-  shows this.
-- `sys.executable` and other recorded paths point into the mount point, which exists only on
-  nodes where the env is mounted. To start a process on another node, use the shim
-  (`<env>/.cvenv/bin/python`), which mounts the image first.
-- Don't copy env directories by hand (`cp -r`): the copy shares the original's mount area. Use
-  `cvenv init NAME --manifest /path/to/pixi.toml` instead.
+- **Single-owner shared mounts:** When private mounts are unavailable, FUSE mounts belong exclusively to the mounting user; a second user on the same node receives `"mounted by another user"` until the mount expires, the owner runs `cvenv unmount`, or root clears a dead mount.
+- **Replaced `wrap-install` stubs:** Mounting over a non-empty stub requires FUSE 3 (`fusermount3`) or FUSE 2 `squashfuse` (`-o nonempty`); otherwise `wrap-install --replace` aborts and restores the original tree.
+- **Older `squashfuse`:** Builds lacking `-o timeout=` never auto-unmount idle images (reported by `cvenv info`).
+- **Node-local mount paths:** `sys.executable` resolves inside the mount point, which only exists on nodes that mounted it. Use the shim (`<env>/.cvenv/bin/python`) when spawning processes across nodes.
+- **No manual `cp -r`:** Copying an environment directory duplicates its mount identity. Recreate from the manifest with `cvenv init NAME --manifest /path/to/pixi.toml`.
