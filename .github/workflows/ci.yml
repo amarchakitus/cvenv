@@ -245,7 +245,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: prefix-dev/setup-pixi@v0.11.3
+      - uses: prefix-dev/setup-pixi@v0.11.4
         with:
           pixi-version: v0.84.2   # the version that wrote pixi.lock
           cache: true
@@ -304,7 +304,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: prefix-dev/setup-pixi@v0.11.3
+      - uses: prefix-dev/setup-pixi@v0.11.4
         with:
           pixi-version: v0.84.2   # the version that wrote pixi.lock
           cache: true
@@ -444,7 +444,7 @@ jobs:
         run: |
           (cd dist && sha256sum -c cvenv-${{ matrix.arch }}-unknown-linux-gnu.sha256)
           install -D -m 755 dist/cvenv-${{ matrix.arch }}-unknown-linux-gnu "$RUNNER_TEMP/bin/cvenv"
-      - uses: prefix-dev/setup-pixi@v0.11.3   # pixi only: the test needs no build env
+      - uses: prefix-dev/setup-pixi@v0.11.4   # pixi only: the test needs no build env
         if: env.RUN_E2E == 'true'
         with:
           pixi-version: v0.84.2
